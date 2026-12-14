@@ -44,6 +44,9 @@ const ogImage = new URL(href('/og.png'), Astro.site).href;
 		<meta name="twitter:title" content={title} />
 		<meta name="twitter:description" content={description} />
 		<meta name="twitter:image" content={ogImage} />
+		<script is:inline>
+			if (matchMedia('(prefers-reduced-motion: no-preference)').matches) document.documentElement.classList.add('motion');
+		</script>
 	</head>
 	<body>
 		<a class="skip-link" href="#main">Skip to content</a>
@@ -52,5 +55,8 @@ const ogImage = new URL(href('/og.png'), Astro.site).href;
 			<slot />
 		</main>
 		<Footer />
+		<script>
+			import '../scripts/motion';
+		</script>
 	</body>
 </html>
