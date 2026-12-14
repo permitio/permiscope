@@ -1,0 +1,361 @@
+# Research Notes: Verified Facts Behind Permiscope's Rules and References
+
+These facts were verified on **2026-10-29** against primary sources, with a **2026-11-02** refresh for Elephant–Goldfish, HIPAA/NIST/GDPR/CCPA depth. Each one changes or sharpens the original [design document](design/design.md). Facts age, so re-verify anything marked *time-sensitive* before a release.
+
+## 0. Elephant–Goldfish anti-false-positive (*2026-11-02*)
+
+- Google’s [Elephant–Goldfish Model](https://github.com/google/elephant-goldfish-model) pairs a context-rich Elephant with **zero-conversation** Goldfish subagents that stress-test specs/findings ([announcement](https://opensource.googleblog.com/2026/10/introducing-elephant-goldfish-model-plugin.html)).
+- A review in the same chat is **not** a Goldfish review. Harnesses without subagent isolation must stop rather than fake it.
+- Permiscope maps this to `permiscope goldfish`: deterministic counter-evidence first, then isolated briefs for fresh subagents to confirm/dismiss/needs-runtime.
+
+## 0a. Token overload and offboarding (*2026-11-18*)
+
+Facts behind `PSC-TOKEN-*` and the token section of `references/authentication.md`.
+
+- **NIST SP 800-63B-4 (July 2025), §2.2.3:** at AAL2, a definite overall reauthentication timeout SHALL be set and SHOULD be no more than 24 hours; the inactivity timeout SHOULD be no more than 1 hour (AAL1: SHOULD be no more than 30 days). Session-cookie guidance: cookies SHOULD contain only an opaque string and SHALL NOT contain cleartext personal information ([session management](https://pages.nist.gov/800-63-4/sp800-63b/session/)). PSC-TOKEN-002 uses 1 hour as the notice threshold and 24 hours as the medium one; these are SHOULDs, so findings say "relevant to", never "violates".
+- **RFC 9700 (BCP 240, January 2025):** §2.2.2 says refresh tokens for public clients MUST be sender-constrained or rotated (§4.14). §4.14.2: with rotation, each refresh issues a new refresh token and invalidates the previous one while the server keeps the relationship, so reuse of an old token revokes the active one. Refresh tokens MUST be bound to the consented scope and resource servers. Revoking on logout or password change is a MAY.
+- **Microsoft Entra ID group overage:** the `groups` claim is omitted above 200 groups in a JWT and 150 in SAML; the implicit flow's limit is 6 in most Microsoft pages (one page says five) and is signalled by `hasgroups`. Otherwise the token carries `_claim_names.groups` and `_claim_sources`, and the app must call Microsoft Graph (`getMemberObjects` or `transitiveMemberOf`). Microsoft recommends app roles over groups for new apps ([group claims](https://learn.microsoft.com/en-us/security/zero-trust/develop/configure-tokens-group-claims-app-roles), [access token claims](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference)).
+- **Size limits:** RFC 6265 §6.1 requires browsers to support at least 4,096 bytes per cookie. nginx's default `large_client_header_buffers 4 8k` rejects any single header line over 8 KB with `400`. Node.js `--max-http-header-size` defaults to 16 KiB for all headers together (raised from 8 KiB in v13.13.0) and answers `431`.
+- **Library units and defaults:** `jsonwebtoken` reads a numeric `expiresIn` as seconds and a string with no unit as milliseconds (`"120"` is 120 ms). SimpleJWT defaults: `ACCESS_TOKEN_LIFETIME` 5 minutes, `REFRESH_TOKEN_LIFETIME` 1 day, `ROTATE_REFRESH_TOKENS` and `BLACKLIST_AFTER_ROTATION` off, `CHECK_USER_IS_ACTIVE` on, and `JWTAuthentication` loads the user per request. Blacklisting silently does nothing unless `rest_framework_simplejwt.token_blacklist` is in `INSTALLED_APPS` and migrated.
+- **Offboarding controls (relevance only):** PCI DSS v4.0.1 8.2.5 ("Access for terminated users is immediately revoked"); HIPAA 164.308(a)(3)(ii)(C) termination procedures (addressable); SOC 2 CC6.2 (removal of users); ISO/IEC 27001:2022 5.18 (access rights, including removal); NIST SP 800-53 AC-2 (account management). ASVS v5.0.0-8.3.2: authorization changes apply immediately or are mitigated when decisions rely on self-contained tokens.
+
+## 0b. HIPAA / NIST / GDPR / CCPA depth (*2026-11-02*)
+
+- **HIPAA 45 CFR 164.312** technical safeguards remain Required/Addressable as published; Jan 2025 NPRM is *not* final, so cite current CFR + scope notes only ([eCFR](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.312)).
+- Add **164.502(b) / 164.514(d)** minimum necessary as privacy-relevant mappings when patient/PHI-shaped models appear.
+- **NIST SP 800-53** AC-2/3/5/6, IA-2/5/8, AU-2/12, SC-7/8, SA-11, SI-7 are useful technical bridges (federal baseline; not certifications).
+- **NIST SP 800-63-4** superseded 800-63-3 on **2025-08-01**; keep AAL citations as technical baselines outside federal use.
+- **GDPR** Art. 5(1)(c)(e)(f), Art. 9 (special categories), Art. 25, Art. 32: evidence statuses only.
+- **CCPA/CPRA** §1798.100(e) reasonable security and §1798.150 private right of action; HIPAA PHI generally carved out.
+- **SMART App Launch** constraints (state, TLS-only tokens, no open redirects) matter for FHIR healthcare APIs.
+
+## 1. Agent Skills and assistant packaging
+
+- **Agent Skills spec** ([agentskills.io/specification](https://agentskills.io/specification)):
+  - Required fields:
+    - `name`: 1–64 characters from `[a-z0-9-]`. It cannot start or end with `-`, cannot contain `--`, and must equal the parent directory name.
+    - `description`: 1–1024 characters.
+  - Optional fields: `license`, `compatibility` (≤ 500 characters), `metadata` (string→string map), and `allowed-tools` (experimental).
+  - Layout: `scripts/`, `references/`, `assets/`. Keep the `SKILL.md` body under 500 lines and about 5k tokens. References are relative to the skill root and stay one level deep.
+- **Script guidance** ([agentskills.io/skill-creation/using-scripts](https://agentskills.io/skill-creation/using-scripts), [Anthropic best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices)):
+  - Scripts should be non-interactive and provide `--help`.
+  - Data goes to stdout and diagnostics to stderr, with meaningful exit codes.
+  - Output must be predictable in size, because agents truncate somewhere around 10–30K characters.
+  - Never assume packages are installed. The instruction is "run", not "read".
+  - Claude Code runs commands from the session's working directory, so reference scripts via `${CLAUDE_SKILL_DIR}`.
+- **Claude Code** ([skills](https://code.claude.com/docs/en/skills), [plugins reference](https://code.claude.com/docs/en/plugins-reference)):
+  - Skill locations: `~/.claude/skills`, `.claude/skills`, and `<plugin>/skills/<name>/SKILL.md`.
+  - The manifest is `.claude-plugin/plugin.json`. Only `name` is required, and the `skills/` directory is scanned by default.
+  - The marketplace file is `.claude-plugin/marketplace.json` with `name`, `owner{name}`, and `plugins[{name, source, …}]`.
+  - Install with `/plugin marketplace add owner/repo`, then `/plugin install permiscope@<marketplace>`.
+- **Cursor** ([skills](https://cursor.com/docs/context/skills), [plugins](https://cursor.com/docs/reference/plugins)):
+  - Skill locations: `.agents/skills`, `.cursor/skills`, `~/.cursor/skills`. Cursor also reads `.claude/skills` and `.codex/skills`.
+  - The manifest is `.cursor-plugin/plugin.json`. A manifest `skills` path *replaces* the default.
+  - Installing "From GitHub Repository" requires `.cursor-plugin/marketplace.json`.
+- **Codex** ([skills](https://developers.openai.com/codex/skills), [plugins](https://developers.openai.com/codex/plugins/build)):
+  - Skill locations: `.agents/skills` (repo) and `~/.agents/skills` (user). `~/.codex/skills` is deprecated.
+  - Plugins use a root `plugin.json` (Agent Plugins schema) or the `.codex-plugin/plugin.json` fallback with an `interface` block. The marketplace lives at `.agents/plugins/marketplace.json`.
+  - Install with `codex plugin marketplace add owner/repo`.
+- **`npx skills add owner/repo`** ([vercel-labs/skills](https://github.com/vercel-labs/skills)) discovers `skills/*/SKILL.md` and supports `-a claude-code -a codex -a cursor`, `-g`, and `--skill permiscope`.
+
+## 2. MCP security (*time-sensitive*)
+
+- **Current spec revision: 2026-07-28** ([versioning](https://modelcontextprotocol.io/specification/versioning), [authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization)).
+  - Authorization is OPTIONAL. HTTP transports SHOULD conform, while STDIO SHOULD NOT and takes credentials from the environment instead.
+  - The server is an OAuth 2.1 resource server and MUST implement RFC 9728 Protected Resource Metadata (with `authorization_servers`). Discovery happens via `WWW-Authenticate: Bearer resource_metadata=…` or `/.well-known/oauth-protected-resource`.
+  - Servers MUST validate tokens, including **audience** (RFC 8707). They MUST NOT accept tokens issued for other resources and MUST NOT pass the client token through to upstream APIs.
+  - Clients MUST send `resource` and use PKCE `S256`. RFC 9207 `iss` validation is required.
+  - Client registration order: pre-registered → Client ID Metadata Documents → DCR (now deprecated).
+  - Step-up: 403 with `error="insufficient_scope"`.
+  - Streamable HTTP MUST validate `Origin`, SHOULD bind to 127.0.0.1 when local, and SHOULD authenticate all connections. Sessions (`Mcp-Session-Id`) were removed in 2026-07-28.
+- **Security best practices** ([page](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices.md)):
+  - Confused deputy: keep a per-user consent registry for `client_id`, use CSRF-protected consent, and match `redirect_uri` exactly.
+  - Token passthrough is forbidden.
+  - SSRF: block private ranges and validate redirect hops.
+  - State-handle hijacking: a handle is not authentication; bind it to the verified user.
+  - Local server compromise: show the command, obtain consent, sandbox.
+  - Scope minimization: minimal scopes and step-up, no `*` scopes, and scopes are not a substitute for server-side authorization.
+  - Local Server Security: tool descriptions are untrusted.
+- **SDK auth APIs:**
+  - **TS v1 `@modelcontextprotocol/sdk` 1.32.x:**
+    - `requireBearerAuth({ verifier, requiredScopes, resourceMetadataUrl, expectedResource })` sets `req.auth`. The audience is checked **only if `expectedResource` is set**.
+    - Handlers read `extra.authInfo` (`AuthInfo{token, clientId, scopes, expiresAt, resource}`). `server.tool()` is deprecated in favor of `registerTool()`.
+    - `allowedHosts/allowedOrigins/enableDnsRebindingProtection` default to off and are deprecated, so external middleware should be used. `createMcpExpressApp()` protects localhost hosts only.
+  - **TS v2:**
+    - Packages are `@modelcontextprotocol/server|express|node`. `requireBearerAuth`, `mcpAuthMetadataRouter`, `createMcpExpressApp`, and `hostHeaderValidation` live in `@modelcontextprotocol/express`.
+    - `ctx.http?.authInfo` replaces `extra.authInfo`, and `.tool()` was removed.
+    - `NodeStreamableHTTPServerTransport` / `WebStandardStreamableHTTPServerTransport`. `createMcpHandler` checks neither Host nor Origin.
+    - The auth-server helpers (`mcpAuthRouter`, `ProxyOAuthServerProvider`) are frozen in `@modelcontextprotocol/server-legacy/auth`.
+  - **Python `mcp` v1:**
+    - `FastMCP(name, token_verifier=, auth=AuthSettings(issuer_url=, resource_server_url=, required_scopes=), host=…)` and `@mcp.tool()`, run with `mcp.run(transport="streamable-http")`.
+    - `TokenVerifier.verify_token() -> AccessToken | None`, and `get_access_token()`.
+    - **`AuthSettings.validate_token_resource` defaults to None/False**, which means the audience is not checked. It becomes True in 3.0.
+  - **Python `mcp` v2:** `FastMCP` is renamed **`MCPServer`** (`from mcp.server.mcpserver import MCPServer`), and `mcp.server.fastmcp` is gone.
+  - **Standalone `fastmcp` 4.x:** `JWTVerifier(jwks_uri|public_key, issuer, audience, algorithm, required_scopes)`, `IntrospectionTokenVerifier`, `RemoteAuthProvider`, `OAuthProxy`, and per-tool `auth=require_scopes(...)` / `require_roles(...)`. `BearerAuthProvider` was removed after 2.11.
+
+## 3. Agentic security frameworks
+
+- **OWASP Top 10 for Agentic Applications 2026** (Dec 2025, [genai.owasp.org](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)):
+  - ASI01 Agent Goal Hijack
+  - ASI02 Tool Misuse and Exploitation
+  - ASI03 Identity and Privilege Abuse
+  - ASI04 Agentic Supply Chain Vulnerabilities
+  - ASI05 Unexpected Code Execution
+  - ASI06 Memory & Context Poisoning
+  - ASI07 Insecure Inter-Agent Communication
+  - ASI08 Cascading Failures
+  - ASI09 Human-Agent Trust Exploitation
+  - ASI10 Rogue Agents
+- **OWASP Top 10 for LLM Applications 2025** ([list](https://genai.owasp.org/llm-top-10/)):
+  - LLM01 Prompt Injection
+  - LLM02 Sensitive Information Disclosure
+  - LLM03 Supply Chain
+  - LLM04 Data and Model Poisoning
+  - LLM05 Improper Output Handling
+  - LLM06 Excessive Agency (excessive functionality, permissions, or autonomy, mitigated by "complete mediation")
+  - LLM07 System Prompt Leakage
+  - LLM08 Vector and Embedding Weaknesses
+  - LLM09 Misinformation
+  - LLM10 Unbounded Consumption
+- **Human-in-the-loop APIs:**
+  - Vercel AI SDK v6 has `tool({ needsApproval })`. v7 deprecates it in favor of `toolApproval` on `generateText`/`streamText`/`ToolLoopAgent`, and adds `experimental_toolApprovalSecret`.
+  - OpenAI Agents JS uses `tool({ needsApproval })` with `result.interruptions`. Python uses `@function_tool(needs_approval=…)`.
+  - LangGraph: `interrupt()` with a checkpointer, resumed via `Command(resume=…)`.
+  - LangChain: `HumanInTheLoopMiddleware(interrupt_on=…)`.
+  - Claude Agent SDK: `permissionMode` ∈ `default|acceptEdits|bypassPermissions|plan|dontAsk|auto`, plus `canUseTool`. `bypassPermissions` requires `allowDangerouslySkipPermissions`.
+- **Delegation and identity standards:**
+  - [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html) `act` identifies the current actor, and nested `act` entries are prior actors that MUST NOT drive decisions. `may_act` says who may act for the subject.
+  - Transaction Tokens (`draft-ietf-oauth-transaction-tokens-11`, `Txn-Token` header) propagate user and workload context inside a trust domain.
+  - ID-JAG / Cross-App Access is described in `draft-ietf-oauth-identity-assertion-authz-grant`.
+  - IETF WIMSE has new work in `draft-ietf-wimse-aims-00` (AI identity management).
+  - [SPIFFE](https://spiffe.io/docs/latest/spiffe-about/overview/) provides workload identity (SVIDs).
+  - OpenID Foundation, "Identity Management for Agentic AI" (Oct 2025).
+  - `draft-oauth-ai-agents-on-behalf-of-user` has expired.
+- **Lethal trifecta** ([Willison, 2025-06-16](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)): private data, untrusted content, and external communication together allow exfiltration through prompt injection.
+
+## 4. Web framework and library behaviors
+
+- **Next.js CVE-2025-29927** ([GHSA-f82v-jwr5-mffw](https://github.com/advisories/GHSA-f82v-jwr5-mffw)):
+  - Middleware can be bypassed via `x-middleware-subrequest`.
+  - Fixed in 12.3.5, 13.5.9, 14.2.25, and 15.2.3.
+  - Vercel, Netlify, and Cloudflare deployments were unaffected; `next start` and standalone builds were affected.
+  - Next.js guidance: middleware (renamed **`proxy`** in Next 16) is for optimistic checks only. Authorization belongs in a Data Access Layer, close to the data. **Server Actions are public POST endpoints**: re-verify the session and authorization in each one, because a page-level check does not cover them ([auth guide](https://nextjs.org/docs/app/guides/authentication), [data security](https://nextjs.org/docs/app/guides/data-security)).
+- **jsonwebtoken v9:**
+  - `decode()` does not verify.
+  - `verify()` rejects unsigned tokens unless `none` is listed. The default `algorithms` depend on the key type.
+  - `audience` and `issuer` are checked only when passed. `ignoreExpiration` skips the `exp` check.
+  - Versions < 9.0.0 are affected by CVE-2022-23540 (signature bypass with no algorithms and a falsy key), CVE-2022-23541 (RS→HS forgery), and CVE-2022-23539 (legacy key types). CVE-2022-23529 was **rejected**.
+- **jose (panva):** `decodeJwt()` does not validate. `jwtVerify(token, key, { issuer, audience, algorithms, typ, requiredClaims, maxTokenAge })` never accepts `none`.
+- **PyJWT 2.x:** `algorithms` is required when verifying. `options={"verify_signature": False}` disables everything. If the token has `aud` but no `audience=` is passed, it raises `InvalidAudienceError`. `exp` is checked only if present unless it is listed in `require`.
+- **python-jose:**
+  - `jwt.decode(token, key, algorithms=None)` places **no algorithm restriction**.
+  - **CVE-2026-85394** (GHSA-3qf3-8w2g-rqmx, 2026-09-03) allows HS256 forgery with DER public keys when algorithms are unrestricted. It affects ≤ 3.5.0 and has **no fix**.
+  - CVE-2024-33663 and CVE-2024-33664 were fixed in 3.4.0. The library is effectively unmaintained (last release 2025-05).
+- **express-session:** cookie defaults are `httpOnly: true`, `secure: false`, `sameSite: false`. Call `req.session.regenerate()` on login. MemoryStore is not for production.
+- **Passport < 0.6.0:** session fixation, **CVE-2022-25896** (CWE-384). From 0.6.0, `req.login`/`req.logout` regenerate the session; the `keepSessionInfo: true` option opts out.
+- **Django:** `SESSION_COOKIE_SECURE=False`, `CSRF_COOKIE_SECURE=False`, and `SESSION_COOKIE_HTTPONLY=True` are the defaults; SameSite is `Lax`. **DRF `DEFAULT_PERMISSION_CLASSES` defaults to `AllowAny`.**
+- **CORS:** Starlette/FastAPI `allow_origins=["*"]` together with `allow_credentials=True` **reflects any Origin with credentials** (FastAPI's docs describe it differently from what the code does). Express `cors({origin: true})` reflects the request Origin.
+- **OWASP Password Storage:** Argon2id with m=19 MiB, t=2, p=1. scrypt with N=2^17, r=8, p=1. bcrypt cost ≥ 10, with a 72-byte limit and legacy status. PBKDF2-HMAC-SHA256 with 600,000 iterations.
+
+## 5. OAuth, JWT, and authorization APIs
+
+- **[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html):**
+  - PKCE is MUST for public clients and RECOMMENDED for confidential ones, using S256 (§2.1.1).
+  - Implicit grant SHOULD NOT be used (§2.1.2). The resource owner password grant MUST NOT be used (§2.4).
+  - Redirect URIs must match exactly (§2.1, §4.1.3). Refresh tokens for public clients must be sender-constrained or rotated (§2.2.2).
+  - Access tokens should be audience-restricted (§2.3, §4.10.2), and a resource server MUST reject a token not meant for it.
+  - Mix-up defense uses `iss` (RFC 9207, §4.4). CSRF protection comes from PKCE, `nonce`, or a one-time `state` (§4.7). No open redirectors (§4.11).
+- **[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html):**
+  - Use an algorithm allowlist (§3.1), and do not accept `none` (§3.2).
+  - Validate every crypto operation (§3.3) and the `iss`/`sub` claims (§3.8).
+  - Validate `aud` when one issuer serves many relying parties (§3.9). Don't trust `kid`/`jku`/`x5u` (§3.10).
+  - Use explicit typing via `typ` (§3.11).
+- **[RFC 9068](https://www.rfc-editor.org/rfc/rfc9068.html):** `typ: at+jwt`. Required claims are `iss exp aud sub client_id iat jti`. The resource server rejects an unexpected `typ` or `aud`.
+- **OAuth 2.1** is `draft-ietf-oauth-v2-1-16` (2026-09-03), still a draft.
+- **[OpenID AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0-final.html)** is **Final as of 2026-01-12**.
+  - Request: `subject{type,id,properties}`, `action{name,properties}`, `resource{type,id,properties}`, `context`. Response: `{decision, context}`.
+  - Endpoints: `POST /access/v1/evaluation`, `/access/v1/evaluations`, and `/access/v1/search/{subject,resource,action}`.
+  - `evaluations_semantic` ∈ `execute_all | deny_on_first_deny | permit_on_first_permit`.
+- **Policy engines:**
+  - OPA/Rego: `default allow := false`, tested with `opa test`.
+  - Cedar: default deny, and forbid overrides permit. Validate with `cedar validate`.
+  - OpenFGA: Check, ListObjects, and BatchCheck, tested with `fga model test`.
+  - Cerbos: CheckResources and PlanResources.
+  - Casbin: `Enforce(sub, obj, act)`.
+  - CASL: `defineAbility` / `createMongoAbility`.
+  - The open-source Oso library is archived; Oso Cloud uses Polar.
+
+## 6. Compliance identifiers (*cite exactly*)
+
+- **OWASP ASVS 5.0.0** (May 2025). Cite requirements as `v5.0.0-<ch>.<sec>.<req>`. The chapters are:
+  - V1 Encoding and Sanitization
+  - V2 Validation and Business Logic
+  - V3 Web Frontend Security
+  - V4 API and Web Service
+  - V5 File Handling
+  - V6 Authentication
+  - V7 Session Management
+  - V8 Authorization
+  - V9 Self-contained Tokens
+  - V10 OAuth and OIDC
+  - V11 Cryptography
+  - V12 Secure Communication
+  - V13 Configuration
+  - V14 Data Protection
+  - V15 Secure Coding and Architecture
+  - V16 Security Logging and Error Handling
+  - V17 WebRTC
+- **ASVS requirements by topic:**
+  - **Function-level authorization:** 8.1.1 documents the rules, and 8.2.1 restricts function-level access.
+  - **Object-level (BOLA):** 8.2.2.
+  - **Field-level (BOPLA):** 8.2.3, 15.3.1 (return the minimum fields), and 15.3.3 (mass assignment).
+  - **Enforcement location:** 8.3.1 requires a trusted service layer. 8.3.2 requires authorization changes to apply immediately. 8.3.3 requires decisions to use the *originating subject's* permissions, not an intermediary's.
+  - **Multi-tenancy:** 8.4.1 (cross-tenant controls) and 8.4.2 (admin interfaces).
+  - **JWT:** 9.1.1 (signature), 9.1.2 (algorithm allowlist, no `none`), 9.1.3 (trusted key sources), 9.2.1 (`exp`/`nbf`), 9.2.2 (type), 9.2.3 (`aud` allowlist), 9.2.4 (audience restriction), and 10.3.1 (resource server audience). There is no dedicated `iss` requirement.
+  - **Cookies:** 3.3.1 (`Secure`), 3.3.2 (`SameSite`), 3.3.3 (`__Host-` prefix), and 3.3.4 (`HttpOnly`).
+  - **Sessions:**
+    - 7.2.1: tokens are verified at the backend.
+    - 7.2.4: a new token is issued at (re-)authentication.
+    - 7.3.1 and 7.3.2: timeouts.
+    - 7.4.1: no use after logout or expiry.
+    - 7.4.2: disabled accounts are terminated.
+    - 7.5.1: re-authentication before sensitive changes.
+  - **CSRF:** 3.5.1, 3.5.3, and 10.2.1. There is no dedicated anti-CSRF-token requirement.
+  - **Passwords:** 11.4.2 (KDF), 6.2.1 (minimum 8 characters, 15 recommended), 6.2.4 (top-3000 list), 6.2.5 (no composition rules), 6.2.10 (no forced rotation), and 6.2.12 (breached-password check).
+  - **Anti-automation:** 6.1.1, 6.3.1, and 2.4.1.
+  - **OAuth:**
+    - 10.4.6: PKCE is required and `plain` is rejected.
+    - 10.2.1: CSRF protection via PKCE or `state`.
+    - 10.1.2: `state`, verifier, and nonce are unguessable.
+    - 10.4.1: redirect URIs match exactly.
+    - 10.4.4: no implicit or password grants.
+  - **Logging:** 16.3.1 (authentication events), 16.3.2 (failed authorization; all decisions at L3), 16.3.3 (bypass attempts), and 16.2.5 (no credentials in logs).
+- **OWASP API Security Top 10 2023:**
+  - API1 Broken Object Level Authorization
+  - API2 Broken Authentication
+  - API3 Broken Object Property Level Authorization
+  - API4 Unrestricted Resource Consumption
+  - API5 Broken Function Level Authorization
+  - API6 Unrestricted Access to Sensitive Business Flows
+  - API7 SSRF
+  - API8 Security Misconfiguration
+  - API9 Improper Inventory Management
+  - API10 Unsafe Consumption of APIs
+- **NIST CSF 2.0:**
+  - PR.AA-01: identities and credentials are managed.
+  - PR.AA-02: identities are proofed and bound to credentials.
+  - PR.AA-03: users, services, and hardware are authenticated.
+  - PR.AA-04: identity assertions are protected, conveyed, and verified.
+  - PR.AA-05: access permissions are defined in policy, managed, enforced, and reviewed, with least privilege and separation of duties.
+  - PR.PS-04: log records are generated.
+  - PR.PS-06: secure software development practices are integrated.
+- **NIST SP 800-63B-4** (July 2025):
+  - Single-factor passwords must be at least 15 characters, and at least 8 when used only inside MFA. Allow at least 64.
+  - No composition rules and no forced rotation. Check against a blocklist.
+  - Rate limiting allows at most 100 consecutive failures.
+  - Reauthentication: AAL2 overall ≤ 24 h and inactivity ≤ 1 h; AAL3 overall ≤ 12 h and inactivity ≤ 15 min.
+- **SOC 2 TSC (2017, revised 2022):**
+  - CC6.1: logical access security.
+  - CC6.2: registration, authorization, and removal of users.
+  - CC6.3: role-based access, least privilege, and segregation of duties.
+  - CC6.6: external threats.
+  - CC6.7: transmission.
+  - CC6.8: malicious software.
+  - CC7.2: anomaly monitoring.
+  - CC8.1: change management.
+  - *Time-sensitive:* an AICPA draft from Oct 2026 proposes renumbering for engagements starting on or after Dec 31, 2027.
+- **ISO/IEC 27001:2022 Annex A:**
+  - 5.3 Segregation of duties
+  - 5.15 Access control
+  - 5.16 Identity management
+  - 5.17 Authentication information
+  - 5.18 Access rights
+  - 8.2 Privileged access rights
+  - 8.3 Information access restriction
+  - 8.4 Access to source code
+  - 8.5 Secure authentication
+  - 8.15 Logging
+  - 8.16 Monitoring activities
+  - 8.24 Use of cryptography
+  - 8.25 Secure development life cycle
+  - 8.26 Application security requirements
+  - 8.28 Secure coding
+  - 8.29 Security testing in development and acceptance
+  - 8.32 Change management
+- **GDPR:** Art. 5(1)(c) data minimisation, Art. 5(1)(f) integrity and confidentiality, Art. 25 data protection by design and by default, and Art. 32 security of processing.
+- **HIPAA 45 CFR 164.312:**
+  - (a)(1) access control, with (a)(2)(i) unique user identification, (a)(2)(iii) automatic logoff, and (a)(2)(iv) encryption and decryption.
+  - (b) audit controls.
+  - (c)(1) integrity.
+  - (d) person or entity authentication.
+  - (e)(1) transmission security.
+  - 164.308(a)(4): information access management.
+  - The NPRM of 2025-01-06 (mandatory MFA, removal of the "addressable" category) is **not final**; the target date is 07/2027.
+- **PCI DSS v4.0.1:**
+  - Req 7 restricts access by need to know: 7.2.1 defines the access model, and 7.2.2 assigns access by job function with least privilege.
+  - Req 8 identifies users and authenticates access:
+    - 8.2.1: unique IDs.
+    - 8.3.1: authentication.
+    - 8.3.6: passwords ≥ 12 characters.
+    - 8.4.2: MFA for all non-console CDE access.
+    - 8.6.2: no hardcoded passwords for system or application accounts.
+  - Req 10 logs and monitors access.
+  - The future-dated requirements became mandatory on 2025-03-31.
+- **AI governance:**
+  - NIST AI RMF 1.0 functions are GOVERN, MAP, MEASURE, and MANAGE. NIST AI 600-1 is the GenAI Profile.
+  - EU AI Act Art. 14 covers human oversight and Art. 15 covers accuracy, robustness, and cybersecurity. Both apply to high-risk systems only. Reg. (EU) 2026/1744 delays them to 2 Dec 2027 (Annex III) and 2 Aug 2028 (Annex I).
+- **CWE** (MITRE 4.20):
+  - 78 OS Command Injection
+  - 94 Code Injection
+  - 208 Observable Timing Discrepancy
+  - 290 Authentication Bypass by Spoofing
+  - 295 Improper Certificate Validation
+  - 306 Missing Authentication for Critical Function
+  - 307 Improper Restriction of Excessive Authentication Attempts
+  - 346 Origin Validation Error
+  - 347 Improper Verification of Cryptographic Signature
+  - 352 CSRF
+  - 384 Session Fixation
+  - 441 Unintended Proxy or Intermediary ('Confused Deputy')
+  - 522 Insufficiently Protected Credentials
+  - 613 Insufficient Session Expiration
+  - 614 Sensitive Cookie in HTTPS Session Without 'Secure' Attribute
+  - 636 Not Failing Securely ('Failing Open')
+  - 639 Authorization Bypass Through User-Controlled Key
+  - 770 Allocation of Resources Without Limits or Throttling
+  - 798 Use of Hard-coded Credentials
+  - 807 Reliance on Untrusted Inputs in a Security Decision
+  - 862 Missing Authorization
+  - 863 Incorrect Authorization
+  - 915 Improperly Controlled Modification of Dynamically-Determined Object Attributes
+  - 916 Use of Password Hash With Insufficient Computational Effort
+  - 942 Permissive Cross-domain Security Policy with Untrusted Domains
+  - 1004 Sensitive Cookie Without 'HttpOnly' Flag
+  - 1275 Sensitive Cookie with Improper SameSite Attribute
+  - MITRE *discourages* mapping to 269, 285, 287, and 345, so use the more specific entries.
+
+## 7. Permit.io (public facts only)
+
+- **Check API:** `permit.check(user, action, resource, context?)`.
+  - `resource` can be `"document"`, `"document:123"`, or `{type, key, tenant, attributes}`.
+  - The PDP endpoint is `POST /allowed`.
+  - ABAC needs the container PDP; Cloud PDP returns deny for ABAC rules.
+- **Bulk and data APIs:**
+  - `permit.bulkCheck` (Node) and `bulk_check` (Python).
+  - `getUserPermissions` and `get_user_permissions`.
+  - `checkAllTenants` (Node only).
+  - `filter_objects` (Python), described in the [data filtering docs](https://docs.permit.io/how-to/enforce-permissions/data-filtering/).
+- **Local PDP:** image `permitio/pdp-v2`, run with `docker run -p 7766:7000 -e PDP_API_KEY=…` ([docs](https://docs.permit.io/overview/run-pdp/)).
+- **CLI** (`@permitio/cli`): `permit pdp run|check`, `permit env …`, `permit policy create ai|simple`, `permit test generate e2e`, `permit test run audit`, `permit gitops create github`, and `permit opa policy` ([permit-cli](https://github.com/permitio/permit-cli)).
+- **Permit MCP Gateway** ([overview](https://docs.permit.io/permit-mcp-gateway/overview/)):
+  - A proxy between MCP clients and servers that authenticates the human and binds each tool call to that human and an agent.
+  - It runs `permit.check()` on every call and classifies tools as read, write, or destructive.
+  - Delegation is consent-based, with an admin trust ceiling implemented via ReBAC, and denies by default.
+  - Every decision is logged, and no MCP server changes are needed.
+- **Concepts:**
+  - ReBAC: resource roles, instances, role derivations, and relationship tuples.
+  - ABAC: user sets and resource sets (condition sets).
+  - Elements: approval flows (Operation Approval, Approval Management, Access Request).
+  - GitOps: generated Rego is pushed to a customer repo.
+  - The PDP is open source and built primarily on OPA, with Cedar support.
+  - OPAL syncs policy and data to OPA and Cedar agents in real time.

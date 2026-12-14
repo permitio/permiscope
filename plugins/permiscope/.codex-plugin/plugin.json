@@ -1,0 +1,28 @@
+{
+  "name": "permiscope",
+  "version": "0.4.2",
+  "description": "Permiscope by Permit.io: review authentication, authorization, tenant isolation, and AI agent and MCP access in your codebase.",
+  "author": { "name": "Permit.io", "email": "support@permit.io", "url": "https://www.permit.io" },
+  "homepage": "https://github.com/permitio/permiscope",
+  "repository": "https://github.com/permitio/permiscope",
+  "license": "Apache-2.0",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Permiscope by Permit.io",
+    "shortDescription": "Review auth and agent access",
+    "longDescription": "Permiscope reviews how identity and permissions actually work in your code: JWT and session handling, object- and function-level authorization, tenant isolation, and the tools your AI agents and MCP servers expose. Local, read-only, and evidence-first.",
+    "developerName": "Permit.io",
+    "category": "Coding",
+    "capabilities": ["Read"],
+    "websiteURL": "https://github.com/permitio/permiscope",
+    "privacyPolicyURL": "https://github.com/permitio/permiscope/blob/main/docs/privacy.md",
+    "defaultPrompt": [
+      "Review this app's auth with Permiscope",
+      "Are my MCP and agent tools safe to expose?",
+      "Find IDOR and tenant isolation bugs"
+    ],
+    "brandColor": "#7C5CFF",
+    "composerIcon": "./assets/permiscope-icon.svg",
+    "logo": "./assets/permiscope-icon.svg"
+  }
+}

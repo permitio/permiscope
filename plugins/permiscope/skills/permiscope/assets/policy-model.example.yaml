@@ -1,0 +1,456 @@
+# Permiscope neutral policy model — worked example (design §8.2).
+# Schema and evaluation semantics: references/policy-modeling.md §3–§4.
+# A B2B app with organizations (tenants), projects, and documents, where agents act on behalf of users.
+# Evidence paths are illustrative. In a real proposal, every observed element cites path:line.
+# Values containing ":" are quoted inside [...] and {...} because YAML 1.1 parsers reject them there.
+
+version: permiscope.policy-model/1
+
+tenancy:
+  resource: organization
+  key: tenant
+  isolation: strict
+  membership:
+    source: "Membership(orgId, userId, role)"
+    provenance: observed
+    evidence: ["prisma/schema.prisma:58"]
+
+resources:
+  organization:
+    provenance: observed
+    evidence: ["prisma/schema.prisma:12"]
+    actions: [read, update, manage_members]
+
+  project:
+    provenance: observed
+    evidence: ["prisma/schema.prisma:24"]
+    actions: [create, read, update, delete, create_document]
+    relations:
+      org: { target: organization, cardinality: one, provenance: observed, evidence: ["prisma/schema.prisma:27"] }
+    roles:
+      viewer: { permissions: [read] }
+      editor: { permissions: [update, create_document], includes: [viewer] }
+    derivations:
+      - grant: editor
+        from: { role: admin, via: tenant }
+        provenance: inferred
+        note: "Admins pass every requireRole() check today, so they edit every project."
+
+  document:
+    provenance: observed
+    evidence: ["prisma/schema.prisma:40"]
+    actions: [read, list, update, delete, share, export]
+    attributes:
+      classification:
+        type: enum
+        values: [public, internal, confidential, restricted]
+        provenance: observed
+        evidence: ["prisma/schema.prisma:46"]
+      status: { type: enum, values: [draft, published, archived], provenance: observed, evidence: ["prisma/schema.prisma:47"] }
+    relations:
+      parent: { target: project, cardinality: one, provenance: observed, evidence: ["prisma/schema.prisma:43"] }
+      owner: { target: user, cardinality: one, provenance: observed, evidence: ["prisma/schema.prisma:44"] }
+    roles:
+      viewer: { permissions: [read, list] }
+      editor: { permissions: [update], includes: [viewer] }
+      owner: { permissions: [delete, share, export], includes: [editor] }
+    derivations:
+      - { grant: viewer, from: { role: viewer, via: parent }, provenance: proposed, finding: PSC-AUTHZ-001 }
+      - { grant: editor, from: { role: editor, via: parent }, provenance: proposed, finding: PSC-AUTHZ-001 }
+      - { grant: owner, from: { relation: owner }, provenance: observed, evidence: ["src/routes/documents.ts:77"] }
+
+  agent:
+    provenance: proposed
+    finding: PSC-AGENT-002
+    note: "Agents run today with a shared service key. This adds registered agent identities."
+    actions: [read, register, approve, revoke]
+
+  delegation:
+    provenance: proposed
+    finding: PSC-AGENT-002
+    actions: [create, read, revoke]
+
+  tool:
+    provenance: inferred
+    evidence: ["src/agent/tools.ts:8"]
+    actions: [invoke]
+    attributes:
+      impact: { type: enum, values: [read, write, destructive] }
+
+subjects:
+  user:
+    provenance: observed
+    evidence: ["prisma/schema.prisma:5"]
+    attributes:
+      tenant: { type: string }
+      mfa_enabled: { type: bool, provenance: observed, evidence: ["prisma/schema.prisma:9"] }
+  agent:
+    provenance: proposed
+    finding: PSC-AGENT-002
+    attributes:
+      tenant: { type: string }
+      registration_status: { type: enum, values: [pending, approved, revoked] }
+      assurance: { type: enum, values: [none, attested] }
+  service:
+    provenance: inferred
+    evidence: ["src/workers/indexer.ts:3"]
+    attributes:
+      tenant: { type: string }
+      workload_id: { type: string }
+
+roles:
+  admin:
+    provenance: observed
+    evidence: ["src/middleware/requireRole.ts:9"]
+    permissions:
+      - organization:read
+      - organization:update
+      - organization:manage_members
+      - project:create
+      - agent:read
+      - agent:approve
+      - agent:revoke
+      - delegation:read
+      - delegation:revoke
+      - tool:invoke
+  editor:
+    provenance: observed
+    evidence: ["src/middleware/requireRole.ts:9"]
+    permissions: ["organization:read", "project:create", "delegation:create", "tool:invoke"]
+    note: >-
+      Proposed change: today requireRole('editor') allows updating every document in the tenant
+      (PSC-AUTHZ-001 cluster). Here, document access comes only from project roles.
+      Confirm with the product owner before adopting.
+  viewer:
+    provenance: observed
+    evidence: ["src/middleware/requireRole.ts:9"]
+    permissions: ["organization:read", "delegation:create", "tool:invoke"]
+  agent_operator:
+    provenance: proposed
+    finding: PSC-AGENT-002
+    permissions: ["organization:read", "agent:read", "agent:register"]
+    note: "Manages agent registrations. Grants no document access."
+
+dynamic_roles:
+  approved_agent:
+    subject: agent
+    provenance: proposed
+    when:
+      all_of:
+        - { attr: subject.registration_status, op: eq, value: approved }
+        - { attr: subject.assurance, op: eq, value: attested }
+  mfa_user:
+    subject: user
+    provenance: inferred
+    evidence: ["src/routes/export.ts:15"]
+    when: { attr: subject.mfa_enabled, op: eq, value: true }
+
+dynamic_resources:
+  low_sensitivity_document:
+    resource: document
+    provenance: proposed
+    finding: PSC-AGENT-004
+    when:
+      all_of:
+        - { attr: resource.classification, op: in, value: [public, internal] }
+        - { attr: resource.status, op: in, value: [draft, published] }
+
+delegation:
+  applies_to: [agent]
+  provenance: proposed
+  finding: PSC-AGENT-002
+  record:
+    fields: [id, delegator, agent, tenant, tasks, issued_at, expires_at, revoked]
+    resolved_from: context.delegation_id
+  require: { subject_in: approved_agent }
+  ceiling: delegator
+  admin_ceiling:
+    - document:read
+    - document:list
+    - document:update
+    - document:delete
+    - project:read
+    - tool:invoke
+  task_scopes:
+    summarize: ["document:read", "document:list", "project:read"]
+    edit_drafts: ["document:read", "document:list", "document:update", "document:delete", "tool:invoke"]
+  max_lifetime: PT8H
+  approval_required:
+    - actions: ["document:delete"]
+      finding: PSC-AGENT-001
+    - actions: ["tool:invoke"]
+      when: { attr: resource.impact, op: eq, value: destructive }
+      finding: PSC-AGENT-001
+  sub_delegation: deny
+
+rules:
+  - id: agent-documents
+    effect: allow
+    subjects: [agent]
+    actions: ["document:read", "document:list", "document:update", "document:delete"]
+    when: { resource_in: low_sensitivity_document }
+    provenance: proposed
+    finding: PSC-AGENT-004
+  - id: agent-project-read
+    effect: allow
+    subjects: [agent]
+    actions: ["project:read"]
+    provenance: proposed
+  - id: agent-tools
+    effect: allow
+    subjects: [agent]
+    actions: ["tool:invoke"]
+    provenance: proposed
+  - id: indexer-reads-documents
+    effect: allow
+    subjects: [service]
+    actions: ["document:read", "document:list"]
+    when: { attr: subject.workload_id, op: eq, value: "spiffe://acme.example/indexer" }
+    provenance: inferred
+    evidence: ["src/workers/indexer.ts:21"]
+  - id: no-writes-to-archived
+    effect: deny
+    subjects: [user, agent, service]
+    actions: ["document:update", "document:delete"]
+    when: { attr: resource.status, op: eq, value: archived }
+    provenance: observed
+    evidence: ["src/services/documents.ts:112"]
+  - id: export-requires-mfa
+    effect: deny
+    subjects: [user]
+    actions: ["document:export"]
+    when: { not: { subject_in: mfa_user } }
+    provenance: inferred
+    evidence: ["src/routes/export.ts:15"]
+
+tests:
+  data:
+    tenants: [acme, globex]
+    subjects:
+      user:alice: { tenant: acme, attributes: { mfa_enabled: true } }
+      user:bob: { tenant: acme, attributes: { mfa_enabled: true } }
+      user:carol: { tenant: acme, attributes: { mfa_enabled: true } }
+      user:dave: { tenant: acme, attributes: { mfa_enabled: true } }
+      user:erin: { tenant: acme, attributes: { mfa_enabled: false } }
+      user:mallory: { tenant: globex, attributes: { mfa_enabled: true } }
+      agent:summarizer: { tenant: acme, attributes: { registration_status: approved, assurance: attested } }
+      agent:unvetted: { tenant: acme, attributes: { registration_status: pending, assurance: none } }
+      service:indexer: { tenant: acme, attributes: { workload_id: "spiffe://acme.example/indexer" } }
+    role_assignments:
+      - { subject: "user:alice", role: editor, scope: "tenant:acme" }
+      - { subject: "user:alice", role: editor, scope: "project:apollo" }
+      - { subject: "user:bob", role: viewer, scope: "tenant:acme" }
+      - { subject: "user:bob", role: viewer, scope: "project:apollo" }
+      - { subject: "user:carol", role: admin, scope: "tenant:acme" }
+      - { subject: "user:dave", role: agent_operator, scope: "tenant:acme" }
+      - { subject: "user:erin", role: editor, scope: "tenant:acme" }
+      - { subject: "user:erin", role: editor, scope: "project:apollo" }
+      - { subject: "user:mallory", role: admin, scope: "tenant:globex" }
+    resources:
+      organization:acme: { tenant: acme }
+      organization:globex: { tenant: globex }
+      project:apollo: { tenant: acme, relations: { org: "organization:acme" } }
+      project:zeus: { tenant: globex, relations: { org: "organization:globex" } }
+      document:spec:
+        tenant: acme
+        attributes: { classification: internal, status: published }
+        relations: { parent: "project:apollo", owner: "user:alice" }
+      document:salaries:
+        tenant: acme
+        attributes: { classification: restricted, status: published }
+        relations: { parent: "project:apollo", owner: "user:alice" }
+      document:old-plan:
+        tenant: acme
+        attributes: { classification: internal, status: archived }
+        relations: { parent: "project:apollo", owner: "user:alice" }
+      document:notes:
+        tenant: acme
+        attributes: { classification: internal, status: draft }
+        relations: { parent: "project:apollo", owner: "user:erin" }
+      document:roadmap:
+        tenant: globex
+        attributes: { classification: internal, status: published }
+        relations: { parent: "project:zeus", owner: "user:mallory" }
+      tool:purge_document: { tenant: acme, attributes: { impact: destructive } }
+    delegations:
+      del-sum:
+        delegator: user:alice
+        agent: agent:summarizer
+        tenant: acme
+        tasks: [summarize]
+        issued_at: "2026-10-29T09:00:00Z"
+        expires_at: "2026-10-29T17:00:00Z"
+        revoked: false
+      del-expired:
+        delegator: user:alice
+        agent: agent:summarizer
+        tenant: acme
+        tasks: [summarize]
+        issued_at: "2026-10-28T09:00:00Z"
+        expires_at: "2026-10-28T17:00:00Z"
+        revoked: false
+      del-edit:
+        delegator: user:alice
+        agent: agent:summarizer
+        tenant: acme
+        tasks: [edit_drafts]
+        issued_at: "2026-10-29T09:00:00Z"
+        expires_at: "2026-10-29T17:00:00Z"
+        revoked: false
+      del-bob:
+        delegator: user:bob
+        agent: agent:summarizer
+        tenant: acme
+        tasks: [edit_drafts]
+        issued_at: "2026-10-29T09:00:00Z"
+        expires_at: "2026-10-29T17:00:00Z"
+        revoked: false
+      del-unvetted:
+        delegator: user:alice
+        agent: agent:unvetted
+        tenant: acme
+        tasks: [summarize]
+        issued_at: "2026-10-29T09:00:00Z"
+        expires_at: "2026-10-29T17:00:00Z"
+        revoked: false
+
+  cases:
+    # Users
+    - name: project_editor_reads_document
+      subject: { type: user, id: alice }
+      action: read
+      resource: { type: document, id: spec }
+      expect: allow
+      covers: [document.derivations]
+    - name: project_viewer_cannot_update
+      subject: { type: user, id: bob }
+      action: update
+      resource: { type: document, id: spec }
+      expect: deny
+      covers: [document.roles.viewer]
+    - name: tenant_admin_reads_restricted_via_derivation
+      subject: { type: user, id: carol }
+      action: read
+      resource: { type: document, id: salaries }
+      expect: allow
+      covers: [project.derivations]
+    - name: other_tenant_admin_denied
+      subject: { type: user, id: mallory }
+      action: read
+      resource: { type: document, id: spec }
+      expect: deny
+      covers: [tenancy, PSC-AUTHZ-005]
+    - name: deny_rule_beats_owner_allow
+      subject: { type: user, id: alice }
+      action: delete
+      resource: { type: document, id: old-plan }
+      expect: deny
+      covers: [no-writes-to-archived]
+    - name: owner_without_mfa_cannot_export
+      subject: { type: user, id: erin }
+      action: export
+      resource: { type: document, id: notes }
+      expect: deny
+      covers: [export-requires-mfa]
+    - name: agent_operator_has_no_document_access
+      subject: { type: user, id: dave }
+      action: read
+      resource: { type: document, id: spec }
+      expect: deny
+      covers: [roles.agent_operator]
+
+    # Agents acting on behalf of users (context.now is fixed so results are deterministic)
+    - name: agent_reads_low_sensitivity_with_valid_delegation
+      subject: { type: agent, id: summarizer }
+      action: read
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-sum, now: "2026-10-29T12:00:00Z" }
+      expect: allow
+      covers: [delegation, agent-documents]
+    - name: agent_denied_restricted_document_its_delegator_can_read
+      subject: { type: agent, id: summarizer }
+      action: read
+      resource: { type: document, id: salaries }
+      context: { delegation_id: del-sum, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [low_sensitivity_document, PSC-AGENT-004]
+    - name: agent_expired_delegation_denied
+      subject: { type: agent, id: summarizer }
+      action: read
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-expired, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.record.expires_at]
+    - name: agent_action_outside_task_scope_denied
+      subject: { type: agent, id: summarizer }
+      action: update
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-sum, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.task_scopes]
+    - name: agent_exceeding_delegator_ceiling_denied
+      subject: { type: agent, id: summarizer }
+      action: update
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-bob, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.ceiling]
+    - name: agent_delete_without_approval_denied
+      subject: { type: agent, id: summarizer }
+      action: delete
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-edit, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.approval_required, PSC-AGENT-001]
+    - name: agent_delete_with_bound_approval_allowed
+      subject: { type: agent, id: summarizer }
+      action: delete
+      resource: { type: document, id: spec }
+      context:
+        delegation_id: del-edit
+        now: "2026-10-29T12:00:00Z"
+        approval: { status: granted, action: delete, resource: "document:spec", approver: "user:alice" }
+      expect: allow
+      covers: [delegation.approval_required]
+    - name: agent_destructive_tool_without_approval_denied
+      subject: { type: agent, id: summarizer }
+      action: invoke
+      resource: { type: tool, id: purge_document }
+      context: { delegation_id: del-edit, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.approval_required, PSC-AGENT-001]
+    - name: unapproved_agent_denied
+      subject: { type: agent, id: unvetted }
+      action: read
+      resource: { type: document, id: spec }
+      context: { delegation_id: del-unvetted, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [approved_agent]
+    - name: agent_cross_tenant_denied
+      subject: { type: agent, id: summarizer }
+      action: read
+      resource: { type: document, id: roadmap }
+      context: { delegation_id: del-sum, now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [tenancy]
+    - name: agent_without_delegation_denied
+      subject: { type: agent, id: summarizer }
+      action: read
+      resource: { type: document, id: spec }
+      context: { now: "2026-10-29T12:00:00Z" }
+      expect: deny
+      covers: [delegation.record]
+
+    # Autonomous service: a separate path (workload identity plus explicit permissions)
+    - name: indexer_reads_document
+      subject: { type: service, id: indexer }
+      action: read
+      resource: { type: document, id: spec }
+      expect: allow
+      covers: [indexer-reads-documents]
+    - name: indexer_cannot_delete
+      subject: { type: service, id: indexer }
+      action: delete
+      resource: { type: document, id: spec }
+      expect: deny
+      covers: [default-deny]

@@ -1,0 +1,53 @@
+# Copy to .github/workflows/permiscope.yml. Pin permitio/permiscope to a release tag or commit SHA.
+# See https://permiscope.permit.io/docs/guides/ci-cd/ for gating, baselines, and fork PR notes.
+name: permiscope
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # SARIF upload to code scanning
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+
+      # Writes the Markdown report to the job summary, uploads SARIF, then applies the gate.
+      - uses: permitio/permiscope@v0.4.2
+        with:
+          path: .
+          fail-on: high
+          min-confidence: high
+          # min-probability: balanced   # report and gate only findings above the calibrated cutoff
+          # baseline: .permiscope-baseline.json
+
+  diff:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Permiscope
+        run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+
+      - name: New findings in this pull request
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set +e
+          permiscope diff . --base "origin/$BASE_REF" --format md \
+            --fail-on high --min-confidence high > permiscope-diff.md
+          code=$?
+          cat permiscope-diff.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code

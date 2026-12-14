@@ -1,0 +1,95 @@
+---
+title: Benchmarks
+description: How Permiscope performs on deliberately vulnerable apps, a secure fixture, and real open-source codebases, including judged false-positive rates, the balanced probability cutoff, and Goldfish reviewer results.
+---
+
+import Benchmarks from '../../../../components/docs/Benchmarks.astro';
+import meta from '../../../../data/benchmarks.json';
+
+export const cal = meta.calibration;
+export const pct = (n) => `${Math.round(n * 1000) / 10}%`;
+
+Permiscope is run on in-repository fixtures and anonymized open-source projects. The labelled-fixture table and in-repository example reports are current. The real-world aggregate totals and Goldfish pre-check were measured with Permiscope {meta.version}, and the probability model was refitted on {cal.fitted}.
+
+## Totals
+
+<Benchmarks view="totals" />
+
+"Open candidate findings" are engine output before human or Goldfish verification. They are leads to verify, not confirmed vulnerabilities.
+
+## Labelled fixtures
+
+The repository includes five deliberately vulnerable apps: Express, FastAPI, Flask, Django REST Framework, and Next.js. Each one lists its planted bugs in an `expected.json` file, and together they plant every Permiscope rule at least once. The file also lists, one by one, the accurate findings that aren't planted bugs, so that no open finding is unaccounted for. `tests/eval_examples.py` checks that every planted bug is found and counts unexpected findings at medium or high confidence. Each vulnerable app has a secure twin that implements the same product correctly and must produce no findings at all. See [`examples/README.md`](https://github.com/permitio/permiscope/blob/main/examples/README.md) for what each app is.
+
+<Benchmarks view="fixtures" />
+
+These fixtures are written by the Permiscope maintainers, so treat them as regression tests for known patterns, not as an independent accuracy measurement. CI fails if recall on any vulnerable fixture drops below 90%, if precision drops below 80%, or if a secure twin produces any open finding at all.
+
+## In-repository example reports
+
+Full scan results for the Express example fixtures:
+
+<Benchmarks view="published" />
+
+## Real-world codebases
+
+Permiscope was also run on {meta.realWorld.length} anonymized open-source projects (project names, repository URLs, and commit SHAs are omitted):
+
+<Benchmarks view="real-world" />
+
+We publish only anonymized aggregate numbers for these projects. Their findings are unverified candidates, and publishing per-project vulnerability lists before maintainers have reviewed them wouldn't be responsible. The [field report](/docs/project/field-report/) describes the ones judged real without naming the projects. Scan times are from a single run on a cloud VM, so treat them as orders of magnitude.
+
+## Goldfish challenges
+
+The deterministic Goldfish layer challenged up to 15 findings on each of these codebases:
+
+<Benchmarks view="goldfish" />
+
+"Contested" findings had strong counter-evidence and had their confidence lowered. "Inconclusive" findings had a weak counter-hint and are good candidates for a zero-context subagent. "Contested" is the engine's own pre-check, not a verdict: on the labelled fixtures it also contests real, planted bugs when a sibling route has the check, which is why the skill sends high and critical findings to a fresh subagent. See [Goldfish review](/docs/concepts/goldfish/#results-so-far).
+
+## False positives and the balanced cutoff
+
+Every finding carries a [probability](/docs/concepts/findings/#probability) that it is real and worth a developer's attention. To fit and check it, {cal.judged} findings from {cal.repositories} open-source repositories (the {meta.realWorld.length} real-world projects above, plus others including deliberately vulnerable training apps) were each judged real, false positive, or intended by reviewers working from a written rubric, and a second judge relabelled a sample to check agreement. The planted bugs in the example apps join the fit at a lower weight. The judged findings stay private for the same reason the per-project findings do.
+
+The balanced cutoff is the probability that maximizes the F1 score averaged over held-out real-world findings and held-out example findings. "Held out" means each repository is scored by a model fitted without it. The cutoff itself, and the choice of model, were picked on the same held-out scores, so the precision and recall at the cutoff are somewhat optimistic.
+
+<Benchmarks view="calibration" />
+
+Unfiltered, about one real-world finding in four was judged real. At the cutoff, {pct(cal.atCutoff.recall)} of real findings stay while {pct(1 - cal.atCutoff.kept_share)} of the output is hidden, and {pct(cal.exampleRecall)} of planted bugs stay. Below the cutoff means "check before acting", not "false positive": about three real findings in ten fall there. `--min-probability balanced` applies the cutoff to any command, except that it keeps critical and high vulnerabilities at high confidence that nothing argues against: the probability falls with repository size, so in a large repository those can score below it.
+
+How often a finding was real depends a lot on its category:
+
+<Benchmarks view="categories" />
+
+None of the agentic or MCP findings in this sample was judged real: there were only 22 of them, and the planted bugs in the example apps still give those rules middling probabilities, so treat them as unmeasured. Unjudged policy and token rules fall back to kind and confidence alone. Lifecycle findings (outdated auth libraries, for example) were usually real.
+
+Before fitting, the judged findings drove rule fixes. Before the fixes, these repositories produced 652 open findings and 401 of them were judged; the fixes stopped reporting 106 of the judged false positives and intended findings without losing any of the 70 judged real ones, and open findings fell to 419. The numbers above are for the fixed rules. The remaining screening signals, such as admin-only routes, capability URLs, test doubles, and placeholder values, explain why a finding scored low, but they barely change how well the probability ranks findings (held-out AUC {cal.auc.toFixed(3)} without them, {cal.aucWithScreening.toFixed(3)} with them).
+
+## Goldfish reviewers, measured
+
+{cal.reviews.reviewed} judged findings from {cal.reviews.repositories} repositories ({cal.reviews.real} of them real) were given to zero-context subagents with the standard Goldfish brief and no other context. Each returned a verdict and a probability, which `--verdicts` applies. The sample was chosen to cover every rule rather than in proportion to how often each fires, which is why Permiscope's own score ranks it worse than the full set.
+
+<Benchmarks view="reviews" />
+
+Every real finding was marked `confirmed` or `likely`, and none of the {cal.reviews.verdicts.dismissed.findings + cal.reviews.verdicts.intended.findings} `dismissed` or `intended` verdicts hid a real one. Once a reviewer had read the code, Permiscope's estimate added nothing, so the combined probability is the reviewer's, recalibrated. The same balanced cutoff works for both. An earlier version of the brief agreed with the labels on 82 of 96 findings. Asking reviewers to judge whether the weakness is present rather than how much it matters, and to keep `intended` for code that cannot reach production, raised that to 91. The reviewers and the judges came from the same model family, so treat these numbers as an upper bound for other reviewers.
+
+## What these numbers do and don't show
+
+- **They show** that Permiscope extracts entrypoints across Express, NestJS, Next.js, FastAPI, Flask, Django, and agent and MCP code at scale, finds the planted bugs, and stays quiet on correct code, and how often its real-world findings were judged real.
+- **They don't show** maintainer-verified accuracy. The real-world judgments come from reviewers reading the code against a rubric, not from the projects' maintainers, so treat the precision figures as estimates.
+- **Coverage varies.** Frameworks with custom routing conventions or runtime-constructed handlers can leave entrypoints `unknown`, and the coverage section says so.
+
+## Reproduce
+
+From a clone of the repository:
+
+```bash
+# Fixtures
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan examples/vulnerable-express-api
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan examples/secure-express-api
+python3 tests/eval_examples.py
+
+# Any project
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan path/to/project --format md --goldfish -o report.md
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py goldfish path/to/project --limit 15 -o goldfish.md
+```

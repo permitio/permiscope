@@ -1,0 +1,52 @@
+name: Bug
+description: Permiscope crashed, exited with code 3, produced broken output, or a command did not work as documented.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Permiscope version
+      description: Output of `permiscope --version`.
+      placeholder: "0.4.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: How you ran it
+      options:
+        - CLI (pipx or the script)
+        - Claude Code skill or plugin
+        - Cursor skill or plugin
+        - Codex skill or plugin
+        - Another coding assistant
+        - GitHub Action
+        - pre-commit hook
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.12 on macOS 15
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Rerun with `-v` to include the traceback. Remove any secrets or proprietary code first.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected

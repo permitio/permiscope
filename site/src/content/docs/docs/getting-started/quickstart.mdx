@@ -1,0 +1,85 @@
+---
+title: Quickstart
+description: Install Permiscope in your coding assistant or terminal and run your first authentication and authorization review.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+
+<Steps>
+
+1. **Install Permiscope** where you review code.
+
+    <Tabs syncKey="assistant">
+    	<TabItem label="Claude Code">
+    		```text
+    		/plugin marketplace add permitio/permiscope
+    		/plugin install permiscope@permiscope
+    		```
+    	</TabItem>
+    	<TabItem label="Cursor">
+    		Open **Settings → Plugins → From GitHub Repository** and enter `permitio/permiscope`.
+    	</TabItem>
+    	<TabItem label="Codex">
+    		```bash
+    		codex plugin marketplace add permitio/permiscope
+    		codex plugin add permiscope@permiscope
+    		```
+    	</TabItem>
+    	<TabItem label="Gemini CLI">
+    		```bash
+    		gemini extensions install https://github.com/permitio/permiscope
+    		```
+    	</TabItem>
+    	<TabItem label="Any agent">
+    		```bash
+    		npx skills add permitio/permiscope
+    		```
+    	</TabItem>
+    	<TabItem label="CLI">
+    		```bash
+    		pipx install git+https://github.com/permitio/permiscope
+    		```
+    	</TabItem>
+    </Tabs>
+
+2. **Run a review.** In your assistant, open the repository and ask:
+
+    > Review my application's authentication and authorization with Permiscope.
+
+    Or run the CLI from the repository root:
+
+    ```bash
+    permiscope scan .
+    ```
+
+3. **Verify what matters.** For high and critical findings, the skill runs a [Goldfish review](/docs/concepts/goldfish/): a zero-context subagent tries to disprove each one before you act on it. From the CLI, write the briefs with `permiscope goldfish . --min-severity high --briefs-dir .permiscope/goldfish`.
+
+4. **Fix and lock it in.** Ask for patches and negative authorization tests for confirmed findings, then add the [GitHub Action](/docs/guides/ci-cd/) so regressions fail the build.
+
+</Steps>
+
+<Aside type="tip" title="No install needed for a first look">
+From a clone of the repository you can run the engine directly:
+
+```bash
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan path/to/your/app
+```
+</Aside>
+
+## Prompts to try
+
+- "Find tenant isolation and object-level authorization vulnerabilities."
+- "Analyze whether my APIs are safe to expose to AI agents."
+- "Review my MCP server's tool authorization."
+- "Suggest a better authorization model using RBAC, ABAC, and ReBAC."
+- "Generate authorization regression tests for these findings."
+- "Map the access-control findings to HIPAA and GDPR, with evidence statuses."
+
+## What you get
+
+- Findings ranked by severity and confidence, each with `path:line` evidence and a fix.
+- A posture rating per area: authentication, authorization, policy, tokens, agentic, lifecycle, and coverage.
+- An **agentic migration delta** that shows what changes for each control when agents arrive.
+- A compliance-relevance map with evidence statuses, not certifications.
+
+Continue with [Your first review](/docs/getting-started/first-review/) for a guided walkthrough.

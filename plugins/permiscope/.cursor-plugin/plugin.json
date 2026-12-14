@@ -1,0 +1,12 @@
+{
+  "name": "permiscope",
+  "version": "0.4.2",
+  "description": "Permiscope by Permit.io: review authentication, authorization, tenant isolation, and AI agent and MCP access in your codebase.",
+  "author": { "name": "Permit.io", "email": "support@permit.io" },
+  "homepage": "https://github.com/permitio/permiscope",
+  "repository": "https://github.com/permitio/permiscope",
+  "license": "Apache-2.0",
+  "keywords": ["security", "authorization", "authentication", "idor", "bola", "mcp", "ai-agents", "code-review"],
+  "logo": "assets/permiscope-icon.svg",
+  "skills": "skills/"
+}

@@ -1,0 +1,1209 @@
+"""Extract the agent surface: MCP servers, MCP tools, and AI-agent tools (TS/JS and Python).
+
+Tools become ``Entrypoint`` records (``kind`` ``mcp-tool`` or ``agent-tool``, ``method`` ``TOOL``, ``path`` = tool
+name) so the same authorization analysis applies to them as to HTTP routes: the model-supplied arguments play the
+role of request input, and whoever the agent acts for plays the role of the caller.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from . import lexer
+from .config import Config
+from .extract_js import (
+    Func,
+    JsFile,
+    Mw,
+    _Builder,
+    _function_at,
+    _handler_from_span,
+    _inline_func,
+    _is_function_arg,
+    _params_of,
+    _text_of,
+    extract_js,
+)
+from .extract_js import _Project as _JsProject
+from .extract_py import PyModule, _body_code, _call_name, _kw, _PyBuilder, _PyProject, _str
+from .files import FileSet, guard, is_test_path
+from .model import Entrypoint, Location, McpServer
+from .signals import (
+    CREDENTIAL_ENV,
+    CREDENTIAL_NAME,
+    ID_NAME,
+    PRIVILEGED_CREDENTIAL,
+    SENSITIVE_MODEL,
+    BodyAnalysis,
+    summarize_authz,
+)
+
+
+@dataclass
+class AgentResult:
+    tools: List[Entrypoint] = field(default_factory=list)
+    mcp_servers: List[McpServer] = field(default_factory=list)
+    permission_modes: List[Location] = field(default_factory=list)
+    agent_configs: List[str] = field(default_factory=list)
+    parse_errors: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+    unread_tools: int = 0  # registrations that were seen and whose tool is missing
+
+
+# ---------------------------------------------------------------------------
+# Vocabulary
+# ---------------------------------------------------------------------------
+
+SCOPE_CHECK = re.compile(
+    r"(?i)\b(?:require|check|has|assert|ensure|verify|enforce)_?scopes?\s*\(|\bscopes?\s*[?!]?\s*\.\s*(?:includes|has|contains|indexOf)\s*\("
+    r"|\bin\s+[\w.]+\.scopes\b|\.scopes\b[^\n]*\b(?:issuperset|issubset|every|some)\b"
+)
+TOKEN_PASSTHROUGH = re.compile(
+    r"authInfo\s*[?!]?\s*\.\s*token\b|get_access_token\s*\(\s*\)\s*\.\s*token\b|\baccess_token\s*\.\s*token\b"
+)
+_TS_AUDIENCE_CHECK = re.compile(
+    r"\bcheckResourceAllowed\s*\(|\b(?:jwtVerify|verify)\s*\([^;]*?\baudience\s*:|\.\s*aud\b\s*(?:!==|===|!=|==)|"
+    r"(?:!==|===|!=|==)\s*[\w$.?]*\.\s*aud\b|\[\s*['\"]aud['\"]\s*\]",
+    re.S,
+)
+_IDENTITY_SOURCE = re.compile(
+    r"authInfo|get_access_token\s*\(|\b(?:ctx|context|wrapper)\s*\.\s*(?:context|deps|user|session|principal)\b|\bconfigurable\b"
+)
+_CTX_ANNOTATION = re.compile(
+    r"RunContextWrapper|RunContext|ToolContext|ToolRuntime|RunnableConfig|InjectedToolArg|InjectedState|CallbackManager\w*|\bContext\b"
+)
+_CTX_PARAM_NAMES = {"self", "cls", "ctx", "context", "config", "run_manager", "callbacks", "runtime", "tool_context", "wrapper"}
+_FETCH_CALL = re.compile(
+    r"(?<![\w$.])fetch\s*\(|\baxios\s*(?:\.\s*(?:get|post|request)\s*)?\(|\b(?:requests|httpx|client|session)\s*\.\s*(?:get|post|request)\s*\("
+    r"|\burlopen\s*\(|\bpage\s*\.\s*goto\s*\("
+)
+_UNTRUSTED_SOURCE = re.compile(
+    r"(?i)\b(?:browse|scrape|crawl|read_?emails?|readInbox|inbox|search_?web|web_?search|tavily|serpapi|similarity_?search|"
+    r"similaritySearch|load_?url|playwright|puppeteer)\b"
+)
+_NAME_CAPS = {
+    "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
+    "payments": re.compile(r"(?i)refund|charge|payout|transfer_?funds|send_?money|capture_?payment|issue_?credit"),
+    "external-communication": re.compile(r"(?i)send|e_?mail|notify|post_?message|sms|tweet|publish"),
+    "untrusted-input": re.compile(r"(?i)fetch_?url|read_?url|browse|scrape|crawl|search.*web|web.*search|read_?e?mails?|inbox"),
+    "code-execution": re.compile(r"(?i)exec|shell|bash|terminal|eval|python_?repl|run_?(?:code|command|script|python|sql|query)"),
+}
+PERMISSION_MODE = re.compile(
+    r"permissionMode\s*:\s*['\"]bypassPermissions['\"]|permission_mode\s*=\s*['\"]bypassPermissions['\"]"
+    r"|allowDangerouslySkipPermissions\s*:\s*true|allow_dangerously_skip_permissions\s*=\s*True|--dangerously-skip-permissions"
+)
+
+_JS_TOOL_SPECS = {
+    "ai": "vercel-ai",
+    "@openai/agents": "openai-agents",
+    "@langchain/core/tools": "langchain",
+    "langchain/tools": "langchain",
+    "@anthropic-ai/claude-agent-sdk": "claude-agent-sdk",
+    "@mastra/core/tools": "mastra",
+    "@mastra/core": "mastra",
+}
+_JS_FILE_APPROVAL = {
+    "vercel-ai": re.compile(r"\btoolApproval\b|\bexperimental_toolApproval\b|\bonToolApproval\b"),
+    "claude-agent-sdk": re.compile(r"\bcanUseTool\s*:"),
+    "langchain": re.compile(r"\bHumanInTheLoop\w*\s*\(|\bhumanInTheLoop\w*\s*\(|\binterruptBefore\s*:"),
+}
+_PY_FILE_APPROVAL = {
+    "langchain": re.compile(r"\bHumanInTheLoopMiddleware\s*\(|\binterrupt_before\s*="),
+    "claude-agent-sdk": re.compile(r"\bcan_use_tool\s*="),
+}
+_JS_TRANSPORTS = [
+    (re.compile(r"\bnew\s+(?:Node|WebStandard)?StreamableHTTPServerTransport\s*\("), "streamable-http"),
+    (re.compile(r"\bnew\s+SSEServerTransport\s*\("), "sse"),
+    (re.compile(r"\bnew\s+StdioServerTransport\s*\("), "stdio"),
+    (re.compile(r"\bcreateMcpHandler\s*\(|\bcreateMcpExpressApp\s*\("), "streamable-http"),
+]
+_JS_SERVER_CTOR = re.compile(r"(?:(?<![\w$.])(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::\s*[\w$<>]+\s*)?=\s*)?\bnew\s+(McpServer|Server)\s*\(")
+_JS_TOOL_REG = re.compile(r"(?<![\w$.])((?:this\s*\.\s*)?[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*\.\s*(registerTool|tool)\s*\(")
+_JS_CALL_HANDLER = re.compile(r"\.\s*setRequestHandler\s*\(\s*CallToolRequestSchema\b")
+_JS_BOUND = re.compile(r"((?:this\s*\.\s*)?[A-Za-z_$][\w$.]*)\s*\.\s*bind\s*\(")
+_EXPOSURE = {"stdio": 0, "unknown": 1, "sse": 2, "streamable-http": 3}
+_JS_ROUTE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*(post|get|all|use|delete|route)\s*\(")
+_PY_MCP_CTORS = {"FastMCP", "MCPServer", "Server"}
+_PY_LOW_LEVEL = ((re.compile(r"\bStreamableHTTPSessionManager\s*\("), "streamable-http"), (re.compile(r"\bSseServerTransport\s*\("), "sse"),
+                 (re.compile(r"\bstdio_server\s*\("), "stdio"))
+_PY_RUNS = {"run", "run_async", "run_stdio_async", "streamable_http_app", "http_app", "sse_app", "run_streamable_http_async", "run_sse_async",
+            "run_http_async"}
+_JS_ASSIGNMENT = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+def _capabilities(body: BodyAnalysis, name: str, description: str, inputs: Sequence[str], handler_code: str,
+                  lang: str) -> List[str]:
+    caps = set(body.capabilities)
+    if "untrusted-input" in caps and not _reads_untrusted(handler_code, inputs, lang):
+        caps.discard("untrusted-input")
+    for cap, pat in _NAME_CAPS.items():
+        if pat.search(name):
+            caps.add(cap)
+    if description and _UNTRUSTED_SOURCE.search(description):
+        caps.add("untrusted-input")
+    return sorted(caps)
+
+
+def _reads_untrusted(code: str, inputs: Sequence[str], lang: str) -> bool:
+    """Untrusted content enters when the model picks the URL, or the tool reads web/mail/search sources."""
+    skel = lexer.skeleton_py(code) if lang == "python" else lexer.skeleton_js(code)
+    if _UNTRUSTED_SOURCE.search(skel):
+        return True
+    names = set(inputs)
+    for m in _FETCH_CALL.finditer(skel):
+        open_idx = m.end() - 1
+        close = lexer.find_matching(skel, open_idx)
+        if close < 0:
+            continue
+        spans = lexer.split_args(skel, open_idx, close)
+        if not spans:
+            continue
+        first = code[spans[0][0]: spans[0][1]].strip()
+        head = re.match(r"[`'\"]?(?:\$\{|f?['\"]?\{)?\s*([A-Za-z_$][\w$]*)", first)
+        if head and head.group(1) in names and not re.match(r"[`'\"][^$`{]", first):
+            return True
+        if first.startswith("f") and re.match(r"f['\"]\{(\w+)", first) and re.match(r"f['\"]\{(\w+)", first).group(1) in names:
+            return True
+    return False
+
+
+def _file_approval(pattern: re.Pattern, skel: str, code: str, name: str) -> bool:
+    """Whether an agent in the file asks a person before ``name`` runs. A list of tools limits it to those tools."""
+    if not pattern.search(skel):
+        return False
+    listed = [m for m in re.finditer(r"\binterrupt_?[oO]n\s*[:=]\s*\{", skel)]
+    named: Dict[str, str] = {}
+    for m in listed:
+        close = lexer.find_matching(skel, m.end() - 1)
+        named.update(re.findall(r"['\"]?([A-Za-z_][\w-]*)['\"]?\s*:\s*([A-Za-z_{\[]+)", code[m.end(): close]) if close > 0 else [])
+    return named[name].lower() != "false" if name in named else not named
+
+
+def _approval_in_config(text: str) -> bool:
+    return bool(
+        re.search(r"\bneedsApproval\s*:\s*(?!false\b|undefined\b|null\b)\S", text)
+        or re.search(r"\bneeds_approval\s*=\s*(?!False\b|None\b)\S", text)
+    )
+
+
+def _tags(body: BodyAnalysis, name: str, code: str, caps: Sequence[str]) -> List[str]:
+    tags: Set[str] = set()
+    if any(op.op in ("create", "update", "delete") for op in body.data_ops) or {"destructive", "payments"} & set(caps):
+        tags.add("state-changing")
+    if any(op.model and SENSITIVE_MODEL.search(op.model) for op in body.data_ops) or SENSITIVE_MODEL.search(name):
+        tags.add("sensitive")
+    if body.exec_from_input:
+        tags.add("input-reaches-execution")
+    if TOKEN_PASSTHROUGH.search(code):
+        tags.add("token-passthrough")
+    return sorted(tags)
+
+
+def _cred_vars_from(code: str, assign: re.Pattern) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for m in assign.finditer(code):
+        names = [next((g for g in mm.groups() if g), "") for mm in CREDENTIAL_ENV.finditer(m.group(2))]
+        names = [n for n in names if n and CREDENTIAL_NAME.search(n)]
+        if names:
+            out[m.group(1)] = next((n for n in names if PRIVILEGED_CREDENTIAL.search(n)), names[0])
+    return out
+
+
+def _authz(body: BodyAnalysis, scope_ev: List[str], via: List[str], unresolved: bool) -> Tuple[str, List[str]]:
+    base = "permission" if scope_ev else "none"
+    authz, ev = summarize_authz(body, base)
+    ev = scope_ev + ev + via
+    if authz == "none" and unresolved and not body.data_ops:
+        authz = "unknown"
+        ev.append("data access is delegated to code that could not be resolved")
+    return authz, ev
+
+
+def _dedupe(items: Iterable[str]) -> List[str]:
+    seen: Set[str] = set()
+    out = []
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            out.append(it)
+    return out
+
+
+def _tool_authn(server: Optional[McpServer], kind: str) -> Tuple[str, List[str]]:
+    if kind == "agent-tool":
+        return "unknown", ["runs inside an agent; authentication happens where the agent is invoked"]
+    if server is None:
+        return "unknown", ["MCP server for this tool was not found"]
+    where = f"{server.transport_file or server.file}:{server.auth_line or server.transport_line or server.line}"
+    if server.auth == "enforced":
+        return "enforced", [f"MCP server requires a bearer token ({where})"]
+    if server.auth == "none":
+        return "none", [f"MCP server on {server.transport} transport has no authentication ({where})"]
+    if server.auth == "not-applicable":
+        return "unknown", ["stdio transport: the client that launches the server controls access"]
+    return "unknown", ["MCP server transport or authentication could not be resolved"]
+
+
+# ---------------------------------------------------------------------------
+# TypeScript / JavaScript
+# ---------------------------------------------------------------------------
+
+
+class _Js:
+    def __init__(self, files: FileSet, config: Config, result: AgentResult,
+                 project: Optional[_JsProject] = None, http: Optional[Sequence[Entrypoint]] = None) -> None:
+        self.p = project if project is not None else _JsProject(files, config)
+        self.http = http if http is not None else extract_js(files, config).entrypoints
+        self.unread: List[str] = []
+        self.b = _Builder(self.p)
+        self.config = config
+        self.result = result
+        self.servers: Dict[Tuple[str, int], McpServer] = {}
+        self.server_vars: Dict[str, Dict[str, McpServer]] = {}
+
+    # -- MCP servers ---------------------------------------------------------
+    def servers_and_transports(self) -> None:
+        for path, f in self.p.files.items():
+            if re.search(r"@modelcontextprotocol|mcp-handler|@vercel/mcp-adapter|\bMcpServer\b", f.code):
+                with guard(self.result.parse_errors, path, "MCP server extraction"):
+                    self._file_servers(path, f)
+        found: Dict[int, List[Tuple[int, JsFile, int, str]]] = {}
+        servers = {id(srv): srv for srv in self.servers.values()}
+        for path, f in self.p.files.items():
+            with guard(self.result.parse_errors, path, "MCP transport extraction"):
+                for pat, transport in _JS_TRANSPORTS:
+                    for m in pat.finditer(f.skel):
+                        for srv in self._servers_for_transport(f):
+                            found.setdefault(id(srv), []).append((_EXPOSURE[transport], f, m.start(), transport))
+        for key, transports in found.items():
+            _, f, off, transport = max(transports, key=lambda t: t[0])  # the most exposed one; the first of equals
+            with guard(self.result.parse_errors, f.path, "MCP transport extraction"):
+                self._apply_transport(servers[key], f, off, transport)
+
+    def _file_servers(self, path: str, f: JsFile) -> None:
+        for m in _JS_SERVER_CTOR.finditer(f.skel):
+            if m.group(2) == "Server" and "@modelcontextprotocol/sdk/server" not in f.code:
+                continue
+            open_idx = m.end() - 1
+            close = lexer.find_matching(f.skel, open_idx)
+            args = f.code[open_idx + 1: close] if close > 0 else ""
+            nm = re.search(r"\bname\s*:\s*['\"]([^'\"]+)['\"]", args)
+            ctor_off = f.skel.find("new", m.start())
+            srv = McpServer(file=path, line=f.line(ctor_off), sdk="mcp-typescript", name=nm.group(1) if nm else None)
+            self.servers[(path, srv.line)] = srv
+            if m.group(1):
+                self.server_vars.setdefault(path, {})[m.group(1)] = srv
+        for m in re.finditer(r"\bcreateMcpHandler\s*\(", f.skel):
+            srv = McpServer(file=path, line=f.line(m.start()), sdk="mcp-handler")
+            self.servers[(path, srv.line)] = srv
+
+    def _servers_for_transport(self, f: JsFile) -> List[McpServer]:
+        local = [s for (p, _), s in self.servers.items() if p == f.path]
+        if local:
+            return local
+        imported = {t[0] for t in f.imports.values() if t[0]}
+        linked = [s for (p, _), s in self.servers.items() if p in imported]
+        if linked:
+            return linked
+        return list(self.servers.values()) if len(self.servers) == 1 else []
+
+    def _apply_transport(self, srv: McpServer, f: JsFile, off: int, transport: str) -> None:
+        srv.transport = transport
+        srv.transport_file = f.path
+        srv.transport_line = f.line(off)
+        if transport == "stdio":
+            srv.auth = "not-applicable"
+            srv.origin_validation = "not-applicable"
+            srv.evidence.append(f"stdio transport ({f.path}:{srv.transport_line})")
+            return
+        srv.evidence.append(f"{transport} transport ({f.path}:{srv.transport_line})")
+        code = f.code
+        bearer_vars = {m.group(1) for m in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireBearerAuth\s*\(", code)}
+        route = self._enclosing_route(f, off)
+        served_by = self._http_entrypoints(f, off)
+        if not served_by and "createMcpHandler" in code:
+            served_by = [ep for ep in self.http if ep.file == f.path and ep.kind == "http"]
+        auth_blob = " ".join(route[0] + route[1]) if route is not None else code if "createMcpHandler" in code else ""
+        auth_blob += " " + " ".join(name for ep in served_by for name in ep.middleware)
+        bearer_ref = re.search(r"\brequireBearerAuth\s*\(|\bverifyBearerToken\b|\bwithMcpAuth\s*\(", auth_blob) or any(
+            re.search(rf"(?<![\w$.]){re.escape(v)}\b", auth_blob) for v in bearer_vars
+        )
+        if bearer_ref:
+            call = re.search(r"\b(requireBearerAuth|withMcpAuth)\s*\(", code)
+            optional = bool(re.search(r"\bwithMcpAuth\s*\([^;]*\brequired\s*:\s*false", code, re.S))
+            srv.auth = "none" if optional else "enforced"
+            if call:
+                srv.auth_line = f.line(call.start())
+                close = lexer.find_matching(f.skel, call.end() - 1)
+                options = code[call.end(): close] if close > 0 else ""
+                srv.audience_validated = bool(
+                    re.search(r"\bexpectedResource\b|\bresourceUrl\b|\baudience\b", options)
+                    or _TS_AUDIENCE_CHECK.search(code + "\n" + (self.p.files[srv.file].code if srv.file in self.p.files else ""))
+                )
+            srv.evidence.append("bearer token required" if not optional else "withMcpAuth(required: false)")
+        elif served_by:
+            weakest = min(served_by, key=lambda ep: {"none": 0, "public": 0, "unknown": 1}.get(ep.authn, 2))
+            srv.auth = {"enforced": "enforced", "unknown": "unknown"}.get(weakest.authn, "none")
+            srv.evidence.append(f"served by {weakest.id} ({weakest.file}:{weakest.line})")
+            srv.evidence.extend(weakest.authn_evidence)
+        elif route is not None:
+            authn, _, ev, _ = self.p.classify_mw(f, [Mw("", re.sub(r"\s+", " ", t).strip()[:120], f.path, f.line(off)) for t in route[0] if t.strip()])
+            srv.auth = "enforced" if authn == "enforced" else "unknown"
+            srv.evidence.extend(ev or ["what runs before the route that serves this transport could not be resolved"])
+        else:
+            srv.auth = "unknown"
+            srv.evidence.append("could not find the HTTP route that serves this transport")
+        bind = re.search(r"\.\s*listen\s*\([^)]*?['\"](0\.0\.0\.0|::)['\"]|\bhost(?:name)?\s*:\s*['\"](0\.0\.0\.0|::)['\"]", code)
+        if bind:
+            srv.bind_all_interfaces = True
+            quote = code.find("'" + (bind.group(1) or bind.group(2)), bind.start())
+            if quote < 0:
+                quote = code.find('"' + (bind.group(1) or bind.group(2)), bind.start())
+            srv.bind_line = f.line(quote if quote >= 0 else bind.start())
+        server_code = self.p.files[srv.file].code if srv.file in self.p.files else ""
+        both = code + "\n" + server_code
+        if re.search(r"\benableDnsRebindingProtection\s*:\s*false\b", both):
+            srv.origin_validation = "disabled"
+        elif re.search(
+            r"\ballowedHosts\b|\ballowedOrigins\b|\bhostHeaderValidation\b|\benableDnsRebindingProtection\s*:\s*true|"
+            r"\bvalidateOrigin\b|headers\s*\.\s*origin\b|\.get\s*\(\s*['\"]origin['\"]|\bcreateMcpExpressApp\s*\(",
+            both,
+        ):
+            srv.origin_validation = "enabled"
+        else:
+            srv.origin_validation = "none"
+
+    def _http_entrypoints(self, f: JsFile, off: int) -> List[Entrypoint]:
+        """The HTTP entrypoints whose handler contains ``off``."""
+        line = f.line(off)
+        here = [ep for ep in self.http if ep.file == f.path and ep.kind == "http" and ep.line <= line <= ep.end_line]
+        if here:
+            return here
+        enclosing = [fn for fn in f.funcs.values() if fn.body_start < off < fn.body_end and fn.name]
+        names = {fn.name for fn in enclosing}
+        return [ep for ep in self.http if ep.kind == "http" and ep.handler and ep.handler.split(".")[-1] in names
+                and (ep.file == f.path or any(target == f.path for target, _ in self.p.files[ep.file].imports.values()))]
+
+    def _enclosing_route(self, f: JsFile, off: int) -> Optional[Tuple[List[str], List[str]]]:
+        """Return (middleware arg texts, earlier app.use() arg texts) for the route whose handler contains ``off``."""
+        best = None
+        for m in _JS_ROUTE.finditer(f.skel):
+            open_idx = m.end() - 1
+            close = lexer.find_matching(f.skel, open_idx)
+            if close < 0 or not (open_idx < off < close):
+                continue
+            if best is None or open_idx > best[0]:
+                best = (open_idx, close, m)
+        if best is None:
+            return None
+        open_idx, close, m = best
+        spans = lexer.split_args(f.skel, open_idx, close)
+        texts = [f.code[a:b] for a, b in spans]
+        if texts and re.match(r"\s*['\"`]", texts[0]):
+            texts = texts[1:]
+        mws = texts[:-1]
+        before = []
+        for u in re.finditer(rf"(?<![\w$.]){re.escape(m.group(1))}\s*\.\s*use\s*\(", f.skel[: m.start()]):
+            c = lexer.find_matching(f.skel, u.end() - 1)
+            if c > 0:
+                before.append(f.code[u.end(): c])
+        return mws, before
+
+    # -- tools ---------------------------------------------------------------
+    def tools(self) -> None:
+        for path, f in self.p.files.items():
+            with guard(self.result.parse_errors, path, "tool extraction"):
+                self.file_tools(path, f)
+
+    def file_tools(self, path: str, f: JsFile) -> None:
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        self._mcp_tools(f, cred_vars)
+        self._agent_tools(f, cred_vars)
+        for m in PERMISSION_MODE.finditer(f.code):
+            ln = f.line(m.start())
+            self.result.permission_modes.append(Location(path=path, line=ln, snippet=f.text_line(m.start()).strip()[:200]))
+
+    def _server_for(self, f: JsFile, recv: str, off: int) -> Optional[McpServer]:
+        by_var = self.server_vars.get(f.path, {})
+        if recv in by_var:
+            return by_var[recv]
+        local = sorted((s for (p, _), s in self.servers.items() if p == f.path), key=lambda s: s.line)
+        before = [s for s in local if s.line <= f.line(off)]
+        if before:
+            return before[-1]
+        if local:
+            return local[0]
+        return next(iter(self.servers.values())) if len(self.servers) == 1 else None
+
+    def _mcp_tools(self, f: JsFile, cred_vars: Dict[str, str]) -> None:
+        if not re.search(r"@modelcontextprotocol|mcp-handler|@vercel/mcp-adapter|\bMcpServer\b", f.code):
+            return
+        for m in _JS_TOOL_REG.finditer(f.skel):
+            open_idx = m.end() - 1
+            close = lexer.find_matching(f.skel, open_idx)
+            spans = lexer.split_args(f.skel, open_idx, close) if close > 0 else []
+            if len(spans) < 2:
+                continue
+            name = _text_of(self.p, f, spans[0])
+            fn = self._handler(f, spans[-1])
+            if not name or "\0" in name or fn is None:
+                if m.group(2) == "registerTool" or (name and "\0" not in name):
+                    self.unread.append(f"{f.path}:{f.line(m.start())}")
+                continue
+            config_text = " ".join(f.code[a:b] for a, b in spans[1:-1])
+            self._mcp_tool(f, fn, name, m.start(), re.sub(r"\s+", "", m.group(1)).replace("this.", ""), self._inputs(f, fn, config_text), cred_vars, config_text)
+        for m in _JS_CALL_HANDLER.finditer(f.skel):
+            open_idx = f.skel.find("(", m.start())
+            close = lexer.find_matching(f.skel, open_idx)
+            spans = lexer.split_args(f.skel, open_idx, close) if close > 0 else []
+            fn = self._handler(f, spans[-1]) if len(spans) > 1 else None
+            if fn is None:
+                self.unread.append(f"{f.path}:{f.line(m.start())}")
+            else:
+                self._mcp_tool(f, fn, "tools/call", m.start(), "", fn.params[:1], cred_vars, "")
+
+    def _handler(self, f: JsFile, span: Tuple[int, int]) -> Optional[Func]:
+        bound = _JS_BOUND.match(f.skel, span[0], span[1])
+        if bound:
+            return self.p.resolve_func(f, re.sub(r"\s+", "", bound.group(1)))
+        fn = _handler_from_span(self.p, f, span, [])[0]
+        if fn is not None and f.skel[span[0]: span[1]].lstrip().startswith("{"):
+            return None
+        return fn
+
+    def _mcp_tool(self, f: JsFile, fn: Func, name: str, off: int, recv: str, inputs: Sequence[str], cred_vars: Dict[str, str], config_text: str) -> None:
+        srv = self._server_for(f, recv, off)
+        if srv is not None and name not in srv.tools:
+            srv.tools.append(name)
+        g = self.p.files[fn.file]
+        self._emit(g, fn, kind="mcp-tool", framework=(srv.sdk if srv else "mcp-typescript"), name=name, line=f.line(off), inputs=inputs,
+                   ctx_params=_top_params(g, fn)[1:], cred_vars=cred_vars, config_text=config_text, server=srv,
+                   group=(srv.name or f"{srv.file}:{srv.line}") if srv else None, file_approval=False, at=f)
+
+    def _inputs(self, f: JsFile, fn: Optional[Func], config_text: str) -> List[str]:
+        names: List[str] = []
+        if fn is not None:
+            raw = f.code[fn.start: fn.body_start]
+            first = re.match(r"\s*\(?\s*(\{[^}]*\})", raw)
+            if first:
+                names = _params_of(first.group(1))
+            elif fn.params:
+                names = [fn.params[0]]
+        schema = re.search(r"(?:inputSchema|parameters|schema)\s*:\s*(?:z\s*\.\s*object\s*\(\s*)?\{", config_text)
+        if schema:
+            start = schema.end() - 1
+            skel = lexer.skeleton_js(config_text)
+            end = lexer.find_matching(skel, start)
+            if end > 0:
+                for key in re.findall(r"(?:^|[{,]\s*)([A-Za-z_$][\w$]*)\s*:", skel[start + 1: end]):
+                    if key not in names:
+                        names.append(key)
+        elif not names or (fn is not None and len(names) == 1 and names == fn.params[:1]):
+            for key in re.findall(r"(?:^|[{,]\s*)([A-Za-z_$][\w$]*)\s*:\s*z\s*\.", config_text):
+                if key not in names:
+                    names.append(key)
+        return names
+
+    def _agent_tools(self, f: JsFile, cred_vars: Dict[str, str]) -> None:
+        frameworks: Dict[str, str] = {}
+        for m in re.finditer(r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]", f.code):
+            fw = _JS_TOOL_SPECS.get(m.group(2))
+            if not fw:
+                continue
+            for part in m.group(1).split(","):
+                part = part.strip()
+                orig, _, local = part.partition(" as ")
+                local = (local or orig).strip()
+                if orig.strip() in ("tool", "createTool", "DynamicStructuredTool", "DynamicTool"):
+                    frameworks[local] = fw
+        if not frameworks:
+            return
+        approvals = [pat for fw, pat in _JS_FILE_APPROVAL.items() if fw in frameworks.values()]
+        callee = "|".join(re.escape(k) for k in frameworks)
+        for m in re.finditer(rf"(?<![\w$.])(new\s+)?({callee})\s*\(", f.skel):
+            fw = frameworks[m.group(2)]
+            open_idx = m.end() - 1
+            close = lexer.find_matching(f.skel, open_idx)
+            if close < 0:
+                continue
+            spans = lexer.split_args(f.skel, open_idx, close)
+            if not spans:
+                continue
+            first = f.code[spans[0][0]: spans[0][1]].strip()
+            name: Optional[str] = None
+            fn: Optional[Func] = None
+            config_text = ""
+            if first.startswith("{"):
+                config_text = first
+                name = self._prop_string(first, ("name", "id"))
+                fn = self._prop_func(f, spans[0], ("execute", "func", "handler"))
+            elif first[:1] in ("'", '"', "`"):
+                name = lexer.string_literal(f.code, spans[0][0], spans[0][1])
+                if _is_function_arg(f, spans[-1]):
+                    fn = _inline_func(f, spans[-1], name or "tool")
+                config_text = " ".join(f.code[a:b] for a, b in spans[1:-1])
+            elif _is_function_arg(f, spans[0]):
+                fn = _inline_func(f, spans[0], "tool")
+                config_text = f.code[spans[1][0]: spans[1][1]] if len(spans) > 1 else ""
+                name = self._prop_string(config_text, ("name",))
+            if not name:
+                name = self._binding_name(f, m.start())
+            if not name:
+                continue
+            inputs = self._inputs(f, fn, config_text)
+            ctx_params = _top_params(f, fn)[1:]
+            self._emit(f, fn, kind="agent-tool", framework=fw, name=name, line=f.line(m.start()), inputs=inputs,
+                       ctx_params=ctx_params, cred_vars=cred_vars, config_text=config_text, server=None,
+                       group=self._group(f, m.start()), file_approval=any(_file_approval(pat, f.skel, f.code, name) for pat in approvals))
+
+    @staticmethod
+    def _prop_string(obj_text: str, keys: Sequence[str]) -> Optional[str]:
+        for key in keys:
+            m = re.search(rf"(?:^|[{{,\s]){key}\s*:\s*['\"`]([^'\"`]+)['\"`]", obj_text)
+            if m:
+                return m.group(1)
+        return None
+
+    def _prop_func(self, f: JsFile, span: Tuple[int, int], keys: Sequence[str]) -> Optional[Func]:
+        skel = f.skel
+        open_idx = skel.find("{", span[0])
+        close = lexer.find_matching(skel, open_idx) if open_idx >= 0 else -1
+        if close < 0:
+            return None
+        for key in keys:
+            for m in re.finditer(rf"(?:^|[{{,\s])(?:async\s+)?{key}\s*(:|\()", skel[open_idx:close + 1]):
+                at = open_idx + m.end()
+                if m.group(1) == "(":
+                    return _function_at(f, at - 1, key)
+                value = re.compile(r"\s*([A-Za-z_$][\w$.]*)\s*[,}\n]").match(skel, at)
+                if value and value.group(1) not in ("async", "function"):
+                    return self.p.resolve_func(f, value.group(1))
+                end = at
+                depth = 0
+                while end < close:
+                    ch = skel[end]
+                    if ch in "([{":
+                        depth += 1
+                    elif ch in ")]}":
+                        if depth == 0:
+                            break
+                        depth -= 1
+                    elif ch == "," and depth == 0:
+                        break
+                    end += 1
+                return _inline_func(f, (at, end), key)
+        return None
+
+    @staticmethod
+    def _binding_name(f: JsFile, off: int) -> Optional[str]:
+        line_start = f.skel.rfind("\n", 0, off) + 1
+        head = f.skel[line_start:off]
+        m = re.search(r"([A-Za-z_$][\w$]*)\s*(?::\s*[\w$<>\[\]. ]+)?[:=]\s*$", head)
+        return m.group(1) if m else None
+
+    def _group(self, f: JsFile, off: int) -> str:
+        skel = f.skel
+        best: Optional[Tuple[int, str]] = None
+        for m in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\{", skel[:off]):
+            open_idx = m.end() - 1
+            close = lexer.find_matching(skel, open_idx)
+            if open_idx < off < close and (best is None or open_idx > best[0]):
+                best = (open_idx, m.group(1))
+        if best:
+            return best[1]
+        enclosing = [fn for fn in f.funcs.values() if fn.body_start < off < fn.body_end]
+        if enclosing:
+            return min(enclosing, key=lambda fn: fn.body_end - fn.body_start).name
+        return f.path
+
+    def _emit(self, f: JsFile, fn: Optional[Func], *, kind: str, framework: str, name: str, line: int,
+              inputs: Sequence[str], ctx_params: Sequence[str], cred_vars: Dict[str, str], config_text: str,
+              server: Optional[McpServer], group: Optional[str], file_approval: bool, at: Optional[JsFile] = None) -> None:
+        """Emit a tool. ``f`` holds its handler; ``at`` is the file that registers it, when that is another one."""
+        path = (at or f).path
+        code = f.code[fn.body_start: fn.body_end] if fn else ""
+        identity = list(ctx_params) + _identity_vars(code, "javascript")
+        ids = [n for n in inputs if ID_NAME.match(n)]
+        body, via, unresolved = self.b.analyze_handler(fn, id_params=ids, identity_vars=identity, request_vars=inputs,
+                                                       credential_vars=cred_vars)
+        scope_ev = self._scope_evidence(f, fn, body)
+        authn, authn_ev = _tool_authn(server, kind)
+        authz, authz_ev = _authz(body, scope_ev, via, unresolved)
+        description = self._prop_string(config_text, ("description",)) or ""
+        caps = _capabilities(body, name, description, inputs, code, "javascript")
+        self.result.tools.append(Entrypoint(
+            id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=path, line=line,
+            end_line=fn.end_line if fn and fn.file == path and fn.end_line >= line else line, handler=fn.name if fn else None, authn=authn,
+            authn_evidence=authn_ev, authz=authz, authz_evidence=_dedupe(authz_ev), id_params=ids,
+            data_ops=body.data_ops, tags=_tags(body, name, code, caps), capabilities=caps,
+            approval=body.approval or _approval_in_config(config_text) or file_approval,
+            credentials=_dedupe(h.text for h in body.credentials), server=group,
+        ))
+
+    def _scope_evidence(self, f: JsFile, fn: Optional[Func], body: BodyAnalysis) -> List[str]:
+        if fn is None:
+            return []
+        code = f.code[fn.body_start: fn.body_end]
+        m = SCOPE_CHECK.search(code)
+        if m:
+            ln = f.line(fn.body_start + m.start())
+            return [f"line {ln}: scope check `{f.text_line(fn.body_start + m.start()).strip()[:60]}`"]
+        for name, ln, _ in body.calls[:20]:
+            target = self.p.resolve_func(f, name)
+            if target is None or target is fn:
+                continue
+            g = self.p.files[target.file]
+            if SCOPE_CHECK.search(g.code[target.body_start: target.body_end]):
+                return [f"line {ln}: scope check via {target.name} ({target.file}:{target.line})"]
+        return []
+
+
+def _top_params(f: JsFile, fn: Optional[Func]) -> List[str]:
+    """Top-level parameter names; a destructured parameter yields ``""`` so positions are preserved."""
+    if fn is None:
+        return []
+    if f.skel[fn.start] != "(":
+        return list(fn.params[:1])
+    close = lexer.find_matching(f.skel, fn.start)
+    out = []
+    for a, b in lexer.split_args(f.skel, fn.start, close) if close > 0 else []:
+        m = re.match(r"\s*([A-Za-z_$][\w$]*)", f.code[a:b])
+        out.append(m.group(1) if m else "")
+    return [p for i, p in enumerate(out) if p or i == 0]
+
+
+def _identity_vars(code: str, lang: str) -> List[str]:
+    if lang == "python":
+        pat = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?!=)(.+)$", re.M)
+    else:
+        pat = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^;\n]+)")
+    return [m.group(1) for m in pat.finditer(code) if _IDENTITY_SOURCE.search(m.group(2))]
+
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+
+
+class _Py:
+    def __init__(self, files: FileSet, config: Config, result: AgentResult) -> None:
+        self.p = _PyProject(files, config)
+        self.b = _PyBuilder(self.p)
+        self.config = config
+        self.result = result
+        self.servers: Dict[Tuple[str, str], McpServer] = {}
+        self.calls: Dict[Tuple[str, str], Tuple[PyModule, ast.Call]] = {}
+        self.unread: List[str] = []
+        self.factories: Dict[Tuple[str, str], str] = {}  # function that makes a server -> key of that server
+        self.local: Dict[int, Dict[str, Optional[McpServer]]] = {}  # function -> servers in scope; None for one that is passed in
+
+    def _import_of(self, mod: PyModule, local: str) -> str:
+        return mod.imports.get(local.split(".")[0], "")
+
+    def _is_mcp_ctor(self, mod: PyModule, call: ast.Call) -> bool:
+        full = _call_name(call)
+        short = full.split(".")[-1]
+        if short not in _PY_MCP_CTORS:
+            return False
+        origin = self._import_of(mod, full)
+        return origin.startswith(("mcp", "fastmcp"))
+
+    def servers_and_transports(self) -> None:
+        for path, mod in self.p.modules.items():
+            if mod.tree is not None:
+                with guard(self.result.parse_errors, path, "MCP server extraction"):
+                    self._module_servers(path, mod)
+        runs: Dict[Tuple[str, str], List[Tuple[str, PyModule, ast.Call]]] = {}
+        for path, mod in self.p.modules.items():
+            if mod.tree is not None and self.servers and re.search(r"run|_app\b", mod.src):
+                with guard(self.result.parse_errors, path, "MCP transport extraction"):
+                    self._runs(mod, runs)
+        for key, (mod, call) in self.calls.items():
+            with guard(self.result.parse_errors, mod.path, "MCP transport extraction"):
+                self._configure(mod, key[1], call, self.servers[key], runs.get(key, []))
+
+    def _runs(self, mod: PyModule, runs: Dict[Tuple[str, str], List[Tuple[str, PyModule, ast.Call]]]) -> None:
+        """Calls that start a server, with the method they call."""
+        scopes: Dict[int, str] = {}
+        for outer in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for node in ast.walk(outer):
+                    if isinstance(node, ast.Call):
+                        scopes[id(node)] = outer.name
+        for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if not isinstance(node, ast.Call):
+                continue
+            base, _, method = _call_name(node).rpartition(".")
+            if not base or method not in _PY_RUNS:
+                continue
+            local = (mod.path, f"{scopes.get(id(node), '')}:{base}")
+            m, name = self.p.resolve_symbol(mod, base)
+            keys = [local, (mod.path, base), (m.path, name) if m and name else local]
+            keys += [(k[0], self.factories[k]) for k in (keys[1], keys[2]) if k in self.factories]
+            key = next((k for k in keys if k in self.servers), None)
+            if key is not None:
+                runs.setdefault(key, []).append((method, mod, node))
+
+    def _transport(self, mod: PyModule, node: Optional[ast.AST], depth: int = 0) -> str:
+        """The transport a ``run()`` argument stands for: the most exposed one it may be, or unknown."""
+        if node is None:
+            return "stdio"
+        literal = _str(node)
+        if literal is not None:
+            return {"http": "streamable-http", "streamable_http": "streamable-http"}.get(literal, literal if literal in _EXPOSURE else "unknown")
+        if isinstance(node, ast.IfExp):
+            return max((self._transport(mod, part, depth + 1) for part in (node.body, node.orelse)), key=_EXPOSURE.__getitem__)
+        if isinstance(node, ast.Call) and _call_name(node).endswith((".getenv", ".environ.get", "getenv")) and len(node.args) > 1:
+            return self._transport(mod, node.args[1], depth + 1)
+        if isinstance(node, ast.Name) and node.id in mod.values and depth < 3:
+            return self._transport(mod, mod.values[node.id], depth + 1)
+        return "unknown"
+
+    def _module_servers(self, path: str, mod: PyModule) -> None:
+        for var, (_, call) in mod.objects.items():
+            if self._is_mcp_ctor(mod, call):
+                self._server(mod, var, call)
+        for outer in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._local_servers(mod, outer)
+
+    def _server(self, mod: PyModule, key: str, call: ast.Call) -> McpServer:
+        name = _str(call.args[0]) if call.args else _str(_kw(call, "name"))
+        ctor = _call_name(call).split(".")[-1]
+        sdk = "fastmcp-standalone" if self._import_of(mod, _call_name(call)).startswith("fastmcp") else "fastmcp" if ctor == "FastMCP" else "mcp-python"
+        srv = McpServer(file=mod.path, line=call.lineno, sdk=sdk, name=name)
+        self.servers[(mod.path, key)] = srv
+        self.calls[(mod.path, key)] = (mod, call)
+        return srv
+
+    def _local_servers(self, mod: PyModule, outer: ast.AST) -> None:
+        """Servers made inside a function (``mcp = FastMCP(...)``) or kept by a class (``self.mcp = FastMCP(...)``), and parameters that are one."""
+        local: Dict[str, Optional[McpServer]] = {}
+        is_class = isinstance(outer, ast.ClassDef)
+        for node in ast.walk(outer):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and self._is_mcp_ctor(mod, node.value):
+                for t in node.targets:
+                    var = _call_name(t)
+                    if var.startswith("self.") == is_class and var:
+                        key = f"{outer.name}:{var}"  # type: ignore[attr-defined]
+                        local[var] = self.servers.get((mod.path, key)) or self._server(mod, key, node.value)
+                        if not is_class:
+                            self.factories.setdefault((mod.path, outer.name), key)  # type: ignore[attr-defined]
+        if not is_class:
+            args = outer.args  # type: ignore[attr-defined]
+            for a in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+                if a.annotation is not None and _call_name(a.annotation).split(".")[-1] in ("FastMCP", "MCPServer") and a.arg not in local:
+                    local[a.arg] = None
+        for node in ast.walk(outer) if local else ():
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not outer:
+                self.local.setdefault(id(node), {}).update(local)
+
+    def _configure(self, mod: PyModule, var: str, call: ast.Call, srv: McpServer, runs: Sequence[Tuple[str, PyModule, ast.Call]]) -> None:
+        ctor_src = mod.seg(call)
+        host_lines: List[Tuple[str, int]] = []
+        host = _kw(call, "host")
+        if _str(host) is not None:
+            host_lines.append((_str(host) or "", host.lineno))  # type: ignore[union-attr]
+        low_level = _call_name(call).split(".")[-1] == "Server"
+        found: List[Tuple[str, PyModule, int]] = []
+        for method, rmod, node in runs:
+            if method in ("run", "run_async"):
+                if low_level:
+                    continue
+                transport = self._transport(rmod, _kw(node, "transport") or (node.args[0] if node.args else None))
+                h = _kw(node, "host")
+                if _str(h) is not None:
+                    host_lines.append((_str(h) or "", h.lineno))  # type: ignore[union-attr]
+            else:
+                transport = "stdio" if "stdio" in method else "sse" if "sse" in method else "streamable-http"
+            found.append((transport, rmod, node.lineno))
+        for pattern, transport in _PY_LOW_LEVEL if low_level else ():
+            for rmod in [mod] + [m for m in self.p.modules.values() if m is not mod and any(t.startswith(mod.dotted + ".") for t in m.imports.values())]:
+                m = pattern.search(rmod.code)
+                if m:
+                    found.append((transport, rmod, rmod.code.count("\n", 0, m.start()) + 1))
+        for rmod in [mod] + [m for _, m, _ in runs if m is not mod]:
+            for node in ast.walk(rmod.tree):  # type: ignore[arg-type]
+                if isinstance(node, ast.Call):
+                    cname = _call_name(node)
+                    h = _kw(node, "host")
+                    if _str(h) is not None and (cname.endswith("uvicorn.run") or (cname == "run" and self._import_of(rmod, "run").startswith("uvicorn"))):
+                        host_lines.append((_str(h) or "", h.lineno))  # type: ignore[union-attr]
+                elif isinstance(node, ast.Assign) and any(rmod.seg(t).endswith(".settings.host") for t in node.targets) and _str(node.value) is not None:
+                    host_lines.append((_str(node.value) or "", node.lineno))
+        if found:
+            srv.transport, where, srv.transport_line = max(found, key=lambda t: _EXPOSURE[t[0]])
+            srv.transport_file = where.path
+            srv.evidence.append(f"{srv.transport} transport ({where.path}:{srv.transport_line})" if srv.transport != "unknown" else
+                                f"the transport is chosen at run time ({where.path}:{srv.transport_line})")
+        for value, ln in host_lines:
+            if value in ("0.0.0.0", "::", ""):
+                srv.bind_all_interfaces = True
+                srv.bind_line = ln
+        if srv.transport == "stdio":
+            srv.auth = "not-applicable"
+            srv.origin_validation = "not-applicable"
+            return
+        auth_node = _kw(call, "token_verifier") or _kw(call, "auth") or _kw(call, "auth_server_provider")
+        if auth_node is not None and not (isinstance(auth_node, ast.Constant) and auth_node.value is None):
+            srv.auth = "enforced"
+            srv.auth_line = auth_node.lineno
+            verifier_src = ""
+            target = _call_name(auth_node) if isinstance(auth_node, ast.Call) else ""
+            klass = mod.classes.get(target.split(".")[-1]) if target else None
+            if klass is not None:
+                verifier_src = mod.seg(klass)
+            srv.audience_validated = bool(
+                re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src)
+                or re.search(r"\baudience\s*=|['\"]aud['\"]|check_resource_allowed\s*\(", verifier_src)
+            )
+            srv.evidence.append("token verification configured")
+        elif srv.transport in ("streamable-http", "sse"):
+            srv.auth = "none"
+            srv.evidence.append("no token_verifier/auth configured")
+        sec = _kw(call, "transport_security")
+        sec_src = mod.seg(sec) if sec is not None else ""
+        if re.search(r"enable_dns_rebinding_protection\s*=\s*False", sec_src):
+            srv.origin_validation = "disabled"
+        elif re.search(r"enable_dns_rebinding_protection\s*=\s*True|allowed_hosts|allowed_origins", sec_src):
+            srv.origin_validation = "enabled"
+        elif srv.bind_all_interfaces:
+            srv.origin_validation = "none"
+        else:
+            srv.origin_validation = "unknown"
+            srv.evidence.append("no transport_security; recent MCP Python SDKs protect localhost hosts by default")
+
+    def _only_server(self) -> Optional[McpServer]:
+        return next(iter(self.servers.values())) if len(self.servers) == 1 else None
+
+    def _server_of(self, mod: PyModule, var: str) -> Optional[McpServer]:
+        if (mod.path, var) in self.servers:
+            return self.servers[(mod.path, var)]
+        m, local = self.p.resolve_symbol(mod, var)
+        if m is not None and local and (m.path, local) in self.servers:
+            return self.servers[(m.path, local)]
+        return None
+
+    def _pydantic_agent(self, mod: PyModule, var: str) -> bool:
+        m, local = self.p.resolve_symbol(mod, var)
+        target = m or mod
+        obj = target.objects.get(local or var)
+        return bool(obj and obj[0] == "Agent" and self._import_of(target, "Agent").startswith("pydantic_ai"))
+
+    def tools(self) -> None:
+        for path, mod in self.p.modules.items():
+            with guard(self.result.parse_errors, path, "tool extraction"):
+                self.module_tools(path, mod)
+
+    def module_tools(self, path: str, mod: PyModule) -> None:
+        for m in PERMISSION_MODE.finditer(mod.code):
+            ln = mod.code.count("\n", 0, m.start()) + 1
+            self.result.permission_modes.append(Location(path=path, line=ln, snippet=mod.line_text(ln).strip()[:200]))
+        if mod.tree is None:
+            return
+        cred_vars = _cred_vars_from(mod.code, re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M))
+        groups = self._groups(mod)
+        for node in ast.walk(mod.tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for deco in node.decorator_list:
+                    info = self._classify_decorator(mod, deco, node)
+                    if info:
+                        self._emit(mod, node, deco, info, cred_vars, groups)
+                        break
+            elif isinstance(node, ast.Call) and _call_name(node).endswith("StructuredTool.from_function"):
+                fn_node = _kw(node, "func") or _kw(node, "coroutine") or (node.args[0] if node.args else None)
+                if isinstance(fn_node, ast.Name) and fn_node.id in mod.funcs:
+                    name = _str(_kw(node, "name")) or fn_node.id
+                    self._emit(mod, mod.funcs[fn_node.id], node, ("agent-tool", "langchain", name, None), cred_vars, groups)
+            elif isinstance(node, ast.Call) and _call_name(node).endswith(".add_tool") and node.args:
+                srv = self._server_of(mod, _call_name(node)[: -len(".add_tool")])
+                target = node.args[0]
+                if isinstance(target, ast.Call) and _call_name(target).endswith("from_function") and target.args:  # Tool.from_function(fn)
+                    target = target.args[0]
+                fmod, fn = self.p.resolve_func(mod, _call_name(target)) if srv is not None else (None, None)
+                if srv is not None and fmod is not None and fn is not None:
+                    name = _str(_kw(node, "name")) or getattr(fn, "name", "tool")
+                    self._emit(fmod, fn, fn, ("mcp-tool", srv.sdk, name, srv), cred_vars, groups)
+                elif srv is not None:
+                    self.unread.append(f"{mod.path}:{node.lineno}")
+
+    def _classify_decorator(self, mod: PyModule, deco: ast.AST, fn: ast.AST) -> Optional[Tuple[str, str, str, Optional[McpServer]]]:
+        call = deco if isinstance(deco, ast.Call) else None
+        full = _call_name(deco)
+        base, _, attr = full.rpartition(".")
+        fn_name = getattr(fn, "name", "tool")
+        if attr in ("tool", "add_tool", "call_tool") and base:
+            local = self.local.get(id(fn), {})
+            srv = (local[base] or self._only_server()) if base in local else self._server_of(mod, base)
+            if srv is not None or base in local:
+                name = "tools/call" if attr == "call_tool" else (
+                    (_str(_kw(call, "name")) or (_str(call.args[0]) if call.args else None)) if call else None) or fn_name
+                return "mcp-tool", srv.sdk if srv else "fastmcp", name, srv
+        if attr in ("tool", "tool_plain") and base and self._pydantic_agent(mod, base):
+            return "agent-tool", "pydantic-ai", (_str(_kw(call, "name")) if call else None) or fn_name, None
+        if base:
+            return None
+        origin = self._import_of(mod, attr)
+        if attr == "function_tool" and origin.startswith("agents"):
+            return "agent-tool", "openai-agents", (_str(_kw(call, "name_override")) if call else None) or fn_name, None
+        if attr == "tool":
+            fw = next((label for prefix, label in (("langchain", "langchain"), ("crewai", "crewai"),
+                                                   ("claude_agent_sdk", "claude-agent-sdk"), ("strands", "strands"),
+                                                   ("smolagents", "smolagents")) if origin.startswith(prefix)), None)
+            if fw is None:
+                return None
+            name = None
+            if call is not None:
+                name = (_str(call.args[0]) if call.args else None) or _str(_kw(call, "name")) or _str(_kw(call, "name_or_callable"))
+            return "agent-tool", fw, name or fn_name, None
+        return None
+
+    def _groups(self, mod: PyModule) -> Dict[str, str]:
+        out: Dict[str, str] = {}
+        for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.List) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                for elt in node.value.elts:
+                    if isinstance(elt, ast.Name):
+                        out.setdefault(elt.id, node.targets[0].id)
+        for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func.value if isinstance(node.func, ast.Subscript) else node.func
+            if _call_name(func).split(".")[-1] in ("Agent", "create_react_agent", "create_agent", "Crew"):
+                tools = _kw(node, "tools")
+                label = _str(_kw(node, "name")) or _str(_kw(node, "role"))
+                if isinstance(tools, ast.List):
+                    for elt in tools.elts:
+                        if isinstance(elt, ast.Name):
+                            out[elt.id] = label or out.get(elt.id) or mod.path
+        return out
+
+    def _emit(self, mod: PyModule, fn: ast.AST, anchor: ast.AST, info: Tuple[str, str, str, Optional[McpServer]],
+              cred_vars: Dict[str, str], groups: Dict[str, str]) -> None:
+        kind, framework, name, srv = info
+        args = getattr(fn, "args", None)
+        params = (list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)) if args else []
+        inputs, ctx = [], []
+        for a in params:
+            ann = ast.unparse(a.annotation) if a.annotation is not None else ""
+            if a.arg in _CTX_PARAM_NAMES or _CTX_ANNOTATION.search(ann):
+                if a.arg not in ("self", "cls"):
+                    ctx.append(a.arg)
+            else:
+                inputs.append(a.arg)
+        code, _ = _body_code(mod, fn)
+        identity = ctx + _identity_vars(code, "python")
+        ids = [n for n in inputs if ID_NAME.match(n)]
+        body, via, unresolved = self.b.analyze(mod, fn, id_params=ids, identity_vars=identity, request_vars=inputs,
+                                               credential_vars=cred_vars)
+        scope_ev = self._scope_evidence(mod, fn, body)
+        if srv is not None and name not in srv.tools:
+            srv.tools.append(name)
+        authn, authn_ev = _tool_authn(srv, kind)
+        authz, authz_ev = _authz(body, scope_ev, via, unresolved)
+        doc = ast.get_docstring(fn) or ""  # type: ignore[arg-type]
+        caps = _capabilities(body, name, doc, inputs, code, "python")
+        anchor_src = mod.seg(anchor)
+        pattern = _PY_FILE_APPROVAL.get(framework)
+        file_approval = pattern is not None and _file_approval(pattern, lexer.skeleton_py(mod.code), mod.code, name)
+        group = (srv.name or f"{srv.file}:{srv.line}") if srv else groups.get(getattr(fn, "name", ""), mod.path)
+        self.result.tools.append(Entrypoint(
+            id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=mod.path,
+            line=anchor.lineno, end_line=getattr(fn, "end_lineno", anchor.lineno) or anchor.lineno,
+            handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
+            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps),
+            capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
+            credentials=_dedupe(h.text for h in body.credentials), server=group,
+        ))
+
+    def _scope_evidence(self, mod: PyModule, fn: ast.AST, body: BodyAnalysis) -> List[str]:
+        code, off = _body_code(mod, fn)
+        m = SCOPE_CHECK.search(code)
+        if m:
+            ln = off + code.count("\n", 0, m.start()) + 1
+            return [f"line {ln}: scope check `{mod.line_text(ln).strip()[:60]}`"]
+        for name, ln, _ in body.calls[:20]:
+            fmod, target = self.p.resolve_func(mod, name)
+            if target is None or target is fn:
+                continue
+            tcode, _ = _body_code(fmod, target)
+            if SCOPE_CHECK.search(tcode):
+                return [f"line {ln}: scope check via {getattr(target, 'name', name)} ({fmod.path}:{target.lineno})"]
+        return []
+
+
+# ---------------------------------------------------------------------------
+# AI coding-assistant permission configs and hooks
+# ---------------------------------------------------------------------------
+
+_AGENT_JSON_NAMES = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".cursor/cli.json",
+    ".cursor/hooks.json",
+    ".gemini/settings.json",
+)
+_BYPASS_MODES = {"bypassPermissions", "dontAsk", "yolo", "autoApprove"}
+_BYPASS_BOOL_KEYS = ("autoApprove", "dangerouslySkipPermissions", "skipPermissions", "yolo", "autoRun")
+_WILDCARD_ALLOW = {"*", "Bash", "Bash(*)", "Bash(:*)", "Shell(*)"}
+_TOML_APPROVAL = re.compile(r"^[ \t]*approval_policy[ \t]*=[ \t]*['\"]([^'\"]+)['\"]", re.M)
+_TOML_SANDBOX = re.compile(r"^[ \t]*sandbox_mode[ \t]*=[ \t]*['\"]([^'\"]+)['\"]", re.M)
+
+
+def _line_of_pattern(text: str, pattern: str) -> Tuple[int, str]:
+    m = re.search(pattern, text)
+    if not m:
+        first = text.splitlines()[0].strip()[:200] if text else ""
+        return 1, first
+    ln = text.count("\n", 0, m.start()) + 1
+    lines = text.splitlines()
+    return ln, (lines[ln - 1].strip()[:200] if 0 < ln <= len(lines) else "")
+
+
+def _is_agent_settings_json(path: str, data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    norm = path.replace("\\", "/")
+    if any(norm == name or norm.endswith("/" + name) for name in _AGENT_JSON_NAMES):
+        return True
+    schema = data.get("$schema")
+    if isinstance(schema, str) and "claude-code-settings" in schema.lower():
+        return True
+    perms = data.get("permissions")
+    hooks = data.get("hooks")
+    has_perms = isinstance(perms, dict) and bool({"allow", "deny", "defaultMode"} & set(perms))
+    has_hooks = isinstance(hooks, dict) and bool({"PreToolUse", "PostToolUse", "beforeShellExecution", "preToolUse"} & set(hooks))
+    return has_perms and (has_hooks or "/.claude/" in f"/{norm}" or "/hooks/" in f"/{norm}")
+
+
+def _agent_tool_label(path: str, data: dict) -> str:
+    norm = f"/{path.replace(chr(92), '/')}"
+    schema = str(data.get("$schema") or "").lower()
+    if "/.claude/" in norm or "claude-code" in schema:
+        return "claude-code"
+    if "/.cursor/" in norm:
+        return "cursor"
+    if "/.gemini/" in norm:
+        return "gemini"
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict) and ({"PreToolUse", "PostToolUse"} & set(hooks)):
+        return "claude-code"
+    return "coding-agent"
+
+
+def _extract_agent_configs(files: FileSet, result: AgentResult) -> None:
+    for path in files.paths({"json"}):
+        if is_test_path(path):
+            continue
+        text = files.text(path)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if not _is_agent_settings_json(path, data):
+            continue
+        tool = _agent_tool_label(path, data)
+        perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+        tools_cfg = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+        allow = perms.get("allow") if isinstance(perms.get("allow"), list) else (
+            tools_cfg.get("allowed") if isinstance(tools_cfg.get("allowed"), list) else [])
+        deny = perms.get("deny") if isinstance(perms.get("deny"), list) else (
+            tools_cfg.get("exclude") if isinstance(tools_cfg.get("exclude"), list) else [])
+        mode = perms.get("defaultMode") or data.get("defaultMode") or data.get("approvalMode")
+        hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+
+        parts: List[str] = []
+        if isinstance(mode, str) and mode:
+            parts.append(f"mode={mode}")
+        if allow:
+            parts.append(f"{len(allow)} allow")
+        if deny:
+            parts.append(f"{len(deny)} deny")
+        for ev, entries in hooks.items():
+            if isinstance(entries, list) and entries:
+                parts.append(f"{len(entries)} {ev} hook" + ("s" if len(entries) != 1 else ""))
+        summary = f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else "")
+        result.agent_configs.append(summary)
+
+        if isinstance(mode, str) and mode in _BYPASS_MODES:
+            ln, snip = _line_of_pattern(text, re.escape(mode))
+            result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
+        for key in _BYPASS_BOOL_KEYS:
+            if data.get(key) is True or perms.get(key) is True:
+                ln, snip = _line_of_pattern(text, rf'"{re.escape(key)}"')
+                result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
+        if not deny:
+            for entry in allow:
+                if isinstance(entry, str) and entry.strip() in _WILDCARD_ALLOW:
+                    ln, snip = _line_of_pattern(text, re.escape(entry.strip()))
+                    result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
+                    break
+
+    for path in files.paths({"toml"}):
+        if is_test_path(path):
+            continue
+        norm = path.replace("\\", "/")
+        text = files.text(path)
+        ap = _TOML_APPROVAL.search(text)
+        sm = _TOML_SANDBOX.search(text)
+        is_codex = norm.endswith(".codex/config.toml") or norm.endswith("/codex.toml") or norm == "codex.toml"
+        if not (is_codex or ap or sm):
+            continue
+        parts = []
+        if ap:
+            parts.append(f"approval_policy={ap.group(1)}")
+        if sm:
+            parts.append(f"sandbox_mode={sm.group(1)}")
+        tool = "codex" if is_codex else "coding-agent"
+        result.agent_configs.append(f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else ""))
+        if ap and ap.group(1) == "never":
+            ln = text.count("\n", 0, ap.start()) + 1
+            result.permission_modes.append(Location(path=path, line=ln, snippet=ap.group(0).strip()[:200]))
+        if sm and sm.group(1) == "danger-full-access":
+            ln = text.count("\n", 0, sm.start()) + 1
+            result.permission_modes.append(Location(path=path, line=ln, snippet=sm.group(0).strip()[:200]))
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def extract_agents(files: FileSet, config: Config, js_project: Optional[_JsProject] = None,
+                   http: Optional[Sequence[Entrypoint]] = None) -> AgentResult:
+    """``js_project`` is the scan's ``extract_js.parse_js`` result and ``http`` the JavaScript entrypoints; without them the
+    sources are parsed again."""
+    result = AgentResult()
+    js = _Js(files, config, result, js_project, http)
+    js.servers_and_transports()
+    js.tools()
+    py = _Py(files, config, result)
+    py.servers_and_transports()
+    py.tools()
+    _extract_agent_configs(files, result)
+    unread = js.unread + py.unread
+    result.unread_tools = len(unread)
+    if unread:
+        result.notes.append(f"{len(unread)} MCP tool registrations could not be read, so those tools were not assessed (first: {unread[0]}).")
+    result.parse_errors += py.p.errors
+    result.mcp_servers = sorted(list(js.servers.values()) + list(py.servers.values()), key=lambda s: (s.file, s.line))
+    seen: Set[Tuple[str, int, str]] = set()
+    tools: List[Entrypoint] = []
+    for t in result.tools:
+        key = (t.file, t.line, t.path)
+        if key not in seen:
+            seen.add(key)
+            tools.append(t)
+    result.tools = sorted(tools, key=lambda t: (t.file, t.line))
+    result.permission_modes.sort(key=lambda loc: (loc.path, loc.line))
+    return result

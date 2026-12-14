@@ -1,0 +1,81 @@
+---
+title: Installation
+description: Install Permiscope as a plugin for Claude Code, Cursor, Codex, or Gemini CLI, as an Agent Skill, or as a standalone CLI.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Permiscope is one repository that installs in several ways. The skill and the CLI share the same engine, rule catalog, and version.
+
+**Requirements:** Python ≥ 3.9 on the machine that runs the scan. Nothing else: the engine uses only the standard library.
+
+## Coding assistants
+
+### Claude Code
+
+```text
+/plugin marketplace add permitio/permiscope
+/plugin install permiscope@permiscope
+```
+
+Claude Code reads the marketplace in `.claude-plugin/` and installs only the plugin folder, `plugins/permiscope/`.
+
+### Cursor
+
+Open **Settings → Plugins → From GitHub Repository** and enter `permitio/permiscope`. Cursor reads `.cursor-plugin/marketplace.json`, which points at `plugins/permiscope/`.
+
+### Codex
+
+```bash
+codex plugin marketplace add permitio/permiscope
+codex plugin add permiscope@permiscope
+```
+
+Codex reads `.agents/plugins/marketplace.json`, which points at `plugins/permiscope/` and its `.codex-plugin/plugin.json`.
+
+### Gemini CLI
+
+```bash
+gemini extensions install https://github.com/permitio/permiscope
+```
+
+Gemini CLI installs the plugin archive attached to the latest release.
+
+### Any Agent Skills client
+
+```bash
+npx skills add permitio/permiscope
+```
+
+The [`skills`](https://github.com/vercel-labs/skills) installer finds `plugins/permiscope/skills/permiscope/SKILL.md` through `skills.sh.json`. Pass `-a claude-code -a codex -a cursor` to target specific agents, or `-g` to install globally.
+
+### Manual
+
+Copy `plugins/permiscope/skills/permiscope/` into your project's or user's skills folder, for example `.agents/skills/permiscope/`, `.claude/skills/permiscope/`, or `.cursor/skills/permiscope/`.
+
+## CLI
+
+### pipx
+
+```bash
+pipx install git+https://github.com/permitio/permiscope
+permiscope --version
+```
+
+### From a clone
+
+```bash
+git clone https://github.com/permitio/permiscope
+python3 permiscope/plugins/permiscope/skills/permiscope/scripts/permiscope.py scan path/to/your/app
+```
+
+`pipx install .` from the clone root installs the same `permiscope` command.
+
+## CI and hooks
+
+- **GitHub Action:** `uses: permitio/permiscope@v0.4.2`, or a commit SHA. See [CI/CD and GitHub Action](/docs/guides/ci-cd/).
+- **pre-commit:** the repository publishes a hook with id `permiscope`. See [pre-commit](/docs/guides/ci-cd/#pre-commit).
+
+<Aside type="note" title="What the install touches">
+Installing the plugin or skill adds instructions, references, and the engine script to your assistant. Nothing runs until you ask for a review, and the scanner itself never makes network calls. See [Privacy and safe operation](/docs/project/privacy/).
+</Aside>

@@ -1,0 +1,661 @@
+import shutil
+import textwrap
+import unittest
+
+from tests.helpers import hits, scan_files
+
+from permiscope.rules import tokens
+
+
+class _Base(unittest.TestCase):
+    def scan(self, files):
+        result = scan_files({k: textwrap.dedent(v) for k, v in files.items()})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        self.assertEqual([], result.coverage.rule_errors)
+        return result
+
+
+def sign(payload: str, options: str = "{ expiresIn: '15m' }", fn: str = "issueAccessToken") -> str:
+    return f"""
+    import jwt from 'jsonwebtoken';
+    export function {fn}(user) {{
+      return jwt.sign({payload}, process.env.JWT_SECRET, {options});
+    }}
+    """
+
+
+class DurationTests(unittest.TestCase):
+    def test_ms_strings(self):
+        self.assertEqual(7 * 86400, tokens._duration_string("7d", 0.001))
+        self.assertEqual(900, tokens._duration_string("15 minutes", 0.001))
+        self.assertEqual(2, tokens._duration_string("2000", 0.001))
+        self.assertIsNone(tokens._duration_string("2000", None))
+        self.assertIsNone(tokens._duration_string("soon", 0.001))
+
+    def test_human(self):
+        self.assertEqual("8 hours", tokens._human(8 * 3600))
+        self.assertEqual("30 days", tokens._human(30 * 86400))
+        self.assertEqual("1.5 days", tokens._human(36 * 3600))
+        self.assertEqual("1 year", tokens._human(365.25 * 86400))
+
+    def test_arith(self):
+        self.assertEqual(604800, tokens._arith("60 * 60 * 24 * 7"))
+        self.assertIsNone(tokens._arith("Date.now() + 1"))
+
+
+class ImportNameTests(_Base):
+    def test_issuance_is_found_under_any_import_name(self):
+        payload = "{ sub: user.id, permissions: user.permissions }"
+        for files in (
+            {"src/t.js": f"const {{ sign }} = require('jsonwebtoken');\nexports.issue = (user) => sign({payload}, KEY);\n"},
+            {"src/t.ts": f"import {{ sign as mint }} from 'jsonwebtoken';\nexport const issue = (user) => mint({payload}, KEY);\n"},
+            {"app/t.py": "from jwt import encode\ndef issue(user):\n"
+                         "    return encode({'sub': user.id, 'permissions': user.permissions}, KEY, algorithm='HS256')\n"},
+            {"app/t.py": "import jwt as pyjwt\ndef issue(user):\n"
+                         "    return pyjwt.encode({'sub': user.id, 'permissions': user.permissions}, KEY, algorithm='HS256')\n"},
+        ):
+            with self.subTest(files):
+                self.assertEqual(1, len(hits(self.scan(files), "PSC-TOKEN-001")))
+        other = {"src/t.js": f"const {{ sign }} = require('./requests');\nexports.call = (user) => sign({payload}, KEY);\n"}
+        self.assertEqual([], hits(self.scan(other), "PSC-TOKEN-001"))
+
+
+class AuthzClaimsTests(_Base):
+    def test_permission_list_in_token(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, permissions: user.permissions.map((p) => p.name), groups: user.groups }",
+                                                  "{ expiresIn: '1h' }")})
+        found = hits(result, "PSC-TOKEN-001")
+        self.assertEqual(1, len(found))
+        self.assertIn("`permissions`", found[0].message)
+        self.assertIn("4 KB", found[0].message)
+        self.assertEqual("low", found[0].severity)
+
+    def test_long_lived_roles_list_is_medium(self):
+        result = self.scan({"app/auth.py": """
+            from datetime import datetime, timedelta, timezone
+            import jwt
+
+            def create_access_token(user):
+                payload = {"sub": str(user.id), "roles": [r.name for r in user.roles],
+                           "exp": datetime.now(timezone.utc) + timedelta(days=7)}
+                return jwt.encode(payload, KEY, algorithm="HS256")
+            """})
+        found = hits(result, "PSC-TOKEN-001")
+        self.assertEqual(1, len(found))
+        self.assertEqual("medium", found[0].severity)
+        self.assertIn("7 days", found[0].message)
+
+    def test_single_role_short_lived_is_fine(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, role: user.role, orgId: user.orgId }")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-001"))
+
+    def test_single_role_long_lived(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, role: user.role }", "{ expiresIn: '12h' }")})
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-001")))
+
+    def test_identity_only_claims(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, orgId: user.orgId }", "{ expiresIn: '30d' }")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-001"))
+
+    def test_single_purpose_token_skipped(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, roles: user.roles }", "{ expiresIn: '7d' }",
+                                                  fn="createInviteToken")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-001"))
+
+    def test_nextauth_jwt_callback(self):
+        result = self.scan({"auth.ts": """
+            import NextAuth from 'next-auth';
+            export const { handlers, auth } = NextAuth({
+              providers: [],
+              callbacks: {
+                async jwt({ token, user }) {
+                  if (user) token.permissions = await loadPermissions(user.id);
+                  return token;
+                },
+              },
+            });
+            """})
+        found = hits(result, "PSC-TOKEN-001")
+        self.assertEqual(1, len(found))
+        self.assertEqual("medium", found[0].confidence)
+
+    def test_firebase_custom_claims(self):
+        result = self.scan({"functions/claims.ts": """
+            import { getAuth } from 'firebase-admin/auth';
+            export async function syncClaims(uid, perms) {
+              await getAuth().setCustomUserClaims(uid, { permissions: perms, orgs: ['a', 'b'] });
+            }
+            """})
+        found = hits(result, "PSC-TOKEN-001")
+        self.assertEqual(1, len(found))
+        self.assertIn("1,000 bytes", found[0].message)
+
+    def test_auth0_action_claims(self):
+        result = self.scan({"actions/post-login.js": """
+            exports.onExecutePostLogin = async (event, api) => {
+              api.accessToken.setCustomClaim('https://acme.example/roles', event.authorization.roles);
+            };
+            """})
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-001")))
+
+
+class LifetimeTests(_Base):
+    def test_days_long_access_token(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }")})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual(("medium", "high"), (found[0].severity, found[0].confidence))
+        self.assertIn("7 days", found[0].message)
+
+    def test_hours_long_access_token_is_a_notice(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '2h' }")})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual("low", found[0].severity)
+
+    def test_short_access_token(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: 900 }")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-002"))
+
+    def test_env_fallback(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: process.env.JWT_TTL || '30d' }")})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual("medium", found[0].confidence)
+        self.assertTrue(found[0].assumptions)
+
+    def test_config_property(self):
+        result = self.scan({
+            "src/config.ts": "export const config = { jwt: { accessTokenTtl: '12h' } };\n",
+            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: config.jwt.accessTokenTtl }"),
+        })
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertIn("12 hours", found[0].message)
+
+    def test_option_parameter_not_guessed(self):
+        result = self.scan({
+            "src/refresh.ts": sign("{ sub: user.id }", "{ expiresIn: '30d' }", fn="issueRefreshToken"),
+            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: options.expiresIn ?? '10m' }"),
+        })
+        self.assertEqual([], hits(result, "PSC-TOKEN-002"))
+
+    def test_jose_session_within_a_day(self):
+        result = self.scan({"lib/session.ts": """
+            import { SignJWT } from 'jose';
+            const SESSION_TTL_SECONDS = 60 * 60 * 8;
+            export async function createSessionToken(userId) {
+              return new SignJWT({}).setSubject(userId).setExpirationTime(`${SESSION_TTL_SECONDS}s`).sign(key);
+            }
+            """})
+        self.assertEqual([], hits(result, "PSC-TOKEN-002"))
+
+    def test_jose_session_month(self):
+        result = self.scan({"lib/session.ts": """
+            import { SignJWT } from 'jose';
+            export async function createSessionToken(userId) {
+              return new SignJWT({}).setSubject(userId).setExpirationTime('30d').sign(key);
+            }
+            """})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertIn("Session tokens", found[0].message)
+
+    def test_python_setting(self):
+        result = self.scan({"app/core/config.py": """
+            from pydantic_settings import BaseSettings
+
+            class Settings(BaseSettings):
+                ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8
+            """})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual(5, found[0].location.line)
+        self.assertIn("8 days", found[0].message)
+        self.assertIn("ACCESS_TOKEN_EXPIRE_MINUTES", found[0].message)
+
+    def test_flask_jwt_extended_never(self):
+        result = self.scan({"app/config.py": """
+            class Config:
+                JWT_ACCESS_TOKEN_EXPIRES = False
+            """})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertIn("never expire", found[0].message)
+        self.assertEqual("medium", found[0].severity)
+
+    def test_simplejwt_settings(self):
+        result = self.scan({"proj/settings.py": """
+            from datetime import timedelta
+            INSTALLED_APPS = ["rest_framework_simplejwt"]
+            SIMPLE_JWT = {
+                "ACCESS_TOKEN_LIFETIME": timedelta(hours=6),
+                "REFRESH_TOKEN_LIFETIME": timedelta(days=14),
+                "ROTATE_REFRESH_TOKENS": True,
+                "BLACKLIST_AFTER_ROTATION": True,
+            }
+            """})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertIn("6 hours", found[0].message)
+
+    def test_nextauth_default_max_age(self):
+        result = self.scan({"auth.ts": """
+            import NextAuth from 'next-auth';
+            export const { auth } = NextAuth({ providers: [], session: { strategy: 'jwt' } });
+            """})
+        found = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual(("low", "low"), (found[0].severity, found[0].confidence))
+
+    def test_nextauth_database_sessions(self):
+        result = self.scan({"auth.ts": """
+            import NextAuth from 'next-auth';
+            import { PrismaAdapter } from '@auth/prisma-adapter';
+            export const { auth } = NextAuth({ adapter: PrismaAdapter(prisma), providers: [] });
+            """})
+        self.assertEqual([], hits(result, "PSC-TOKEN-002"))
+
+
+REFRESH_JS = """
+import jwt from 'jsonwebtoken';
+import { Router } from 'express';
+const router = Router();
+router.post('/auth/refresh', async (req, res) => {
+  const payload = jwt.verify(req.body.refreshToken, process.env.REFRESH_SECRET);
+  const accessToken = jwt.sign({ sub: payload.sub, role: payload.role }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  res.json({ accessToken });
+});
+export default router;
+"""
+REFRESH_JS_GOOD = """
+import jwt from 'jsonwebtoken';
+export async function refreshTokens(presented) {
+  const stored = await prisma.refreshToken.findUnique({ where: { token: presented }, include: { user: true } });
+  if (!stored || stored.revokedAt || !stored.user.active) throw new Error('invalid');
+  await prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
+  const refreshToken = await createRefreshToken(stored.user);
+  const accessToken = jwt.sign({ sub: stored.user.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+  return { accessToken, refreshToken };
+}
+"""
+
+
+class RefreshTests(_Base):
+    def test_refresh_without_rotation_or_lookup(self):
+        result = self.scan({"src/routes/auth.ts": REFRESH_JS})
+        rotation = hits(result, "PSC-TOKEN-003")
+        self.assertEqual(1, len(rotation))
+        self.assertIn("without rotating", rotation[0].message)
+        recheck = hits(result, "PSC-TOKEN-004")
+        self.assertEqual(1, len(recheck))
+        self.assertEqual("high", recheck[0].confidence)
+        self.assertIn("copies claims", recheck[0].message)
+
+    def test_rotating_refresh_with_account_check(self):
+        result = self.scan({"src/auth/refresh.ts": REFRESH_JS_GOOD})
+        self.assertEqual([], hits(result, "PSC-TOKEN-003"))
+        self.assertEqual([], hits(result, "PSC-TOKEN-004"))
+
+    def test_flask_jwt_extended_refresh(self):
+        result = self.scan({"app/auth.py": """
+            from flask import Blueprint, jsonify
+            from flask_jwt_extended import create_access_token, get_jwt_identity, jwt_required
+
+            bp = Blueprint("auth", __name__)
+
+            @bp.post("/token/refresh")
+            @jwt_required(refresh=True)
+            def refresh():
+                identity = get_jwt_identity()
+                return jsonify(access_token=create_access_token(identity=identity))
+            """})
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-003")))
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-004")))
+
+    def test_simplejwt_without_rotation(self):
+        result = self.scan({"proj/settings.py": """
+            from datetime import timedelta
+            INSTALLED_APPS = ["rest_framework", "rest_framework_simplejwt"]
+            SIMPLE_JWT = {"REFRESH_TOKEN_LIFETIME": timedelta(days=30)}
+            """})
+        found = hits(result, "PSC-TOKEN-003")
+        self.assertEqual(1, len(found))
+        self.assertIn("30 days", found[0].message)
+
+    def test_simplejwt_rotation_without_blacklist(self):
+        result = self.scan({"proj/settings.py": """
+            INSTALLED_APPS = ["rest_framework_simplejwt"]
+            SIMPLE_JWT = {"ROTATE_REFRESH_TOKENS": True}
+            """})
+        found = hits(result, "PSC-TOKEN-003")
+        self.assertEqual(1, len(found))
+        self.assertIn("blacklist", found[0].message)
+
+    def test_simplejwt_rotation_and_blacklist(self):
+        result = self.scan({"proj/settings.py": """
+            INSTALLED_APPS = ["rest_framework_simplejwt", "rest_framework_simplejwt.token_blacklist"]
+            SIMPLE_JWT = {"ROTATE_REFRESH_TOKENS": True, "BLACKLIST_AFTER_ROTATION": True}
+            """})
+        self.assertEqual([], hits(result, "PSC-TOKEN-003"))
+
+
+class RevocationTests(_Base):
+    def test_long_lived_tokens_without_revocation(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }")})
+        found = hits(result, "PSC-TOKEN-005")
+        self.assertEqual(1, len(found))
+        self.assertEqual(("medium", "medium"), (found[0].severity, found[0].confidence))
+
+    def test_token_version_counts_as_revocation(self):
+        result = self.scan({
+            "src/tokens.ts": sign("{ sub: user.id, ver: user.tokenVersion }", "{ expiresIn: '7d' }"),
+        })
+        self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+
+    def test_short_lived_tokens(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '10m' }")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+
+    def test_logout_only_clears_cookie(self):
+        result = self.scan({
+            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '1h' }"),
+            "src/routes/auth.ts": """
+                import { Router } from 'express';
+                const router = Router();
+                router.post('/auth/logout', (req, res) => {
+                  res.clearCookie('token');
+                  res.sendStatus(204);
+                });
+                export default router;
+                """,
+        })
+        found = hits(result, "PSC-TOKEN-005")
+        self.assertEqual(1, len(found))
+        self.assertEqual("src/routes/auth.ts", found[0].location.path)
+        self.assertIn("Logout only deletes the cookie", found[0].message)
+
+    def test_logout_destroys_session(self):
+        result = self.scan({"src/routes/auth.ts": """
+            import { Router } from 'express';
+            const router = Router();
+            router.post('/auth/logout', (req, res) => {
+              req.session.destroy(() => { res.clearCookie('sid'); res.sendStatus(204); });
+            });
+            export default router;
+            """})
+        self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+
+    def test_introspecting_another_issuers_tokens_is_not_revocation(self):
+        result = self.scan({
+            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }"),
+            "src/mcp/proxy.ts": "const INTROSPECTION_URL = `${AUTH_SERVER_URL}/oauth/introspect`;\n",
+        })
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
+
+    def test_disabled_blacklist_setting_is_not_revocation(self):
+        result = self.scan({
+            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }"),
+            "app/settings.py": 'SIMPLE_JWT_EXTRA = {"BLACKLIST_AFTER_ROTATION": False}\n',
+        })
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
+
+    def test_one_path_without_lookup_makes_revocation_matter(self):
+        session_or_token = """
+            import jwt from 'jsonwebtoken';
+            export async function requireAuth(req, res, next) {
+              if (req.session?.userId) {
+                req.user = await prisma.user.findUnique({ where: { id: req.session.userId } });
+                return next();
+              }
+              const claims = jwt.verify(req.headers.authorization.slice(7), process.env.JWT_SECRET);
+              req.user = { id: claims.sub, role: claims.role };
+              next();
+            }
+            """
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }"),
+                            "src/middleware/auth.ts": session_or_token})
+        self.assertEqual("medium", hits(result, "PSC-TOKEN-005")[0].confidence)
+
+    def test_edge_gate_that_discards_the_result_does_not_count(self):
+        result = self.scan({
+            "lib/session.ts": """
+                import { SignJWT, jwtVerify } from 'jose';
+                export async function createSession(userId) {
+                  return new SignJWT({}).setSubject(userId).setExpirationTime('7d').sign(key);
+                }
+                export async function auth() {
+                  const { payload } = await jwtVerify(cookies().get('s')?.value, key);
+                  return prisma.user.findUnique({ where: { id: payload.sub } });
+                }
+                """,
+            "middleware.ts": """
+                import { jwtVerify } from 'jose';
+                export async function middleware(request) {
+                  try {
+                    await jwtVerify(request.cookies.get('s')?.value, key);
+                    return NextResponse.next();
+                  } catch {
+                    return NextResponse.redirect(new URL('/login', request.url));
+                  }
+                }
+                """,
+        })
+        self.assertEqual("low", hits(result, "PSC-TOKEN-005")[0].confidence)
+
+
+VERIFY_ONLY = """
+import jwt from 'jsonwebtoken';
+export function requireAuth(req, res, next) {
+  req.user = jwt.verify(req.headers.authorization.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
+  next();
+}
+"""
+VERIFY_AND_CHECK = """
+import jwt from 'jsonwebtoken';
+export async function requireAuth(req, res, next) {
+  const claims = jwt.verify(req.headers.authorization.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
+  const user = await prisma.user.findUnique({ where: { id: claims.sub } });
+  if (!user || !user.active) return res.sendStatus(401);
+  req.user = user;
+  next();
+}
+"""
+DEACTIVATE = """
+import { Router } from 'express';
+const router = Router();
+router.post('/admin/users/:id/deactivate', async (req, res) => {
+  await prisma.user.update({ where: { id: req.params.id }, data: { active: false } });
+  res.sendStatus(204);
+});
+export default router;
+"""
+
+
+class OffboardingTests(_Base):
+    def test_deactivation_without_revocation(self):
+        result = self.scan({"src/middleware/auth.ts": VERIFY_ONLY, "src/routes/admin.ts": DEACTIVATE,
+                            "src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }")})
+        found = hits(result, "PSC-TOKEN-006")
+        self.assertEqual(1, len(found))
+        self.assertEqual("src/routes/admin.ts", found[0].location.path)
+        self.assertIn("up to 7 days", found[0].message)
+
+    def test_deactivation_revokes_sessions(self):
+        revoking = DEACTIVATE.replace(
+            "res.sendStatus(204);", "await prisma.session.deleteMany({ where: { userId: req.params.id } });\n  res.sendStatus(204);", 1)
+        result = self.scan({"src/middleware/auth.ts": VERIFY_ONLY, "src/routes/admin.ts": revoking})
+        self.assertEqual([], hits(result, "PSC-TOKEN-006"))
+
+    def test_requests_recheck_account_status(self):
+        result = self.scan({"src/middleware/auth.ts": VERIFY_AND_CHECK, "src/routes/admin.ts": DEACTIVATE})
+        self.assertEqual([], hits(result, "PSC-TOKEN-006"))
+
+    def test_records_a_user_owns_are_not_the_account(self):
+        def scan(statement):
+            routes = DEACTIVATE.replace("prisma.user.update({ where: { id: req.params.id }, data: { active: false } })", statement)
+            return hits(self.scan({"src/middleware/auth.ts": VERIFY_ONLY, "src/routes/admin.ts": routes}), "PSC-TOKEN-006")
+        for statement in ("prisma.account.delete({ where: { id: req.params.id, userId: req.user.id } })",
+                          "prisma.profile.update({ where: { userId: req.user.id }, data: { archived: true } })"):
+            with self.subTest(statement):
+                self.assertEqual([], scan(statement))
+        for statement in ("prisma.account.delete({ where: { id: req.params.id } })",
+                          "prisma.user.delete({ where: { id: req.params.id, ownerId: req.user.id } })",
+                          "prisma.profile.update({ where: { id: req.params.id }, data: { disabled: true } })"):
+            with self.subTest(statement):
+                self.assertEqual(1, len(scan(statement)))
+
+    def test_no_sessions_or_tokens_to_outlive(self):
+        self.assertEqual([], hits(self.scan({"src/routes/admin.ts": DEACTIVATE}), "PSC-TOKEN-006"))
+        with_sessions = self.scan({"package.json": '{"dependencies": {"express": "^4.19.0", "express-session": "^1.18.0"}}',
+                                   "src/routes/admin.ts": DEACTIVATE})
+        self.assertEqual(1, len(hits(with_sessions, "PSC-TOKEN-006")))
+
+    def test_python_recheck(self):
+        result = self.scan({
+            "app/deps.py": """
+                import jwt
+
+                def get_current_user(token, db):
+                    claims = jwt.decode(token, KEY, algorithms=["HS256"])
+                    user = db.get(User, claims["sub"])
+                    if user is None or not user.is_active:
+                        raise Unauthorized()
+                    return user
+                """,
+            "app/admin.py": """
+                def deactivate(user_id, db):
+                    user = db.get(User, user_id)
+                    user.is_active = False
+                    db.commit()
+                """,
+        })
+        self.assertEqual([], hits(result, "PSC-TOKEN-006"))
+
+    def test_raw_sql_profiles_lookup_narrows_token_002_and_005(self):
+        result = self.scan({
+            "src/auth.ts": """
+                import jwt from 'jsonwebtoken';
+                export function signAccess(userId: string) {
+                  return jwt.sign({ sub: userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+                }
+                export async function requireAuth(req, res, next) {
+                  const payload = jwt.verify(req.headers.authorization, process.env.JWT_SECRET);
+                  const row = await pool.query('select id, deleted_at from public.profiles where id = $1', [payload.sub]);
+                  if (!row.rows[0] || row.rows[0].deleted_at) return res.sendStatus(401);
+                  req.user = row.rows[0];
+                  next();
+                }
+                """,
+        })
+        t2 = hits(result, "PSC-TOKEN-002")
+        self.assertEqual(1, len(t2))
+        self.assertIn("deactivated accounts", t2[0].message)
+        t5 = hits(result, "PSC-TOKEN-005")
+        self.assertEqual(1, len(t5))
+        self.assertIn("Requests re-check account status", t5[0].message)
+        self.assertTrue(any("per-request account status lookup" in e for e in t5[0].evidence))
+
+    def test_python_raw_sql_accounts_lookup_detected(self):
+        result = self.scan({
+            "app/auth.py": """
+                from datetime import datetime, timedelta
+                import jwt
+
+                def issue(user_id):
+                    return jwt.encode({"sub": user_id, "exp": datetime.utcnow() + timedelta(days=7)}, SECRET)
+
+                def get_current_user(token, cur):
+                    claims = jwt.decode(token, SECRET, algorithms=["HS256"])
+                    cur.execute("SELECT id, is_active FROM accounts WHERE id = %s", (claims["sub"],))
+                    row = cur.fetchone()
+                    if not row or not row["is_active"]:
+                        raise PermissionError()
+                    return row
+                """,
+        })
+        t5 = hits(result, "PSC-TOKEN-005")
+        self.assertEqual(1, len(t5))
+        self.assertIn("Requests re-check account status", t5[0].message)
+
+
+class WholeRecordTests(_Base):
+    def test_db_record_signed(self):
+        result = self.scan({"src/tokens.ts": """
+            import jwt from 'jsonwebtoken';
+            export async function login(email) {
+              const user = await prisma.user.findUnique({ where: { email } });
+              return jwt.sign(user, process.env.JWT_SECRET, { expiresIn: '15m' });
+            }
+            """})
+        found = hits(result, "PSC-TOKEN-007")
+        self.assertEqual(1, len(found))
+        self.assertEqual("high", found[0].confidence)
+
+    def test_spread_record(self):
+        result = self.scan({"src/tokens.ts": sign("{ ...user, iat: 1 }")})
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-007")))
+
+    def test_python_dict_of_model(self):
+        result = self.scan({"app/auth.py": """
+            from datetime import datetime, timedelta
+            import jwt
+
+            def create_token(user):
+                return jwt.encode({**user.__dict__, "exp": datetime.utcnow() + timedelta(minutes=5)}, KEY)
+            """})
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-007")))
+
+    def test_minimal_claims(self):
+        result = self.scan({"src/tokens.ts": sign("{ sub: user.id, orgId: user.orgId }")})
+        self.assertEqual([], hits(result, "PSC-TOKEN-007"))
+
+
+GROUPS = """
+import { ConfidentialClientApplication } from '@azure/msal-node';
+export function isFinanceAdmin(claims) {
+  return claims.groups.includes(process.env.FINANCE_ADMINS_GROUP);
+}
+"""
+
+
+class GroupOverageTests(_Base):
+    def test_groups_claim_without_overage(self):
+        found = hits(self.scan({"src/authz.ts": GROUPS}), "PSC-TOKEN-008")
+        self.assertEqual(1, len(found))
+        self.assertIn("200 groups", found[0].message)
+
+    def test_overage_handled(self):
+        handled = GROUPS + "export const hasOverage = (c) => Boolean(c._claim_names?.groups);\n"
+        self.assertEqual([], hits(self.scan({"src/authz.ts": handled}), "PSC-TOKEN-008"))
+
+    def test_not_entra(self):
+        plain = GROUPS.replace("import { ConfidentialClientApplication } from '@azure/msal-node';\n", "")
+        self.assertEqual([], hits(self.scan({"src/authz.ts": plain}), "PSC-TOKEN-008"))
+
+
+class ScopeTests(_Base):
+    def test_full_gmail_scope(self):
+        found = hits(self.scan({"src/google.ts": "export const SCOPES = ['https://mail.google.com/'];\n"}), "PSC-TOKEN-009")
+        self.assertEqual(1, len(found))
+        self.assertIn("gmail.readonly", found[0].message)
+
+    def test_narrow_gmail_scope(self):
+        narrow = "export const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];\n"
+        self.assertEqual([], hits(self.scan({"src/google.ts": narrow}), "PSC-TOKEN-009"))
+
+    def test_github_repo_scope(self):
+        found = hits(self.scan({"src/github.ts": """
+            import GitHub from 'next-auth/providers/github';
+            export const provider = GitHub({ authorization: { params: { scope: 'read:user repo' } } });
+            """}), "PSC-TOKEN-009")
+        self.assertEqual(1, len(found))
+        self.assertEqual("medium", found[0].confidence)
+
+    def test_graph_readwrite_all(self):
+        found = hits(self.scan({"app/graph.py": 'SCOPES = ["Files.ReadWrite.All"]\n'}), "PSC-TOKEN-009")
+        self.assertEqual(1, len(found))
+
+
+if __name__ == "__main__":
+    unittest.main()

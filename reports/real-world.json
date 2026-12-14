@@ -1,0 +1,111 @@
+{
+  "note": "Anonymized aggregate results only. Third-party project names, repository URLs, commits, and per-project findings are omitted.",
+  "version": "0.3.0",
+  "generated": "2026-11-03",
+  "targets": [
+    {
+      "id": "project-01",
+      "files_analyzed": 59,
+      "entrypoints": 20,
+      "mcp_servers": 0,
+      "seconds": 0.3
+    },
+    {
+      "id": "project-02",
+      "files_analyzed": 47,
+      "entrypoints": 23,
+      "mcp_servers": 0,
+      "seconds": 0.3
+    },
+    {
+      "id": "project-03",
+      "files_analyzed": 72,
+      "entrypoints": 2,
+      "mcp_servers": 0,
+      "seconds": 0.4
+    },
+    {
+      "id": "project-04",
+      "files_analyzed": 1635,
+      "entrypoints": 203,
+      "mcp_servers": 2,
+      "seconds": 10.0
+    },
+    {
+      "id": "project-05",
+      "files_analyzed": 965,
+      "entrypoints": 0,
+      "mcp_servers": 0,
+      "seconds": 5.9
+    },
+    {
+      "id": "project-06",
+      "files_analyzed": 837,
+      "entrypoints": 1,
+      "mcp_servers": 0,
+      "seconds": 2.8
+    },
+    {
+      "id": "project-07",
+      "files_analyzed": 244,
+      "entrypoints": 37,
+      "mcp_servers": 0,
+      "seconds": 1.8
+    },
+    {
+      "id": "project-08",
+      "files_analyzed": 1441,
+      "entrypoints": 356,
+      "mcp_servers": 2,
+      "seconds": 20.9
+    },
+    {
+      "id": "project-09",
+      "files_analyzed": 11466,
+      "entrypoints": 122,
+      "mcp_servers": 0,
+      "seconds": 47.7
+    },
+    {
+      "id": "project-10",
+      "files_analyzed": 770,
+      "entrypoints": 30,
+      "mcp_servers": 0,
+      "seconds": 11.6
+    },
+    {
+      "id": "project-11",
+      "files_analyzed": 113,
+      "entrypoints": 7,
+      "mcp_servers": 0,
+      "seconds": 0.5
+    },
+    {
+      "id": "project-12",
+      "files_analyzed": 18,
+      "entrypoints": 2,
+      "mcp_servers": 0,
+      "seconds": 0.2
+    }
+  ],
+  "totals": {
+    "targets": 12,
+    "files": 17667,
+    "entrypoints": 803,
+    "findings": 140,
+    "seconds": 102.4,
+    "by_severity": {
+      "critical": 3,
+      "high": 64,
+      "medium": 20,
+      "low": 53,
+      "info": 0
+    }
+  },
+  "goldfish": {
+    "reviewed": 110,
+    "supported": 45,
+    "contested": 23,
+    "inconclusive": 42
+  }
+}

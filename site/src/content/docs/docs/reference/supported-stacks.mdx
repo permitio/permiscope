@@ -1,0 +1,45 @@
+---
+title: Supported stacks
+description: Languages, web frameworks, agent frameworks, MCP SDKs, and libraries Permiscope understands, generated from the engine's own catalog.
+---
+
+import StackTables from '../../../../components/docs/StackTables.astro';
+import stacks from '../../../../data/stacks.json';
+
+Permiscope analyzes **TypeScript, JavaScript, and Python** today. The tables on this page are generated from the engine, so they always match the released version.
+
+## Entrypoint extraction
+
+For these frameworks Permiscope extracts entrypoints: routes or tools, middleware in registration order, mounted routers with inherited prefixes, handler bodies, and one level of service calls.
+
+<StackTables view="extraction" />
+
+Next.js covers route handlers, Pages Router API routes, Server Actions, and `middleware.ts` / `proxy.ts`. MCP tools and agent tools are modeled as entrypoints with capability tags (`destructive`, `payments`, `external-communication`, `untrusted-input`, `reads-data`, `writes-data`, `code-execution`), so the same authorization reasoning applies to them as to routes.
+
+### Known gaps
+
+Extraction recognizes the usual ways to declare a route or a tool. Entrypoints declared in other ways aren't in the inventory, and nothing in the report counts them:
+
+- GraphQL resolvers, and routes a framework builds at runtime from files or metadata.
+
+When a web framework is present and no route at all is extracted from it, the coverage rating is `limited`. Compare the `Entrypoints` count, or `permiscope discover . --format json`, with what you know your application exposes.
+
+## Library inventory
+
+Permiscope reads `package.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, and `setup.cfg`, and recognizes these libraries. For `package.json`, `pyproject.toml`, and `Pipfile`, the version comes from the npm, pnpm, Yarn, Bun, Poetry, uv, PDM, or Pipenv lockfile when one lists the library. Otherwise it comes from the declared range. The libraries shape the dependency inventory, identity and authorization mechanisms, and the agentic migration delta.
+
+<StackTables view="inventory" />
+
+## Known vulnerable versions
+
+`PSC-AUTHN-020` flags auth-critical dependencies with known vulnerabilities, from a built-in list of {stacks.advisories} advisories covering `jsonwebtoken`, `express-jwt`, `passport`, `next`, `python-jose`, and `pyjwt`. Some advisories apply only when the vulnerable pattern is present, such as Next.js middleware-only authorization. Permiscope never calls a vulnerability database, so pair it with your usual dependency scanner.
+
+## Policy and config files
+
+Permiscope also recognizes policy-as-code and schema files as signals: Rego (`.rego`), Cedar (`.cedar`), OpenFGA (`.fga`), Prisma schemas, SQL row-level security, and YAML or JSON configuration. They count as counter-evidence in [Goldfish](/docs/concepts/goldfish/) challenges and feed the lifecycle rules (`PSC-LIFE-002` flags policies without tests).
+
+## Other languages
+
+Go, Java, Kotlin, C#, Ruby, PHP, Rust, Scala, Elixir, and Swift files are counted and listed in the coverage section as **unsupported**. When more than 30% of code files are in unsupported languages, or more than 10% fail to parse, the coverage rating drops to `limited`.
+
+Your coding assistant can still review those languages with the skill's guidance, without the engine's findings. Contributions for new extractors are welcome; see [Contributing](/docs/project/contributing/).

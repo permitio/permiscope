@@ -1,0 +1,297 @@
+{
+  "version": "0.3.0",
+  "totals": {
+    "targets": 14,
+    "files": 17726,
+    "entrypoints": 873,
+    "findings": 207
+  },
+  "published": [
+    {
+      "name": "Vulnerable Express (fixture)",
+      "kind": "fixture",
+      "source": "examples/vulnerable-express-api",
+      "report": "reports/vulnerable-express.md",
+      "files": 31,
+      "entrypoints": 39,
+      "findings": 67,
+      "critical": 2,
+      "high": 30,
+      "posture": {
+        "authentication": "at-risk",
+        "authorization": "at-risk",
+        "policy": "needs-attention",
+        "tokens": "needs-attention",
+        "agentic": "at-risk",
+        "lifecycle": "needs-attention",
+        "coverage": "good"
+      }
+    },
+    {
+      "name": "Secure Express (fixture)",
+      "kind": "fixture",
+      "source": "examples/secure-express-api",
+      "report": "reports/secure-express.md",
+      "files": 28,
+      "entrypoints": 31,
+      "findings": 0,
+      "critical": 0,
+      "high": 0,
+      "posture": {
+        "authentication": "no-issues-detected",
+        "authorization": "no-issues-detected",
+        "policy": "no-issues-detected",
+        "tokens": "no-issues-detected",
+        "agentic": "no-issues-detected",
+        "lifecycle": "no-issues-detected",
+        "coverage": "good"
+      }
+    }
+  ],
+  "realWorld": [
+    {
+      "id": "project-01",
+      "files": 59,
+      "entrypoints": 20,
+      "seconds": 0.3
+    },
+    {
+      "id": "project-02",
+      "files": 47,
+      "entrypoints": 23,
+      "seconds": 0.3
+    },
+    {
+      "id": "project-03",
+      "files": 72,
+      "entrypoints": 2,
+      "seconds": 0.4
+    },
+    {
+      "id": "project-04",
+      "files": 1635,
+      "entrypoints": 203,
+      "seconds": 10.0
+    },
+    {
+      "id": "project-05",
+      "files": 965,
+      "entrypoints": 0,
+      "seconds": 5.9
+    },
+    {
+      "id": "project-06",
+      "files": 837,
+      "entrypoints": 1,
+      "seconds": 2.8
+    },
+    {
+      "id": "project-07",
+      "files": 244,
+      "entrypoints": 37,
+      "seconds": 1.8
+    },
+    {
+      "id": "project-08",
+      "files": 1441,
+      "entrypoints": 356,
+      "seconds": 20.9
+    },
+    {
+      "id": "project-09",
+      "files": 11466,
+      "entrypoints": 122,
+      "seconds": 47.7
+    },
+    {
+      "id": "project-10",
+      "files": 770,
+      "entrypoints": 30,
+      "seconds": 11.6
+    },
+    {
+      "id": "project-11",
+      "files": 113,
+      "entrypoints": 7,
+      "seconds": 0.5
+    },
+    {
+      "id": "project-12",
+      "files": 18,
+      "entrypoints": 2,
+      "seconds": 0.2
+    }
+  ],
+  "goldfish": {
+    "reviewed": 125,
+    "supported": 47,
+    "contested": 24,
+    "inconclusive": 54,
+    "targets": 13
+  },
+  "fixtures": [
+    {
+      "app": "vulnerable-django-drf",
+      "kind": "vulnerable",
+      "expected": 12,
+      "found": 12,
+      "unexpected": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "app": "vulnerable-express-api",
+      "kind": "vulnerable",
+      "expected": 59,
+      "found": 59,
+      "unexpected": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "app": "vulnerable-fastapi",
+      "kind": "vulnerable",
+      "expected": 41,
+      "found": 41,
+      "unexpected": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "app": "vulnerable-flask",
+      "kind": "vulnerable",
+      "expected": 27,
+      "found": 27,
+      "unexpected": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "app": "vulnerable-nextjs",
+      "kind": "vulnerable",
+      "expected": 16,
+      "found": 16,
+      "unexpected": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "app": "secure-django-drf",
+      "kind": "secure",
+      "unexpected": 0
+    },
+    {
+      "app": "secure-express-api",
+      "kind": "secure",
+      "unexpected": 0
+    },
+    {
+      "app": "secure-fastapi",
+      "kind": "secure",
+      "unexpected": 0
+    },
+    {
+      "app": "secure-flask",
+      "kind": "secure",
+      "unexpected": 0
+    },
+    {
+      "app": "secure-nextjs",
+      "kind": "secure",
+      "unexpected": 0
+    }
+  ],
+  "calibration": {
+    "fitted": "2026-12-14",
+    "judged": 221,
+    "repositories": 25,
+    "real": 55,
+    "baseRate": 0.184,
+    "cutoff": 0.39,
+    "auc": 0.912,
+    "aucWithScreening": 0.916,
+    "atCutoff": {
+      "precision": 0.719,
+      "recall": 0.719,
+      "f1": 0.719,
+      "kept_share": 0.184
+    },
+    "exampleRecall": 0.994,
+    "exampleFindings": 155,
+    "secureTwinAboveCutoff": 0,
+    "byCategory": {
+      "agentic": {
+        "findings": 21,
+        "precision": 0.0
+      },
+      "authentication": {
+        "findings": 200,
+        "precision": 0.155
+      },
+      "authorization": {
+        "findings": 206,
+        "precision": 0.218
+      },
+      "lifecycle": {
+        "findings": 15,
+        "precision": 0.867
+      },
+      "mcp": {
+        "findings": 4,
+        "precision": 0.0
+      },
+      "policy": {
+        "findings": 39,
+        "precision": 0.0
+      }
+    },
+    "reviews": {
+      "reviewed": 96,
+      "real": 35,
+      "repositories": 25,
+      "verdicts": {
+        "confirmed": {
+          "findings": 30,
+          "real": 28
+        },
+        "dismissed": {
+          "findings": 46,
+          "real": 0
+        },
+        "intended": {
+          "findings": 10,
+          "real": 0
+        },
+        "likely": {
+          "findings": 10,
+          "real": 7
+        }
+      },
+      "auc": {
+        "engine": 0.642,
+        "reviewer": 0.99,
+        "combined": 0.985
+      },
+      "atCutoff": {
+        "engine": {
+          "precision": 0.533,
+          "recall": 0.457,
+          "f1": 0.492,
+          "kept_share": 0.312
+        },
+        "reviewer": {
+          "precision": 0.875,
+          "recall": 1.0,
+          "f1": 0.933,
+          "kept_share": 0.417
+        },
+        "combined": {
+          "precision": 0.875,
+          "recall": 1.0,
+          "f1": 0.933,
+          "kept_share": 0.417
+        }
+      }
+    }
+  }
+}

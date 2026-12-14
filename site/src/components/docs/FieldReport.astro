@@ -1,0 +1,512 @@
+---
+import report from '../../data/field-report.json';
+
+interface Props {
+	view: 'groups' | 'ladder' | 'reported' | 'templates' | 'structural' | 'training' | 'dismissed';
+}
+
+type Review = { verdict: string; probability: number } | null;
+type Reported = {
+	id: string;
+	title: string;
+	severity: string;
+	evidence: 'reproduced' | 'code';
+	summary: string;
+	risk: string;
+	fix: string;
+	engine: number;
+	review: Review;
+	combined: number | null;
+	findings: number;
+	disclosed: boolean;
+	project?: string;
+	location?: { label: string; url: string };
+	advisory?: { label: string; url: string };
+};
+
+const { view } = Astro.props;
+const reported = report.reported as Reported[];
+const cutoff = report.cutoff;
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+const at = (n: number) => `${(n * 100).toFixed(1)}%`;
+const evidenceLabel = { reproduced: 'Reproduced', code: 'Confirmed in code' } as const;
+const name = (f: Reported) => (f.disclosed && f.project ? `${f.project}: ${f.title}` : `Finding ${f.id}: ${f.title}`);
+const ticks = [0, 25, 50, 75, 100];
+---
+
+{
+	view === 'groups' && (
+		<table class="fr-groups">
+			<thead>
+				<tr>
+					<th>What they were</th>
+					<th>Findings</th>
+					<th>Projects</th>
+					<th>What happens next</th>
+				</tr>
+			</thead>
+			<tbody>
+				{report.groups.map((g) => (
+					<tr>
+						<td>{g.label}</td>
+						<td class="num">{g.findings}</td>
+						<td class="num">{g.projects}</td>
+						<td>{g.next}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'ladder' && (
+		<figure class="fr-ladder not-content" aria-labelledby="fr-ladder-title">
+			<figcaption id="fr-ladder-title">
+				<strong>Probability that each issue is real: Permiscope alone, then after a Goldfish review</strong>
+				<span class="fr-legend" aria-hidden="true">
+					<span>
+						<i class="fr-dot fr-dot--engine" />
+						Permiscope alone
+					</span>
+					<span>
+						<i class="fr-dot fr-dot--combined" />
+						After Goldfish review
+					</span>
+					<span>
+						<i class="fr-cut" />
+						Balanced cutoff ({pct(cutoff)})
+					</span>
+				</span>
+			</figcaption>
+			<ol class="fr-rows">
+				{reported.map((f) => {
+					const lo = f.combined === null ? f.engine : Math.min(f.engine, f.combined);
+					const hi = f.combined === null ? f.engine : Math.max(f.engine, f.combined);
+					const spoken =
+						f.combined === null
+							? `${name(f)}. Permiscope alone: ${pct(f.engine)}. Not reviewed.`
+							: `${name(f)}. Permiscope alone: ${pct(f.engine)}. After review: ${pct(f.combined)}.`;
+					return (
+						<li aria-label={spoken}>
+							<div class="fr-row-head" aria-hidden="true">
+								<span class="fr-label">
+									<b>{f.disclosed && f.project ? f.project : f.id}</b> {f.title}
+								</span>
+								<span class="fr-values">
+									{f.combined === null ? `${pct(f.engine)}, not reviewed` : `${pct(f.engine)} → ${pct(f.combined)}`}
+								</span>
+							</div>
+							<div class="fr-track" aria-hidden="true">
+								<span class="fr-cutline" style={`left:${at(cutoff)}`} />
+								{f.combined !== null && <span class="fr-span" style={`left:${at(lo)};width:${at(hi - lo)}`} />}
+								<span class="fr-dot fr-dot--engine" style={`left:${at(f.engine)}`} />
+								{f.combined !== null && <span class="fr-dot fr-dot--combined" style={`left:${at(f.combined)}`} />}
+							</div>
+						</li>
+					);
+				})}
+			</ol>
+			<div class="fr-axis" aria-hidden="true">
+				<div class="fr-ticks">
+					{ticks.map((t) => (
+						<span style={`left:${t}%`}>{t}</span>
+					))}
+				</div>
+				<p class="fr-axis-title">Probability the issue is real (%)</p>
+			</div>
+		</figure>
+	)
+}
+
+{
+	view === 'reported' && (
+		<div class="fr-findings not-content">
+			{reported.map((f) => (
+				<article class="fr-finding" id={`finding-${f.id.toLowerCase()}`}>
+					<header>
+						<h3>{name(f)}</h3>
+						<span class="fr-meta">
+							<span class={`ps-sev ps-sev--${f.severity}`}>{f.severity}</span>
+							<span class="ps-chip">{evidenceLabel[f.evidence]}</span>
+							{f.findings > 1 && <span class="ps-chip">{f.findings} findings</span>}
+							{f.disclosed && f.advisory ? (
+								<a class="ps-chip" href={f.advisory.url}>
+									{f.advisory.label}
+								</a>
+							) : (
+								<span class="ps-chip">Project not named until fixed</span>
+							)}
+						</span>
+					</header>
+					<dl>
+						<dt>What we found</dt>
+						<dd>{f.summary}</dd>
+						<dt>Why it matters</dt>
+						<dd>{f.risk}</dd>
+						<dt>Fix</dt>
+						<dd>{f.fix}</dd>
+						{f.disclosed && f.location && (
+							<>
+								<dt>Where</dt>
+								<dd>
+									<a href={f.location.url}>
+										<code>{f.location.label}</code>
+									</a>
+								</dd>
+							</>
+						)}
+					</dl>
+					<p class="fr-scores">
+						Permiscope alone {pct(f.engine)}
+						{f.review
+							? ` · Goldfish ${f.review.verdict} (${f.review.probability.toFixed(2)}) · combined ${pct(f.combined ?? 0)}`
+							: ' · not in the Goldfish sample'}
+					</p>
+				</article>
+			))}
+		</div>
+	)
+}
+
+{
+	view === 'templates' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Pattern</th>
+					<th>Findings</th>
+					<th>Why it matters</th>
+				</tr>
+			</thead>
+			<tbody>
+				{report.templates.map((t) => (
+					<tr>
+						<td>{t.title}</td>
+						<td class="num">{t.findings}</td>
+						<td>{t.detail}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'structural' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Pattern</th>
+					<th>Findings</th>
+					<th>Why it matters</th>
+				</tr>
+			</thead>
+			<tbody>
+				{report.structural.map((s) => (
+					<tr>
+						<td>{s.pattern}</td>
+						<td class="num">{s.findings}</td>
+						<td>{s.why}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'training' && (
+		<table class="fr-training">
+			<thead>
+				<tr>
+					<th>App</th>
+					<th>Finding</th>
+					<th class="num">Permiscope alone</th>
+					<th class="num">After review</th>
+				</tr>
+			</thead>
+			<tbody>
+				{report.training.map((t) => (
+					<tr>
+						<td>{t.app.replace('OWASP ', '')}</td>
+						<td>
+							{t.finding}
+							<span class="fr-where">{/[/:]/.test(t.where) ? <code>{t.where}</code> : t.where}</span>
+						</td>
+						<td class="num">{pct(t.engine)}</td>
+						<td class="num">{t.combined === null ? 'not reviewed' : pct(t.combined)}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'dismissed' && (
+		<dl class="fr-dismissed not-content">
+			{report.dismissed.examples.map((d) => (
+				<div>
+					<dt>
+						<b>{d.project}</b>: {d.flagged}
+					</dt>
+					<dd>{d.actually}</dd>
+				</div>
+			))}
+		</dl>
+	)
+}
+
+<style>
+	.num {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.fr-ladder {
+		margin: 1.5rem 0;
+		padding: 1rem 1.25rem 0.75rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 10px;
+	}
+	.fr-ladder figcaption {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		margin-bottom: 1rem;
+		font-size: var(--sl-text-sm);
+	}
+	.fr-legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem 1.25rem;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-xs);
+	}
+	.fr-legend > span {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.fr-legend .fr-dot {
+		position: static;
+		transform: none;
+	}
+	.fr-rows {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.8rem;
+	}
+	.fr-rows > li {
+		margin: 0;
+		font-size: var(--sl-text-xs);
+	}
+	.fr-row-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 1rem;
+		margin-bottom: 0.2rem;
+	}
+	.fr-label {
+		color: var(--sl-color-gray-2);
+	}
+	.fr-label b {
+		color: var(--sl-color-white);
+		margin-right: 0.3rem;
+	}
+	.fr-values {
+		flex: none;
+		color: var(--sl-color-gray-3);
+		font-variant-numeric: tabular-nums;
+	}
+	.fr-track {
+		position: relative;
+		height: 14px;
+	}
+	.fr-track::before {
+		content: '';
+		position: absolute;
+		inset: 5px 0;
+		border-radius: 2px;
+		background: var(--sl-color-gray-6);
+		border: 1px solid var(--sl-color-gray-5);
+	}
+	.fr-cutline,
+	.fr-cut {
+		border-left: 1px dashed var(--sl-color-gray-3);
+	}
+	.fr-cutline {
+		position: absolute;
+		top: -3px;
+		bottom: -3px;
+	}
+	.fr-cut {
+		display: inline-block;
+		height: 12px;
+	}
+	.fr-span {
+		position: absolute;
+		top: 6px;
+		height: 2px;
+		background: var(--sl-color-accent);
+		opacity: 0.5;
+	}
+	.fr-dot {
+		position: absolute;
+		top: 2px;
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		transform: translateX(-50%);
+		display: inline-block;
+	}
+	.fr-dot--engine {
+		background: var(--sl-color-black);
+		border: 2px solid var(--sl-color-gray-2);
+		box-sizing: border-box;
+	}
+	.fr-dot--combined {
+		background: var(--sl-color-accent);
+	}
+	.fr-axis {
+		margin-top: 0.6rem;
+		padding-top: 0.35rem;
+		border-top: 1px solid var(--sl-color-gray-5);
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+	.fr-ticks {
+		position: relative;
+		height: 1.1rem;
+		font-variant-numeric: tabular-nums;
+	}
+	.fr-ticks > span {
+		position: absolute;
+		transform: translateX(-50%);
+	}
+	.fr-ticks > span:first-child {
+		transform: none;
+	}
+	.fr-ticks > span:last-child {
+		transform: translateX(-100%);
+	}
+	.fr-axis-title {
+		margin: 0.2rem 0 0;
+		text-align: center;
+	}
+
+	.fr-findings {
+		display: grid;
+		gap: 1rem;
+		margin: 1.5rem 0;
+	}
+	.fr-finding {
+		padding: 1rem 1.25rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 10px;
+		line-height: 1.6;
+	}
+	.fr-finding header {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+	.fr-finding h3 {
+		margin: 0;
+		font-size: var(--sl-text-lg);
+		font-weight: 600;
+		line-height: 1.3;
+		color: var(--sl-color-white);
+	}
+	.fr-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	.fr-finding dl {
+		display: grid;
+		grid-template-columns: 8rem minmax(0, 1fr);
+		gap: 0.5rem 1rem;
+		margin: 0.9rem 0 0;
+	}
+	.fr-finding dt {
+		margin: 0;
+		font-weight: 600;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.fr-finding dd {
+		margin: 0;
+		color: var(--sl-color-gray-1);
+	}
+	.fr-finding a {
+		color: var(--sl-color-text-accent);
+	}
+	.fr-scores {
+		margin: 0.9rem 0 0;
+		padding-top: 0.6rem;
+		border-top: 1px solid var(--sl-color-gray-5);
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.fr-training td:first-child,
+	.fr-training td.num {
+		white-space: nowrap;
+	}
+	.fr-where {
+		display: block;
+		margin-top: 0.2rem;
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+
+	.fr-dismissed {
+		display: grid;
+		gap: 1rem;
+		margin: 1.25rem 0;
+		line-height: 1.6;
+	}
+	.fr-dismissed > div {
+		padding-left: 1rem;
+		border-left: 2px solid var(--sl-color-gray-5);
+	}
+	.fr-dismissed dt {
+		font-weight: 400;
+		color: var(--sl-color-white);
+	}
+	.fr-dismissed dt b {
+		font-weight: 600;
+	}
+	.fr-dismissed dd {
+		margin: 0.25rem 0 0;
+		color: var(--sl-color-gray-2);
+	}
+
+	.fr-ladder .fr-rows > li,
+	.fr-ladder .fr-axis-title,
+	.fr-finding .fr-scores,
+	.fr-finding dl dd,
+	.fr-dismissed > div dd {
+		max-width: none;
+	}
+
+	@media (max-width: 50rem) {
+		.fr-row-head {
+			flex-direction: column;
+			gap: 0;
+		}
+		.fr-finding dl {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 0.15rem;
+		}
+		.fr-finding dd {
+			margin-bottom: 0.5rem;
+		}
+	}
+</style>

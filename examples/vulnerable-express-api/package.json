@@ -1,0 +1,45 @@
+{
+  "name": "acme-invoices-api",
+  "version": "2.7.0",
+  "private": true,
+  "description": "Acme Invoices REST API, MCP server, and support assistant",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "db:migrate": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "lint": "eslint 'src/**/*.ts'"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^2.0.30",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@prisma/client": "^5.22.0",
+    "@supabase/supabase-js": "^2.45.4",
+    "ai": "^6.0.12",
+    "cookie-parser": "^1.4.6",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-session": "^1.18.0",
+    "googleapis": "^144.0.0",
+    "jsonwebtoken": "^8.5.1",
+    "nodemailer": "^6.9.14",
+    "stripe": "^16.12.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.7",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/express-session": "^1.18.0",
+    "@types/jsonwebtoken": "^8.5.9",
+    "@types/node": "^20.14.10",
+    "@types/nodemailer": "^6.4.15",
+    "eslint": "^8.57.0",
+    "prisma": "^5.22.0",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.4"
+  }
+}

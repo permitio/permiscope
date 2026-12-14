@@ -1,0 +1,67 @@
+/*
+ * Permit Permiscope brand tokens, shared by the landing page and the docs theme.
+ * Anchored on Permit.io's own palette (ink #050816, violet #875CFF, orange #FF8841), read from permit.io on 2026-12-13.
+ * Violet is the family colour and the action colour. Orange is reserved for "the line we found": the focused code line,
+ * the finding, the one thing on a screen that needs attention. Never use orange as decoration.
+ */
+:root {
+	--ps-ink-950: #03050f;
+	--ps-ink-900: #050816;
+	--ps-ink-850: #0a0e24;
+	--ps-ink-800: #0d1129;
+	--ps-ink-700: #181d3c;
+	--ps-ink-600: #252b50;
+	--ps-ink-500: #383f69;
+
+	--ps-text: #eaedf5;
+	--ps-text-muted: #a8afc8;
+	--ps-text-dim: #8a91ae;
+
+	--ps-violet-200: #e3d9ff;
+	--ps-violet-300: #c7b5ff;
+	--ps-violet-400: #a68aff;
+	--ps-violet-500: #875cff;
+	--ps-violet-600: #6e45f5;
+	--ps-violet-700: #5a33de;
+	--ps-violet-900: #1e1650;
+
+	--ps-orange-300: #ffc59c;
+	--ps-orange-400: #ffb27a;
+	--ps-orange-500: #ff8841;
+	--ps-orange-600: #f2701f;
+	--ps-orange-soft: rgb(255 136 65 / 0.12);
+
+	--ps-green-400: #5ee0a0;
+
+	--ps-paper: #f6f5fa;
+	--ps-paper-2: #eceaf4;
+	--ps-paper-line: #d9d6e6;
+	--ps-paper-ink: #0d1129;
+	--ps-paper-muted: #4c5374;
+
+	--ps-sev-critical: #ff5c7a;
+	--ps-sev-high: #ff8841;
+	--ps-sev-medium: #f5c542;
+	--ps-sev-low: #5cb2ff;
+	--ps-sev-info: #9aa3bf;
+
+	--ps-font-display: 'Bricolage Grotesque Variable', 'Manrope Variable', ui-sans-serif, system-ui, sans-serif;
+	--ps-font-sans: 'Manrope Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--ps-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+	--ps-radius-sm: 8px;
+	--ps-radius: 12px;
+	--ps-radius-lg: 18px;
+
+	--ps-space-1: 0.25rem;
+	--ps-space-2: 0.5rem;
+	--ps-space-3: 0.75rem;
+	--ps-space-4: 1rem;
+	--ps-space-5: 1.5rem;
+	--ps-space-6: 2rem;
+	--ps-space-7: 3rem;
+	--ps-space-8: 4.5rem;
+	--ps-space-9: clamp(5rem, 10vw, 8.5rem);
+
+	--ps-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}

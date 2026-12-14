@@ -1,0 +1,78 @@
+---
+title: Your first review
+description: Walk through a Permiscope review of the bundled vulnerable Express API, from scan to verified findings, fixes, and tests.
+---
+
+import { Steps, Aside } from '@astrojs/starlight/components';
+import Terminal from '../../../../components/Terminal.astro';
+import samples from '../../../../data/samples.json';
+
+The repository ships labelled example apps under `examples/`. This walkthrough uses `examples/vulnerable-express-api`, an Express + TypeScript service with an MCP server and agent tools, and its fixed twin `examples/secure-express-api`.
+
+<Aside type="caution">
+The `vulnerable-*` examples are intentionally insecure. Never deploy them.
+</Aside>
+
+## 1. Scan
+
+<Terminal command="permiscope scan ./examples/vulnerable-express-api --limit 4" text={samples.terminalVulnerable} />
+
+Read the output top to bottom:
+
+- **Inventory and entrypoints.** The `Entrypoints` line counts the HTTP routes, MCP tools, and agent tools Permiscope found. For each one it classifies authentication (`enforced`, `public`, `none`, `unknown`) and authorization (`resource`, `scoped-query`, `permission`, `role`, `none`, `unknown`).
+- **Probability.** The line under it says how many open findings are at or above the balanced probability cutoff. Findings below it are mostly false positives or deliberate, and `--min-probability balanced` hides them, except critical and high vulnerabilities at high confidence that nothing argues against. See [Probability](/docs/concepts/findings/#probability).
+- **Findings by severity.** Each finding has a rule id, a title, a confidence, a probability, a `path:line`, the evidence, a redacted snippet, and a fix.
+- **Posture.** One rating per area, including policy quality and tokens. `coverage=good` means most code was in a supported language and parsed, and most entrypoints found have a known authentication status. It can't count routes declared in a way the extractor doesn't know; compare the `Entrypoints` count with what you expect. When coverage is `limited`, the summary says so instead of reporting a clean result.
+
+## 2. Understand a finding
+
+```bash
+permiscope explain PSC-AUTHN-001
+```
+
+`explain` prints the rule's summary, remediation, and standards. The same text is in the [rule catalog](/docs/reference/rules/authentication/).
+
+## 3. Challenge the high-severity findings
+
+```bash
+permiscope goldfish ./examples/vulnerable-express-api --min-severity high --format md -o .permiscope/goldfish.md
+```
+
+Permiscope first looks for counter-evidence itself, then writes one isolated brief per high or critical finding. In an assistant, the skill hands each brief to a **fresh subagent with no prior context**, which tries to disprove it. Read [Goldfish review](/docs/concepts/goldfish/) for the protocol.
+
+## 4. Get the full report
+
+```bash
+permiscope scan ./examples/vulnerable-express-api --format md -o .permiscope/report.md
+permiscope scan ./examples/vulnerable-express-api --format html -o .permiscope/report.html
+```
+
+The scanner skips `.permiscope/`, so scanning your own repository again doesn't read its earlier reports. Add it to `.gitignore`: reports list your open findings.
+
+The Markdown report adds the access architecture, the agentic migration delta, a compliance-relevance map, CI recommendations, and coverage limits. The HTML report is the same review as one interactive page that works offline; open the [sample](/samples/permiscope-report.html) or read [Visual reports](/docs/guides/visual-reports/).
+
+## 5. Compare with the secure twin
+
+<Terminal command="permiscope scan ./examples/secure-express-api" text={samples.terminalSecure} />
+
+The secure version scopes queries by tenant, verifies JWTs with pinned algorithms, protects the MCP server as an OAuth resource server, and requires approval for high-impact tools. CI fails if it ever produces an open finding.
+
+The same pairing exists for FastAPI, Flask, Django REST Framework, and Next.js; [`examples/README.md`](https://github.com/permitio/permiscope/blob/main/examples/README.md) lists them.
+
+## 6. Ask for fixes and tests
+
+In your assistant:
+
+> Fix the confirmed authorization findings and add negative tests that prove another tenant is denied.
+
+The skill proposes patches and table-driven tests, and asks before writing any file. See [Fixing findings and testing](/docs/guides/fix-and-test/).
+
+## Try it on your code
+
+<Steps>
+
+1. Run `permiscope discover .` and check the stack and the entrypoint count against what you know the application exposes.
+2. Run `permiscope scan .` and look at the coverage line first.
+3. If coverage is `partial` or `limited`, add your auth helpers to [`.permiscope.json`](/docs/guides/configuration/) and re-run.
+
+</Steps>

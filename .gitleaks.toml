@@ -1,0 +1,26 @@
+# Secret scanning for commits: the pre-commit hook, pull requests, and the scan of the whole history.
+title = "Permiscope"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "permit-api-key"
+description = "Permit.io API key"
+regex = '''\bpermit_key_[A-Za-z0-9]{20,}'''
+keywords = ["permit_key_"]
+
+# Fixtures, by value and not by path, so a real secret in the same file is still found. Prefer building a fake key from
+# two strings ("sk_live_" + "...") over adding it here.
+[[allowlists]]
+description = "Made-up values in tests and in the example apps"
+regexes = [
+  '''^1\.0-MySecretPass$''',
+  '''^GOCSX-a8s7d6f5g4h3$''',
+  '''^-----BEGIN RSA PRIVATE KEY-----\\n2 \| \{BODY\}''',
+  '''^hunter2-signing-key$''',
+  '''^k3x9QpL2vR8sT1wY$''',
+  '''^q8Zr1Lw0xV7n$''',
+  '''^sk_live_EXAMPLESECRET''',
+  '''^sk_test_placeholder$''',
+]

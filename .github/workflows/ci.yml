@@ -1,0 +1,257 @@
+name: CI
+
+# Every check a pull request needs is a job in this file. The last one, CI, fails unless all of them passed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+# A push to a pull request stops that pull request's older run. Runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          enable-cache: false
+      - name: Every hook in .pre-commit-config.yaml
+        env:
+          GH_TOKEN: ${{ github.token }} # zizmor's online audits
+        run: uv run --locked prek run --all-files --show-diff-on-failure
+
+  test:
+    # `label` keeps the job names, which branch rules refer to, when an image moves on.
+    name: test (${{ matrix.label }}, ${{ matrix.python-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: ubuntu-24.04, os: ubuntu-24.04, python-version: "3.9" }
+          - { label: ubuntu-latest, os: ubuntu-26.04, python-version: "3.14" }
+          - { label: macos-latest, os: macos-26, python-version: "3.14" }
+          - { label: windows-latest, os: windows-2025, python-version: "3.14" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit tests, with warnings as errors
+        run: python -W error -m unittest discover -s tests -t .
+      - name: Example evaluation
+        run: python tests/eval_examples.py
+
+  package:
+    name: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          enable-cache: false
+      - name: Build the sdist and wheel
+        run: uv run --locked python -m build --no-isolation --outdir dist
+      - name: Check the metadata PyPI will render
+        run: uv run --locked twine check --strict dist/*
+      - name: Package the plugin folder for Gemini CLI
+        run: make plugin-archives PLUGIN_DIST=plugin-dist
+      - name: The files hold what they should
+        run: python .github/scripts/check_dist.py dist plugin-dist
+      - name: A second build gives the same bytes
+        run: |
+          uv run --locked python -m build --no-isolation --outdir second/dist
+          make plugin-archives PLUGIN_DIST=second/plugin-dist
+          diff -r dist second/dist
+          diff -r plugin-dist second/plugin-dist
+      - name: The installed wheel works outside the repository
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet dist/*.whl
+          cd /tmp
+          /tmp/venv/bin/permiscope --version
+          /tmp/venv/bin/permiscope scan "$GITHUB_WORKSPACE/examples/vulnerable-fastapi" --format html -o report.html
+          /tmp/venv/bin/permiscope goldfish "$GITHUB_WORKSPACE/examples/vulnerable-fastapi" --min-severity high --briefs-dir briefs -q
+          /tmp/venv/bin/permiscope scan "$GITHUB_WORKSPACE/examples/secure-fastapi" --fail-on low --min-confidence medium -q
+
+  action:
+    name: action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the action on a vulnerable example
+        id: vulnerable
+        uses: ./ # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+        with:
+          path: examples/vulnerable-express-api
+          fail-on: critical
+          upload-sarif: "false"
+        continue-on-error: true
+      - name: Run the action on its secure twin
+        id: secure
+        uses: ./ # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+        with:
+          path: examples/secure-express-api
+          upload-sarif: "false"
+      - name: The gate tripped, outputs are set, and SARIF points at repository paths
+        env:
+          OUTCOME: ${{ steps.vulnerable.outcome }}
+          OPEN: ${{ steps.vulnerable.outputs.open-findings }}
+          SARIF: ${{ steps.vulnerable.outputs.sarif }}
+          SECURE_OPEN: ${{ steps.secure.outputs.open-findings }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$OPEN" -gt 0
+          test "$SECURE_OPEN" = 0
+          python3 - "$SARIF" <<'PY'
+          import json, os, sys
+          sarif = json.load(open(sys.argv[1], encoding="utf-8"))
+          uris = {loc["physicalLocation"]["artifactLocation"]["uri"]
+                  for result in sarif["runs"][0]["results"] for loc in result["locations"]}
+          assert uris and all(u.startswith("examples/vulnerable-express-api/") for u in uris), sorted(uris)[:3]
+          assert all(os.path.isfile(u) for u in uris), [u for u in uris if not os.path.isfile(u)][:3]
+          PY
+
+  dogfood-examples:
+    name: dogfood-examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Scan vulnerable examples (informational)
+        run: |
+          for app in examples/vulnerable-*; do
+            echo "::group::$app"
+            python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan "$app" --format terminal --fail-on none
+            echo "::endgroup::"
+          done
+      - name: Secure apps must stay clean at high/medium
+        run: |
+          for app in examples/secure-*; do
+            python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan "$app" \
+              --fail-on high --min-confidence medium --format terminal
+          done
+
+  # Vercel deploys the site from its Git integration (site/vercel.json); this job only checks it.
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # CLI help in src/data/cli.json is argparse output, whose format varies by Python version.
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.node-version
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Site data matches the engine
+        run: npm run sync:check
+      - name: Build and check links
+        run: npm run build
+      - name: Build and check links under a sub-path
+        run: npm run build
+        env:
+          BASE_PATH: /permiscope
+
+  # Scans the commits for secrets and audits the locked dependencies.
+  security:
+    name: security
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+    permissions:
+      contents: read # the called jobs' checkouts
+
+  dependency-review:
+    name: dependency-review
+    # A private repository has no dependency graph without GitHub Code Security.
+    if: github.event_name == 'pull_request' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # the dependency graph
+      pull-requests: write # the comment on failure
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+
+  # The one check to require. always() is deliberate: a required check that is skipped counts as passing.
+  ci:
+    name: CI
+    if: always()
+    needs: [action, build, dependency-review, dogfood-examples, lint, package, security, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          MAY_SKIP: >-
+            ${{ (github.event_name != 'pull_request' || github.event.repository.visibility != 'public')
+            && 'dependency-review' || '' }}
+        run: python3 .github/scripts/ci_gate.py

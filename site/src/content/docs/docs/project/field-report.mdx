@@ -1,0 +1,82 @@
+---
+title: Field report
+description: What Permiscope found in 27 open-source codebases, which findings were real, and why the most important ones scored below its own cutoff until a Goldfish reviewer read the code.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import FieldReport from '../../../../components/docs/FieldReport.astro';
+import report from '../../../../data/field-report.json';
+import meta from '../../../../data/benchmarks.json';
+
+export const s = report.study;
+export const d = report.dismissed;
+export const cal = meta.calibration;
+
+Before releasing Permiscope 0.3.0, we ran it on {s.repositories} open-source codebases: production apps, starter templates, libraries, and two deliberately vulnerable training apps. Reviewers working from a written rubric judged {s.judged} of its findings. {s.real} of them, in {s.realRepositories} codebases, were real. This page covers those {s.real}: what they were, which ones matter, and what they taught us about Permiscope's own scores.
+
+<Aside title="Why most projects aren't named">
+Findings in production apps go to each project privately, through its security policy, and this page names a project only after its issue is fixed. The training apps are vulnerable on purpose, so they're named, and so are projects whose flagged code turned out to be safe. If you maintain one of the scanned projects, [email us](mailto:security@permit.io) for the details.
+</Aside>
+
+## At a glance
+
+<FieldReport view="groups" />
+
+Most real findings weren't vulnerabilities. Nearly half were structural gaps, such as a permission check run once per item inside a loop, which make an app harder to keep secure without being exploitable on their own. The {report.groups[0].findings} findings in production apps are {s.productionIssues} distinct issues in {report.groups[0].projects} projects, and they're the ones worth fixing first.
+
+## The findings worth fixing
+
+<FieldReport view="ladder" />
+
+Permiscope scored 8 of these {s.productionIssues} issues below its own balanced cutoff. The probability estimates how often findings like this one are real, based on the rule, its confidence, and the screening signals, and the rules behind these issues usually fire on harmless code: test fixtures, placeholder secrets, and string comparisons that don't involve a secret. A real instance inherits the low score of its rule.
+
+The same holds across the whole study. All {s.realBelowCutoff} real findings below the cutoff were specific weaknesses in authentication or access control, and {s.realBelowCutoffProduction} of them are on this list. None was a structural gap.
+
+A [Goldfish reviewer](/docs/concepts/goldfish/) fixes this once it has read the code. Seven of the nine issues were in the reviewed sample, and every one came back `confirmed` or `likely`, which lifted it to between 53% and 99%. So use the cutoff to decide what to read first, not what to ignore, and send high- and medium-severity findings below it to a Goldfish reviewer instead of hiding them.
+
+<FieldReport view="reported" />
+
+Severity is our assessment after review, which is sometimes lower than the rule's default. Findings A and C were reproduced against a running copy of each app's latest release. The others were confirmed by reading the code on each project's default branch on November 3, 2026.
+
+## Starter templates and libraries
+
+<FieldReport view="templates" />
+
+Each of these is minor in the template itself, but every app generated from the template starts with it.
+
+## Session tokens readable by JavaScript
+
+Two single-page apps keep session tokens where page scripts can read them, so any cross-site scripting bug also hands over the session. In both apps this is deliberate: the frontend reads the token and sends it as a bearer header, and one of them documents that its session cookie can't be `HttpOnly` yet. We aren't reporting either one. If you build an app the same way, a strict Content Security Policy is what stands between an XSS bug and every signed-in session.
+
+## Structural gaps
+
+<FieldReport view="structural" />
+
+None of these is exploitable on its own, so we aren't reporting them. They're how access control drifts over time: a slow check gets removed, a role rename misses one comparison, and nothing in CI notices.
+
+## Training apps
+
+OWASP Juice Shop and OWASP NodeGoat are vulnerable on purpose, which makes them a check that Permiscope finds what it should. These are the real findings it reported in them:
+
+<FieldReport view="training" />
+
+The same pattern shows here: Juice Shop's JWT weaknesses scored between 13% and 22% on their own and 99% after review.
+
+## Alarms that turned out safe
+
+Outside the training apps, {d.highSeverity} findings rated high or critical turned out to be false alarms or intended behavior. The rule fixes in 0.3.0 stopped reporting {d.highSeverity - d.stillReported} of them. Of the {d.stillReported} still reported, {d.aboveCutoff} score above the balanced cutoff. Some examples:
+
+<FieldReport view="dismissed" />
+
+## What changed in Permiscope
+
+- **Rule fixes.** The judged findings drove the rule changes in [0.3.0](/docs/project/changelog/), which stopped reporting 106 false positives and intended findings without losing any real one.
+- **Probability on every finding.** Each finding now carries a [probability](/docs/concepts/findings/#probability) that it's real, and `--min-probability balanced` applies the cutoff. The [benchmarks](/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) show how it was fitted.
+- **A sharper Goldfish brief.** Reviewers now judge whether the weakness is present rather than how much it matters, and they return their own probability, which `--verdicts` combines with Permiscope's.
+
+## Method and caveats
+
+- **Judging.** Findings were judged real, false positive, or intended by model reviewers working from a written rubric, and a second judge relabelled a sample to check agreement. The Goldfish reviewers came from the same model family, so treat their agreement as an upper bound.
+- **In-sample scores.** The combined probabilities on this page come from the same reviews the combination was fitted on. The [benchmarks](/docs/project/benchmarks/#goldfish-reviewers-measured) report held-out numbers.
+- **Verification.** Two issues were reproduced at runtime, and every finding was re-checked against each project's default branch on November 3, 2026. Maintainers haven't reviewed them yet.
+- **Counts.** After the rule fixes, {cal.judged} judged findings from {cal.repositories} repositories remain. That's the set the probability model was fitted on.

@@ -1,0 +1,119 @@
+/* Starlight theme: Permit Permiscope colours and type. Tokens come from tokens.css. */
+:root {
+	--sl-font: var(--ps-font-sans);
+	--sl-font-mono: var(--ps-font-mono);
+	--sl-font-system: var(--ps-font-sans);
+	--sl-nav-height: 4rem;
+
+	--sl-color-accent-low: #22195a;
+	--sl-color-accent: #875cff;
+	--sl-color-accent-high: #e3d9ff;
+	--sl-color-white: #ffffff;
+	--sl-color-gray-1: #eaedf5;
+	--sl-color-gray-2: #c4c9dc;
+	--sl-color-gray-3: #9aa1bd;
+	--sl-color-gray-4: #5e6588;
+	--sl-color-gray-5: #2a3054;
+	--sl-color-gray-6: #0f1430;
+	--sl-color-black: #050816;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #e8e1ff;
+	--sl-color-accent: #5a33de;
+	--sl-color-accent-high: #2a1680;
+	--sl-color-white: #0d1129;
+	--sl-color-gray-1: #171c3c;
+	--sl-color-gray-2: #2f3557;
+	--sl-color-gray-3: #4c5374;
+	--sl-color-gray-4: #858ba8;
+	--sl-color-gray-5: #d9d6e6;
+	--sl-color-gray-6: #eceaf4;
+	--sl-color-gray-7: #f6f5fa;
+	--sl-color-black: #ffffff;
+}
+
+::selection {
+	background: var(--sl-color-accent);
+	color: #fff;
+}
+
+/* Headings in the display face; body in Manrope. */
+.sl-markdown-content :is(h1, h2, h3),
+h1#_top {
+	font-family: var(--ps-font-display);
+	font-weight: 700;
+	letter-spacing: -0.025em;
+}
+h1#_top {
+	letter-spacing: -0.035em;
+}
+.sl-markdown-content :is(h1, h2, h3, h4),
+h1#_top {
+	text-wrap: balance;
+}
+.sl-markdown-content :is(p, li, dd, blockquote) {
+	max-width: 68ch;
+	text-wrap: pretty;
+}
+.sl-markdown-content a {
+	text-underline-offset: 0.2em;
+}
+
+/* The logo lockup in the header. */
+.site-title img {
+	height: 1.9rem;
+	width: auto;
+}
+
+:is(starlight-toc, mobile-starlight-toc) a {
+	line-height: 1.4;
+}
+
+/* Severity and kind badges used by rule and benchmark components. */
+.ps-sev {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35em;
+	padding: 0.1em 0.55em;
+	border-radius: 999px;
+	font-size: var(--sl-text-2xs);
+	font-weight: 600;
+	border: 1px solid currentColor;
+	white-space: nowrap;
+}
+.ps-sev--critical { color: var(--ps-sev-critical); }
+.ps-sev--high { color: var(--ps-sev-high); }
+.ps-sev--medium { color: var(--ps-sev-medium); }
+.ps-sev--low { color: var(--ps-sev-low); }
+.ps-sev--info { color: var(--ps-sev-info); }
+:root[data-theme='light'] .ps-sev--critical { color: #b5173f; }
+:root[data-theme='light'] .ps-sev--high { color: #ad4708; }
+:root[data-theme='light'] .ps-sev--medium { color: #7f5c00; }
+:root[data-theme='light'] .ps-sev--low { color: #155f9f; }
+:root[data-theme='light'] .ps-sev--info { color: #526073; }
+
+.ps-chip {
+	display: inline-block;
+	padding: 0.1em 0.5em;
+	border-radius: 6px;
+	font-size: var(--sl-text-2xs);
+	background: var(--sl-color-gray-6);
+	border: 1px solid var(--sl-color-gray-5);
+	color: var(--sl-color-gray-2);
+	text-decoration: none;
+	white-space: nowrap;
+}
+a.ps-chip:hover {
+	border-color: var(--sl-color-accent);
+	color: var(--sl-color-white);
+}
+
+.ps-report-frame {
+	display: block;
+	width: 100%;
+	height: 46rem;
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 10px;
+	background: var(--sl-color-bg);
+}

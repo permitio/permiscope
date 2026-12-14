@@ -1,0 +1,2259 @@
+"""Entrypoint extraction for Python web frameworks: FastAPI, Flask, Django, and Django REST Framework."""
+
+from __future__ import annotations
+
+import ast
+import re
+import warnings
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+
+from . import lexer
+from .config import Config
+from .files import FileSet, guard, is_test_path
+from .model import DataOp, Entrypoint
+from .signals import (
+    ID_NAME,
+    OTHER_PURPOSE,
+    SENSITIVE_MODEL,
+    BodyAnalysis,
+    analyze_body,
+    classify_name,
+    classify_names,
+    name_words,
+    path_tags,
+    summarize_authz,
+)
+
+_HTTP = ("get", "post", "put", "patch", "delete", "options", "head")
+_FASTAPI_CTORS = ("FastAPI", "APIRouter")
+_FLASK_CTORS = ("Flask", "Blueprint", "Quart", "APIBlueprint")
+_BLUEPRINTS = ("Blueprint", "APIBlueprint")
+_FLASK_API_CTORS = ("Api", "Namespace")  # Flask-RESTful and Flask-RESTX
+_BUILTIN_TYPES = {
+    "int", "str", "float", "bool", "bytes", "dict", "list", "Any", "Request", "Response", "Session", "AsyncSession",
+    "UploadFile", "BackgroundTasks", "WebSocket", "Optional", "Union", "None", "UUID", "uuid", "datetime", "date",
+    "Decimal", "HTTPConnection", "JSONResponse", "Dict", "List", "Path",
+}
+_USER_LIKE = re.compile(r"(?i)\b(?:user|account|member|profile|customer|patient|employee|admin)s?\b")
+_VIEWSET_ACTIONS = {
+    "list": ("GET", False, "list"),
+    "create": ("POST", False, "create"),
+    "retrieve": ("GET", True, "read"),
+    "update": ("PUT", True, "update"),
+    "partial_update": ("PATCH", True, "update"),
+    "destroy": ("DELETE", True, "delete"),
+}
+_GENERIC_ACTIONS = {
+    "ModelViewSet": ["list", "create", "retrieve", "update", "partial_update", "destroy"],
+    "ReadOnlyModelViewSet": ["list", "retrieve"],
+    "ListModelMixin": ["list"],
+    "CreateModelMixin": ["create"],
+    "RetrieveModelMixin": ["retrieve"],
+    "UpdateModelMixin": ["update", "partial_update"],
+    "DestroyModelMixin": ["destroy"],
+}
+_GENERIC_VIEWS = {
+    "ListAPIView": ["list"],
+    "CreateAPIView": ["create"],
+    "RetrieveAPIView": ["retrieve"],
+    "DestroyAPIView": ["destroy"],
+    "UpdateAPIView": ["update", "partial_update"],
+    "ListCreateAPIView": ["list", "create"],
+    "RetrieveUpdateAPIView": ["retrieve", "update", "partial_update"],
+    "RetrieveDestroyAPIView": ["retrieve", "destroy"],
+    "RetrieveUpdateDestroyAPIView": ["retrieve", "update", "partial_update", "destroy"],
+}
+_DJANGO_GENERIC = {  # method, data operation, whether one object is fetched
+    "DetailView": ("get", "read", True),
+    "ListView": ("get", "list", False),
+    "CreateView": ("post", "create", False),
+    "UpdateView": ("post", "update", True),
+    "DeleteView": ("post", "delete", True),
+    "FormView": ("post", "custom", False),
+    "TemplateView": ("get", "custom", False),
+}
+_DRF_PERMS = {  # authentication, authorization, and what safe methods need when that differs
+    "AllowAny": ("public", "none", ""),
+    "IsAuthenticated": ("enforced", "none", ""),
+    "IsAuthenticatedOrReadOnly": ("enforced", "none", "public"),
+    "IsAdminUser": ("enforced", "role", ""),
+    "DjangoModelPermissions": ("enforced", "permission", "enforced"),
+    "DjangoModelPermissionsOrAnonReadOnly": ("enforced", "permission", "public"),
+    "DjangoObjectPermissions": ("enforced", "resource", ""),
+    "TokenHasScope": ("enforced", "permission", ""),
+    "TokenHasReadWriteScope": ("enforced", "permission", ""),
+}
+_SETTINGS_KEYS = (
+    "SECRET_KEY", "DEBUG", "ALLOWED_HOSTS", "SESSION_COOKIE_SECURE", "SESSION_COOKIE_HTTPONLY", "SESSION_COOKIE_SAMESITE",
+    "CSRF_COOKIE_SECURE", "CSRF_COOKIE_HTTPONLY", "CORS_ALLOW_ALL_ORIGINS", "CORS_ORIGIN_ALLOW_ALL", "CORS_ALLOW_CREDENTIALS",
+    "CORS_ALLOWED_ORIGIN_REGEXES", "PASSWORD_HASHERS", "AUTH_PASSWORD_VALIDATORS", "MIDDLEWARE", "SECURE_SSL_REDIRECT",
+    "SESSION_ENGINE", "SIMPLE_JWT", "REST_FRAMEWORK",
+)
+
+
+@dataclass
+class Setting:
+    value: Any
+    line: int
+    path: str
+    text: str = ""
+    known: Any = None  # the value with unreadable entries marked, when `value` is None because of them
+
+
+@dataclass
+class PyResult:
+    entrypoints: List[Entrypoint]
+    parse_errors: List[str]
+    settings: Dict[str, Any]
+    modules: Dict[str, "PyModule"] = field(default_factory=dict)
+    notes: List[str] = field(default_factory=list)
+    unread_routes: int = 0
+
+
+@dataclass
+class PyModule:
+    path: str
+    dotted: str
+    src: str
+    code: str
+    lines: List[str]
+    tree: Optional[ast.Module]
+    imports: Dict[str, str] = field(default_factory=dict)  # local name -> dotted target
+    funcs: Dict[str, ast.AST] = field(default_factory=dict)
+    classes: Dict[str, ast.ClassDef] = field(default_factory=dict)
+    objects: Dict[str, Tuple[str, ast.Call]] = field(default_factory=dict)  # var -> (ctor, call)
+    aliases: Dict[str, ast.AST] = field(default_factory=dict)  # Annotated aliases
+    values: Dict[str, ast.AST] = field(default_factory=dict)  # module-level assignments
+
+    def seg(self, node: ast.AST) -> str:
+        """``ast.get_source_segment``, which reads the whole source on every call in Python 3.9. Offsets are UTF-8 bytes."""
+        first, last = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+        if first is None or last is None:
+            return ""
+        lines = [line.encode() for line in self.lines[first - 1: last]]
+        if not lines:
+            return ""
+        lines[-1] = lines[-1][: node.end_col_offset]  # type: ignore[attr-defined]
+        lines[0] = lines[0][node.col_offset:]  # type: ignore[attr-defined]
+        return b"\n".join(lines).decode("utf-8", "replace")
+
+    def line_text(self, line: int) -> str:
+        return self.lines[line - 1] if 1 <= line <= len(self.lines) else ""
+
+
+def _dotted(path: str) -> str:
+    mod = path[:-3] if path.endswith(".py") else path
+    if mod.endswith("/__init__"):
+        mod = mod[: -len("/__init__")]
+    return mod.replace("/", ".")
+
+
+def _call_name(node: ast.AST) -> str:
+    """Dotted name of a name, attribute, or call; calls inside the chain are skipped, as in ``a.f().g`` -> ``a.f.g``."""
+    parts: List[str] = []
+    while True:
+        if isinstance(node, ast.Call):
+            node = node.func
+        if isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+            continue
+        if isinstance(node, ast.Name):
+            parts.append(node.id)
+        return ".".join(reversed(parts))
+
+
+def _str(node: Optional[ast.AST]) -> Optional[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _kw(call: ast.Call, name: str) -> Optional[ast.AST]:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _literal(node: Optional[ast.AST]) -> Any:
+    if node is None:
+        return None
+    try:
+        return ast.literal_eval(node)
+    except Exception:
+        return None
+
+
+_MAX_IMPORT_DEPTH = 6
+
+
+class _PyProject:
+    def __init__(self, files: FileSet, config: Config) -> None:
+        self.fs = files
+        self.config = config
+        self.modules: Dict[str, PyModule] = {}
+        self.by_dotted: Dict[str, List[PyModule]] = {}
+        self.errors: List[str] = []
+        self.notes: List[str] = []
+        self.unread_routes = 0
+        for path in files.paths({"python"}):
+            if is_test_path(path) or "/migrations/" in "/" + path:
+                continue
+            src = files.text(path)
+            code = lexer.strip_comments_py(src)
+            tree: Optional[ast.Module]
+            try:
+                tree = parse_source(src)
+            except SyntaxError as exc:
+                self.errors.append(f"{path}: {exc.msg} (line {exc.lineno})")
+                tree = None
+            except (ValueError, RecursionError, MemoryError) as exc:
+                self.errors.append(f"{path}: cannot parse ({type(exc).__name__})")
+                tree = None
+            mod = PyModule(path, _dotted(path), src, code, src.split("\n"), tree)
+            self.modules[path] = mod
+            for d in self._dotted_variants(mod.dotted):
+                self.by_dotted.setdefault(d, []).append(mod)
+            if tree is not None:
+                with guard(self.errors, path, "indexing"):
+                    self._index(mod)
+
+    @staticmethod
+    def _dotted_variants(dotted: str) -> List[str]:
+        parts = dotted.split(".")
+        return [".".join(parts[i:]) for i in range(len(parts))]
+
+    @staticmethod
+    def _imported(pkg: str, node: ast.AST) -> List[Tuple[str, str]]:
+        if isinstance(node, ast.Import):
+            return [(a.asname or a.name.split(".")[0], a.name if a.asname else a.name.split(".")[0]) for a in node.names]
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = pkg.split(".") if pkg else []
+                parts = parts[: len(parts) - (node.level - 1)] if node.level > 1 else parts
+                base = ".".join(p for p in parts + ([base] if base else []) if p)
+            return [(a.asname or a.name, f"{base}.{a.name}" if base else a.name) for a in node.names]
+        return []
+
+    def _index(self, mod: PyModule) -> None:
+        pkg = mod.dotted if mod.path.endswith("__init__.py") else mod.dotted.rsplit(".", 1)[0] if "." in mod.dotted else ""
+        for node in mod.tree.body:  # type: ignore[union-attr]
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mod.imports.update(self._imported(pkg, node))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                mod.funcs[node.name] = node
+            elif isinstance(node, ast.ClassDef):
+                mod.classes[node.name] = node
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        mod.funcs[f"{node.name}.{item.name}"] = item
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                value = node.value
+                for t in targets:
+                    if not isinstance(t, ast.Name) or value is None:
+                        continue
+                    mod.values[t.id] = value
+                    if isinstance(value, ast.Call):
+                        ctor = _call_name(value).split(".")[-1]
+                        mod.objects[t.id] = (ctor, value)
+                    if isinstance(value, ast.Subscript) and _call_name(value.value).endswith("Annotated"):
+                        mod.aliases[t.id] = value
+            elif type(node).__name__ == "TypeAlias":  # `type CurrentUser = Annotated[...]`, Python 3.12
+                mod.aliases[node.name.id] = node.value  # type: ignore[attr-defined]
+        for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.targets[0], ast.Attribute):
+                name, ctor = _call_name(node.targets[0]), _call_name(node.value).split(".")[-1]
+                if name.startswith("self.") and ctor in _FASTAPI_CTORS + _FLASK_CTORS:
+                    two = name in mod.objects  # two classes: which prefix and dependencies apply is not known
+                    mod.objects[name] = (ctor, ast.Call(func=node.value.func, args=[], keywords=[]) if two else node.value)
+        # Application factories (`def create_app(): app = Flask(...); from .views import bp; app.register_blueprint(bp)`)
+        # keep the app and the blueprint imports inside a function; module-level names still win.
+        for fn in mod.tree.body:  # type: ignore[union-attr]
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                for name, target in self._imported(pkg, node):
+                    mod.imports.setdefault(name, target)
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                    ctor = _call_name(node.value).split(".")[-1]
+                    if ctor in _FASTAPI_CTORS + _FLASK_CTORS:
+                        for t in node.targets:
+                            if isinstance(t, ast.Name):
+                                mod.objects.setdefault(t.id, (ctor, node.value))
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
+
+    # -- resolution ---------------------------------------------------------
+    def module(self, dotted: str, importer: Optional[PyModule] = None) -> Optional[PyModule]:
+        """The module that ``importer`` means by ``dotted``: the one nearest to it when several could be meant."""
+        found = self.by_dotted.get(dotted, [])
+        if len(found) > 1 and importer is not None:
+            def shared(mod: PyModule) -> int:
+                parts = zip(importer.path.split("/")[:-1], mod.path.split("/")[:-1])
+                return next((i for i, (a, b) in enumerate(parts) if a != b), min(importer.path.count("/"), mod.path.count("/")))
+
+            best = max(shared(m) for m in found)
+            exact = [m for m in found if m.dotted == dotted]
+            found = exact if len(exact) == 1 and best == 0 else [m for m in found if shared(m) == best]
+        return found[0] if len(found) == 1 or (found and importer is None) else None
+
+    def resolve_symbol(self, mod: PyModule, name: str, depth: int = 0) -> Tuple[Optional[PyModule], Optional[str]]:
+        """Resolve ``name`` or ``alias.attr`` to (module, local name), through re-exports."""
+        first, _, rest = name.partition(".")
+        if first in mod.funcs or first in mod.classes or first in mod.objects or first in mod.aliases or first in mod.values:
+            return mod, name
+        target = mod.imports.get(first)
+        if not target or depth > _MAX_IMPORT_DEPTH:
+            return None, None
+        m = self.module(target, mod)
+        if m:
+            if not rest:
+                return m, None
+            found = self.resolve_symbol(m, rest, depth + 1) if m is not mod else (None, None)
+            return found if found[0] else (m, rest)
+        parent, _, attr = target.rpartition(".")
+        m = self.module(parent, mod) if parent else None
+        if m:
+            local = f"{attr}.{rest}" if rest else attr
+            found = self.resolve_symbol(m, local, depth + 1) if (m, local) != (mod, name) else (None, None)
+            return found if found[0] else (m, local)
+        return None, None
+
+    def resolve_func(self, mod: PyModule, name: str) -> Tuple[Optional[PyModule], Optional[ast.AST]]:
+        m, local = self.resolve_symbol(mod, name)
+        if m and local and local in m.funcs:
+            return m, m.funcs[local]
+        return None, None
+
+    def resolve_callable(self, mod: PyModule, name: str) -> Tuple[Optional[PyModule], Optional[ast.AST]]:
+        """Like ``resolve_func``, and also ``Class``, ``instance``, and ``instance.method`` of project classes."""
+        m, fn = self.resolve_func(mod, name)
+        if fn is not None:
+            return m, fn
+        m, local = self.resolve_symbol(mod, name)
+        if not m or not local:
+            return None, None
+        first, _, method = local.partition(".")
+        owner = first
+        if first in m.objects:
+            owner = _call_name(m.objects[first][1])
+        cm, klass = self.resolve_symbol(m, owner)
+        if cm and klass in cm.classes:
+            for attr in ([method] if method else ["__call__", "__init__"]):
+                if f"{klass}.{attr}" in cm.funcs:
+                    return cm, cm.funcs[f"{klass}.{attr}"]
+        return None, None
+
+    def is_external(self, mod: PyModule, name: str) -> bool:
+        """Whether ``name`` is imported from a package outside the scanned code."""
+        target = mod.imports.get(name.split(".")[0])
+        return bool(target) and not any(self.by_dotted.get(d) for d in (target, target.rpartition(".")[0]) if d)
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+_BARE_EXCEPT_TUPLE = re.compile(r"^(\s*except\*?\s+)(?!\()([\w.]+(?:\s*,\s*[\w.]+)+)(\s*:)", re.M)
+
+
+def parse_source(src: str) -> ast.Module:
+    """Parse with this interpreter; Python 3.14 code may use ``except A, B:`` (PEP 758), so retry with the
+    exception list parenthesized, which keeps every line where it was."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # a compiler warning prints the source line, unredacted
+        try:
+            return ast.parse(src)
+        except SyntaxError:
+            fixed = _BARE_EXCEPT_TUPLE.sub(r"\1(\2)\3", src)
+            if fixed == src:
+                raise
+            return ast.parse(fixed)
+
+
+def _body_code(mod: PyModule, fn: ast.AST) -> Tuple[str, int]:
+    body = getattr(fn, "body", [])
+    if not body:
+        return "", getattr(fn, "lineno", 1)
+    first = body[0]
+    if isinstance(first, ast.Expr) and isinstance(getattr(first, "value", None), ast.Constant) and isinstance(first.value.value, str) and len(body) > 1:
+        first = body[1]
+    start = first.lineno
+    end = getattr(fn, "end_lineno", start) or start
+    code_lines = mod.code.split("\n")[start - 1: end]
+    return "\n".join(code_lines), start - 1
+
+
+def _dep_target(node: Optional[ast.AST]) -> Optional[Tuple[str, Optional[ast.Call]]]:
+    """``Depends(fn)`` / ``Security(fn, scopes=...)`` -> (fn source text, call)."""
+    if isinstance(node, ast.Call) and _call_name(node).split(".")[-1] in ("Depends", "Security"):
+        if node.args:
+            return ast.unparse(node.args[0]), node
+        return "", node
+    return None
+
+
+_Dep = Tuple[str, PyModule]  # a dependency's source text and the module that wrote it
+
+
+def _dep_list(project: "_PyProject", mod: PyModule, node: Optional[ast.AST], depth: int = 0) -> List[_Dep]:
+    """The dependencies in ``[Depends(a), Depends(b)]``, a module-level list, or a sum of lists."""
+    if node is None or depth > 4:
+        return []
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out: List[_Dep] = []
+        for e in node.elts:
+            if isinstance(e, ast.Starred):
+                out += _dep_list(project, mod, e.value, depth + 1)
+                continue
+            dt = _dep_target(e)
+            if dt and dt[0]:
+                out.append((dt[0], mod))
+            elif isinstance(e, (ast.Name, ast.Attribute)):  # `AUTH = Depends(get_current_user)`
+                m, local = project.resolve_symbol(mod, _call_name(e))
+                dt = _dep_target(m.values.get(local)) if m and local else None
+                out.append((dt[0], m) if dt and dt[0] and m else (_call_name(e), mod))
+        return out
+    if isinstance(node, ast.BinOp):
+        return _dep_list(project, mod, node.left, depth + 1) + _dep_list(project, mod, node.right, depth + 1)
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        m, local = project.resolve_symbol(mod, _call_name(node))
+        if m and local in m.values:
+            return _dep_list(project, m, m.values[local], depth + 1)
+        return [(_call_name(node), mod)]
+    return []
+
+
+def _annotated_deps(mod: PyModule, project: "_PyProject", ann: Optional[ast.AST], depth: int = 0) -> List[_Dep]:
+    if ann is None or depth > 4:
+        return []
+    if isinstance(ann, (ast.Name, ast.Attribute)):
+        alias_mod, local = project.resolve_symbol(mod, _call_name(ann))
+        if alias_mod and local in alias_mod.aliases:
+            return _annotated_deps(alias_mod, project, alias_mod.aliases[local], depth + 1)
+        return []
+    if isinstance(ann, ast.Subscript) and _call_name(ann.value).endswith("Annotated"):
+        sl = ann.slice
+        elts = sl.elts if isinstance(sl, ast.Tuple) else [sl]
+        return [(dep[0], mod) for dep in (_dep_target(e) for e in elts[1:]) if dep and dep[0]]
+    return []
+
+
+def _parameter_deps(project: "_PyProject", mod: PyModule, fn: ast.AST) -> List[_Dep]:
+    """Dependencies declared in a function's parameters, as defaults or ``Annotated`` types."""
+    args = fn.args  # type: ignore[attr-defined]
+    out: List[_Dep] = []
+    for d in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+        dep = _dep_target(d)
+        if dep and dep[0]:
+            out.append((dep[0], mod))
+    for a in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+        out += _annotated_deps(mod, project, a.annotation)
+    return out
+
+
+def _ann_name(ann: Optional[ast.AST]) -> str:
+    if ann is None:
+        return ""
+    if isinstance(ann, ast.Name):
+        return ann.id
+    if isinstance(ann, ast.Attribute):
+        return ann.attr
+    if isinstance(ann, ast.Subscript):
+        return _ann_name(ann.value)
+    if isinstance(ann, ast.BinOp):
+        return _ann_name(ann.left)
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        return ann.value.split("[")[0].split("|")[0].strip()
+    return ""
+
+
+def _methods(mod: PyModule, node: Optional[ast.AST], default: str) -> List[str]:
+    """HTTP methods of a ``methods=`` argument; ``ANY`` when they are given but cannot be read."""
+    if node is None:
+        return [default]
+    if isinstance(node, ast.Name):
+        node = mod.values.get(node.id, node)
+    value = _literal(node)
+    items = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple, set)) else []
+    return [m.upper() for m in items if isinstance(m, str)] or ["ANY"]
+
+
+class _DepInfo:
+    def __init__(self) -> None:
+        self.names: List[str] = []
+        self.evidence: List[str] = []
+        self.authn = "none"
+        self.authz = "none"
+
+
+_SECURITY_SCHEMES = {
+    "HTTPBearer", "HTTPBasic", "HTTPDigest", "OAuth2PasswordBearer", "OAuth2AuthorizationCodeBearer", "OAuth2", "OpenIdConnect",
+    "APIKeyHeader", "APIKeyCookie", "APIKeyQuery"}
+_DEP_STRENGTH = {"none": 0, "public": 1, "unknown": 2, "enforced": 3}
+_AUTHZ_RANK = {"none": 0, "role": 1, "permission": 2, "scoped-query": 3, "resource": 4}
+# Verification calls that raise on a bad token, so a dependency built on them fails closed without an explicit 401.
+_RAISING_VERIFY = re.compile(r"\bjwt\s*\.\s*decode\s*\(|\bverify_\w*token\s*\(|\bdecode_\w*token\s*\(|\bverify_id_token\s*\(")
+
+
+# Words that make an unresolved dependency a possible check, and words that make it a resource.
+_CHECK_WORDS = {
+    "auth", "authn", "authz", "authenticate", "authorize", "authorization", "permission", "permissions", "role", "roles", "login", "guard", "gate",
+    "protect", "verify", "require", "check", "validate", "access", "admin", "scope", "scopes"}
+_RESOURCE_WORDS = {
+    "db", "session", "engine", "conn", "connection", "redis", "cache", "client", "settings", "config", "logger", "pool", "queue", "storage",
+    "service", "repo", "repository", "pagination", "params"}
+
+
+def _is_stub(fn: ast.AST) -> bool:
+    """A body of only ``...``, ``pass``, or a docstring, as in a protocol or an example."""
+    return all(isinstance(n, ast.Pass) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)) for n in getattr(fn, "body", []))
+
+
+def _classify_dep(project: _PyProject, mod: PyModule, name: str, depth: int = 0, *,
+                  decorator: bool = False) -> Tuple[str, str, List[str]]:
+    """(authn, authz, evidence) of a dependency or decorator. Its definition decides; its name is the fallback."""
+    base = re.split(r"[(\[]", name, maxsplit=1)[0].strip()
+    authn, authz, ev = classify_names([name], project.config, "python")
+    config = project.config
+    if authn in ("public", "unknown") or any(n.lower() in base.lower() for n in config.auth_middleware + config.authz_functions):
+        return authn, authz, ev
+    if depth > 3:
+        return authn, authz, ev
+    m, local = project.resolve_symbol(mod, base)
+    if m and local in m.objects and m.objects[local][0] in _SECURITY_SCHEMES and "(" not in name:
+        scheme = re.sub(r"\s+", " ", m.seg(m.objects[local][1]))
+        a, z, sev = classify_names([scheme], project.config, "python")
+        return a, z, [f"{base} = {e}" for e in sev]
+    fmod, fn = project.resolve_callable(mod, base)
+    if fmod is not None and fn is not None and not _is_stub(fn):
+        return _classify_definition(project, fmod, fn, name, (authn, authz, ev), depth)
+    if authn == "enforced":
+        return authn, authz, ev
+    words = set(name_words(base))
+    origin = set(name_words(mod.imports.get(base.split(".")[0], "")))
+    named_as_check = bool((words | origin) & _CHECK_WORDS) and classify_name(base, "python") != "public"
+    opaque = not decorator and not project.is_external(mod, base) and (
+        (m is None and "." in base) or bool(m and local and local.split(".")[0] in m.objects))
+    if (named_as_check or opaque) and not words & (_RESOURCE_WORDS | OTHER_PURPOSE):
+        return "unknown", "none", [f"{base} could not be resolved"]
+    return "none", "none", []
+
+
+_MEMBERSHIP_MODEL = re.compile(r"(?i)member|collaborator|participant|enrol|seat|(?:role|permission|access)_?(?:assignment|grant|binding)")
+
+
+def _classify_definition(project: _PyProject, fmod: PyModule, fn: ast.AST, name: str, named: Tuple[str, str, List[str]],
+                         depth: int) -> Tuple[str, str, List[str]]:
+    base = re.split(r"[(\[]", name, maxsplit=1)[0].strip()
+    code, off = _body_code(fmod, fn)
+    body = analyze_body(code, "python", id_params=[], identity_vars=[], line_offset=off, config=project.config)
+    where = f"{fmod.path}:{fn.lineno}"  # type: ignore[attr-defined]
+    a, z, out = "none", "none", []
+    if body.authn or (_RAISING_VERIFY.search(code) and body.rejects):
+        a = "enforced"
+        out.append(f"{base} (authentication, {where})")
+    for dep, dmod in _parameter_deps(project, fmod, fn):
+        sa, sz, sev = _classify_dep(project, dmod, dep, depth + 1)
+        if _DEP_STRENGTH[sa] > _DEP_STRENGTH[a]:
+            a = sa
+        if sa != "none":
+            out += sev
+        if _AUTHZ_RANK[sz] > _AUTHZ_RANK[z]:
+            z = sz
+    if body.rejects and any(h.enforced for h in body.roles):
+        z = "role" if z == "none" else z
+        out.append(f"{base} (role check, {where})")
+    if body.rejects and any(h.enforced for h in body.permissions + body.ownership):
+        z = "permission"
+        out.append(f"{base} (permission check, {where})")
+    if body.rejects and z == "none" and any(op.scoped and op.model and _MEMBERSHIP_MODEL.search(op.model) for op in body.data_ops):
+        # `Member.objects.filter(member=request.user, project_id=kwargs["project_id"]).exists()` or 403: the caller's
+        # own membership row decides, which is a permission check on the route's tenant.
+        z = "permission"
+        out.append(f"{base} (membership check, {where})")
+    if z != "none":
+        a = "enforced"
+    if a == "enforced":
+        # A name that says more than the code shows, such as require_admin, keeps its level when the code can reject.
+        return (a, named[1], out + named[2]) if body.rejects and _AUTHZ_RANK[named[1]] > _AUTHZ_RANK[z] else (a, z, out)
+    if named[0] == "enforced":
+        if body.rejects or any(classify_name(c.split(".")[-1], "python") in ("authn", "role", "permission") for c, _, _ in body.calls):
+            return named
+        if body.identity_refs:
+            return "unknown", "none", [f"{base} reads an identity that is set elsewhere ({where})"]
+        return a, "none", out + [f"{base} never rejects a request ({where})"]
+    return a, z, out
+
+
+def _merge_dep(info: _DepInfo, a: str, z: str, ev: List[str]) -> None:
+    if _DEP_STRENGTH[a] > _DEP_STRENGTH[info.authn]:
+        info.authn = a
+    if _AUTHZ_RANK.get(z, 0) > _AUTHZ_RANK.get(info.authz, 0):
+        info.authz = z
+    info.evidence += ev
+
+
+def _id_params_from_path(path: str) -> List[str]:
+    return re.findall(r"\{(\w+)(?::[^}]*)?\}|<(?:\w+:)?(\w+)>|\(\?P<(\w+)>", path) and [
+        a or b or c for a, b, c in re.findall(r"\{(\w+)(?::[^}]*)?\}|<(?:\w+:)?(\w+)>|\(\?P<(\w+)>", path)
+    ]
+
+
+def _join(prefix: str, path: str) -> str:
+    if not prefix:
+        out = path
+    elif not path:
+        out = prefix
+    else:
+        out = prefix.rstrip("/") + "/" + path.lstrip("/")
+    out = re.sub(r"/+", "/", out or "/")
+    return out if out.startswith("/") else "/" + out
+
+
+class _PyBuilder:
+    def __init__(self, project: _PyProject) -> None:
+        self.p = project
+        self.config = project.config
+        self.out: List[Entrypoint] = []
+
+    def analyze(self, mod: PyModule, fn: ast.AST, *, id_params: Sequence[str], identity_vars: Sequence[str],
+                request_vars: Sequence[str] = (), validated_vars: Sequence[str] = (),
+                credential_vars: Optional[Dict[str, str]] = None) -> Tuple[BodyAnalysis, List[str], bool]:
+        code, off = _body_code(mod, fn)
+        body = analyze_body(code, "python", id_params=id_params, identity_vars=identity_vars, line_offset=off,
+                            config=self.config, request_vars=request_vars, validated_vars=validated_vars,
+                            credential_vars=credential_vars)
+        via: List[str] = []
+        unresolved = False
+        followed = 0
+        req_like = set(id_params) | set(request_vars) | set(validated_vars)
+        for name, line, args in body.calls:
+            if followed >= 6:
+                break
+            toks = set(re.findall(r"[A-Za-z_]\w*", args))
+            if not (toks & req_like) and "request" not in toks:
+                continue
+            fmod, target = self.p.resolve_func(mod, name)
+            if target is None or target is fn:
+                if re.search(r"(?i)crud|service|repo|store|dao|get_|load_|find_|fetch_|update_|delete_|remove_", name):
+                    unresolved = True
+                continue
+            followed += 1
+            params = [a.arg for a in target.args.args if a.arg not in ("self", "cls")]  # type: ignore[attr-defined]
+            arg_list = [a.strip() for a in _split(args)]
+            pos = [a for a in arg_list if not re.match(r"\w+\s*=", a)]
+            kw = {m.group(1): m.group(2) for a in arg_list for m in [re.match(r"(\w+)\s*=\s*(.+)", a)] if m}
+            sub_ids, sub_ident = [], []
+            for i, pname in enumerate(params):
+                a = kw.get(pname, pos[i] if i < len(pos) else "")
+                if not a:
+                    continue
+                atoks = set(re.findall(r"[A-Za-z_]\w*", a))
+                if atoks & set(identity_vars) or re.search(r"\brequest\s*\.\s*user\b|current_user", a):
+                    sub_ident.append(pname)
+                elif atoks & req_like or re.search(r"\brequest\b", a):
+                    sub_ids.append(pname)
+            scode, soff = _body_code(fmod, target)
+            sub = analyze_body(scode, "python", id_params=sub_ids, identity_vars=sub_ident, line_offset=soff, config=self.config,
+                               helper=True)
+            if sub.data_ops or sub.permissions or sub.ownership or sub.roles:
+                via.append(f"via {getattr(target, 'name', name)} ({fmod.path}:{target.lineno})")
+                if fmod.path != mod.path:
+                    for op in sub.data_ops:
+                        op.file = op.file or fmod.path
+                body.merge(sub)
+        return body, via, unresolved
+
+    def make(self, *, kind: str = "http", method: str, path: str, framework: str, mod: PyModule, fn: Optional[ast.AST],
+             line: int, handler: str, deps: _DepInfo, body: BodyAnalysis, via: List[str], unresolved: bool,
+             chain_resolved: bool, id_params: Sequence[str], extra_tags: Sequence[str] = (), force_authn: Optional[Tuple[str, str]] = None,
+             end_line: Optional[int] = None) -> Entrypoint:
+        authn = deps.authn
+        authn_ev = list(deps.evidence)
+        if authn in ("none", "unknown") and body.authn:
+            authn = "enforced"
+            authn_ev.append(f"line {body.authn[0].line}: `{body.authn[0].text[:70]}`")
+        if force_authn:
+            authn = force_authn[0]
+            authn_ev.insert(0, force_authn[1])
+        if authn == "none" and not chain_resolved:
+            authn = "unknown"
+            authn_ev.append("route registration not resolved; authentication may be applied elsewhere")
+        authz, authz_ev = summarize_authz(body, deps.authz)
+        authz_ev = [e for e in deps.evidence if "check" in e] + authz_ev + via
+        if authz == "none" and unresolved and not body.data_ops:
+            authz = "unknown"
+            authz_ev.append("data access is delegated to code that could not be resolved")
+        tags = path_tags(path, method if method != "ANY" else "GET", self.config) + list(extra_tags)
+        if any(op.op in ("create", "update", "delete") for op in body.data_ops):
+            tags.append("state-changing")
+        if body.exec_from_input:
+            tags.append("input-reaches-execution")
+        if body.data_ops and (any(op.model and SENSITIVE_MODEL.search(op.model) for op in body.data_ops) or SENSITIVE_MODEL.search(path)):
+            tags.append("sensitive")
+        return Entrypoint(
+            id=f"{method} {path}",
+            kind=kind,
+            method=method,
+            path=path,
+            framework=framework,
+            file=mod.path,
+            line=line,
+            end_line=end_line or (getattr(fn, "end_lineno", line) if fn is not None else line) or line,
+            handler=handler,
+            middleware=list(deps.names),
+            authn=authn,
+            authn_evidence=_dedupe(authn_ev),
+            authz=authz,
+            authz_evidence=_dedupe(authz_ev),
+            id_params=list(id_params),
+            data_ops=body.data_ops,
+            tags=sorted(set(tags)),
+            capabilities=sorted(body.capabilities),
+            approval=body.approval,
+            credentials=[h.text for h in body.credentials],
+        )
+
+
+def _split(text: str) -> List[str]:
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return [p for p in parts if p.strip()]
+
+
+def _dedupe(items: Sequence[str]) -> List[str]:
+    seen, out = set(), []
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            out.append(it)
+    return out
+
+
+def _decorator_label(mod: PyModule, d: ast.AST) -> str:
+    return re.sub(r"\s+", " ", mod.seg(d))[:100]
+
+
+# ---------------------------------------------------------------------------
+# FastAPI and Flask
+# ---------------------------------------------------------------------------
+
+
+def _router_kind(mod: PyModule, var: str) -> Optional[str]:
+    obj = mod.objects.get(var)
+    uses_flask = "flask" in mod.src.lower()
+    if obj:
+        if obj[0] in _FASTAPI_CTORS:
+            return "fastapi"
+        if obj[0] in _FLASK_CTORS or (obj[0] in _FLASK_API_CTORS and uses_flask):
+            return "flask"
+    target = mod.imports.get(var)
+    if "from fastapi" in mod.src or "import fastapi" in mod.src:
+        if var in ("app", "router", "api", "api_router", "self.router", "self.app") or (target and var.endswith("router")):
+            return "fastapi"
+    if uses_flask:
+        if var in ("app", "bp", "blueprint", "api", "ns") or var.endswith(("_bp", "_blueprint", "_ns", "_api")):
+            return "flask"
+    return None
+
+
+def _route_text(mod: PyModule, node: Optional[ast.AST]) -> str:
+    """The text of a route; parts that cannot be read become ``(dynamic)``."""
+    if isinstance(node, ast.Constant):
+        return str(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_route_text(mod, v.value if isinstance(v, ast.FormattedValue) else v) for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _route_text(mod, node.left) + _route_text(mod, node.right)
+    if isinstance(node, ast.Call) and len(node.args) == 1:  # gettext_lazy("about/")
+        return _route_text(mod, node.args[0])
+    if isinstance(node, ast.Name) and _str(mod.values.get(node.id)) is not None:
+        return _str(mod.values[node.id]) or ""
+    return "(dynamic)"
+
+
+_MAX_MOUNTS = 64  # ways to reach one router that are assessed
+_Router = Tuple[str, str]  # (module path, variable)
+
+
+@dataclass
+class _Web:
+    """The FastAPI and Flask applications of a project, and how their routers are mounted."""
+
+    p: _PyProject
+    b: "_PyBuilder"
+    edges: Dict[_Router, List[Tuple[_Router, str, List[_Dep]]]] = field(default_factory=dict)
+    contexts: Dict[_Router, List[Tuple[str, List[_Dep], bool]]] = field(default_factory=dict)
+    included: Set[_Router] = field(default_factory=set)
+    apps: Dict[_Router, Set[_Router]] = field(default_factory=dict)  # the applications that serve a router
+    hooks: "_Hooks" = field(default_factory=lambda: _Hooks())
+    unread: List[str] = field(default_factory=list)
+
+    def mount(self, parent: _Router, child: _Router, prefix: str, deps: List[_Dep]) -> None:
+        self.edges.setdefault(parent, []).append((child, prefix, deps))
+        self.included.add(child)
+
+    def own(self, router: _Router) -> Tuple[str, List[_Dep]]:
+        """Prefix and dependencies a router was created with. A mounted blueprint's prefix is part of its mount."""
+        mod = self.p.modules.get(router[0])
+        obj = mod.objects.get(router[1]) if mod else None
+        if mod is None or not obj:
+            return "", []
+        prefix = _str(_kw(obj[1], "prefix")) or _str(_kw(obj[1], "url_prefix")) or ""
+        if obj[0] in _BLUEPRINTS and router in self.included:
+            prefix = ""
+        return prefix, _dep_list(self.p, mod, _kw(obj[1], "dependencies"))
+
+    def expand(self, node: _Router, prefix: str, deps: List[_Dep], path: Tuple[_Router, ...]) -> None:
+        if len(path) > 6 or node in path:
+            return
+        found = self.contexts.setdefault(node, [])
+        if any((prefix, [d[0] for d in deps]) == (known, [d[0] for d in kdeps]) for known, kdeps, _ in found):
+            return
+        if len(found) >= _MAX_MOUNTS:
+            self.p.note(f"{node[0]}: `{node[1]}` is mounted in more than {_MAX_MOUNTS} ways; the rest were not assessed.")
+            return
+        found.append((prefix, deps, True))
+        self.apps.setdefault(node, set()).add(path[0] if path else node)
+        own_prefix, own_deps = self.own(node)
+        for child, eprefix, edeps in self.edges.get(node, ()):
+            self.expand(child, "".join(x.rstrip("/") for x in (prefix, own_prefix, eprefix)), deps + own_deps + edeps, path + (node,))
+
+
+def _resolve_router(p: _PyProject, mod: PyModule, name: str) -> Optional[_Router]:
+    """The router that ``name`` stands for: a module-level object, or ``instance.router`` of a project class."""
+    cmod, local = p.resolve_symbol(mod, name)
+    if cmod is None:
+        return None
+    if local is None:
+        local = "router" if "router" in cmod.objects else ("bp" if "bp" in cmod.objects else next(iter(cmod.objects), None))
+        return (cmod.path, local) if local else None
+    if local not in cmod.objects:
+        owner, _, attr = local.partition(".")
+        klass = _call_name(cmod.objects[owner][1]) if owner in cmod.objects else owner
+        kmod, kname = p.resolve_symbol(cmod, klass)
+        if attr and kmod is not None and kname in kmod.classes and f"self.{attr}" in kmod.objects:
+            return kmod.path, f"self.{attr}"
+        for var, (ctor, _) in cmod.objects.items():
+            if ctor in _FASTAPI_CTORS + _FLASK_CTORS and len(cmod.objects) == 1:
+                local = var
+    return cmod.path, local
+
+
+def _web_mounts(web: _Web, mod: PyModule) -> None:
+    """Record how routers, blueprints, APIs, and namespaces are mounted."""
+    p = web.p
+    for var, (ctor, call) in mod.objects.items():
+        if ctor in _FLASK_API_CTORS and call.args and "flask" in mod.src.lower():  # api = Api(app)
+            parent = _resolve_router(p, mod, _call_name(call.args[0])) if ctor == "Api" else None
+            if parent:
+                web.mount(parent, (mod.path, var), "", [])
+        elif ctor == "namespace" and isinstance(call.func, ast.Attribute):  # ns = api.namespace("users", path="/users")
+            parent = _resolve_router(p, mod, _call_name(call.func.value))
+            if parent:
+                web.mount(parent, (mod.path, var), _str(_kw(call, "path")) or _namespace_path(call), [])
+    for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or not node.args:
+            continue
+        receiver = _call_name(node.func.value)
+        if node.func.attr in ("include_router", "register_blueprint", "add_namespace"):
+            child = _resolve_router(p, mod, _call_name(node.args[0]))
+            if child is None:
+                continue
+            prefix = _str(_kw(node, "prefix")) or _str(_kw(node, "url_prefix"))
+            ctor, call = p.modules[child[0]].objects.get(child[1], ("", None))
+            if node.func.attr == "add_namespace":
+                prefix = _str(_kw(node, "path")) or (_str(node.args[1]) if len(node.args) > 1 else None) or (_namespace_path(call) if call else "")
+            elif prefix is None and ctor in _BLUEPRINTS and call is not None:
+                prefix = _str(_kw(call, "url_prefix"))
+            parent = _resolve_router(p, mod, receiver) if receiver not in mod.objects else None
+            web.mount(parent or (mod.path, receiver), child, prefix or "", _dep_list(p, mod, _kw(node, "dependencies")))
+        elif node.func.attr == "init_app" and mod.objects.get(receiver, ("",))[0] == "Api":
+            parent = _resolve_router(p, mod, _call_name(node.args[0]))
+            if parent:
+                web.mount(parent, (mod.path, receiver), "", [])
+
+
+def _namespace_path(call: ast.Call) -> str:
+    """Flask-RESTX serves a namespace under its name unless it has a path."""
+    if _str(_kw(call, "path")) is not None:
+        return _str(_kw(call, "path")) or ""
+    name = _str(call.args[0]) if call.args else None
+    return f"/{name}" if name else ""
+
+
+def _web_routes(p: _PyProject, b: "_PyBuilder") -> None:
+    web = _Web(p, b)
+    modules = [m for m in sorted(p.modules.values(), key=lambda m: m.path) if m.tree is not None]
+    for mod in modules:
+        with guard(p.errors, mod.path, "router extraction"):
+            _web_mounts(web, mod)
+    for mod in modules:
+        with guard(p.errors, mod.path, "hook extraction"):
+            _module_hooks(p, mod, web.hooks)
+    for mod in modules:
+        for var, (ctor, _) in mod.objects.items():
+            if ctor in ("FastAPI", "Flask", "Quart") and (mod.path, var) not in web.included:
+                web.expand((mod.path, var), "", [], ())
+    for mod in modules:
+        with guard(p.errors, mod.path, "route extraction"):
+            for reg in _registrations(web, mod):
+                _emit_routes(web, reg)
+    p.unread_routes += len(web.unread)
+    if web.unread:
+        p.note(f"{len(web.unread)} route registrations point at handlers that could not be read; their endpoints were not assessed "
+               f"(first: {web.unread[0]}).")
+
+
+@dataclass
+class _Hooks:
+    """What runs before every request of an application (``app``) or of one blueprint (``own``)."""
+
+    app: Dict[_Router, List[Tuple[PyModule, ast.AST]]] = field(default_factory=dict)
+    own: Dict[_Router, List[Tuple[PyModule, ast.AST]]] = field(default_factory=dict)
+    middleware: Dict[_Router, List[str]] = field(default_factory=dict)  # evidence that HTTP middleware may authenticate
+
+
+def _module_hooks(p: _PyProject, mod: PyModule, hooks: _Hooks) -> None:
+    def add(call: str, owner_mod: PyModule, fn: ast.AST) -> None:
+        var, _, kind = call.rpartition(".")
+        m, local = p.resolve_symbol(mod, var)
+        key = (m.path, local) if m and local else (mod.path, var)
+        ctor = m.objects.get(local, ("",))[0] if m and local else ""
+        # `current_app` hooks and unknown receivers belong to the application of this module.
+        target = hooks.app if kind == "before_app_request" or ctor in ("Flask", "Quart") or var == "app" else hooks.own
+        target.setdefault(key, []).append((owner_mod, fn))
+
+    for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                name = _call_name(d)
+                if name.endswith((".before_request", ".before_app_request")):
+                    add(name, mod, node)
+                elif name.endswith(".middleware") and isinstance(d, ast.Call) and d.args and _str(d.args[0]) == "http":
+                    code, off = _body_code(mod, node)
+                    body = analyze_body(code, "python", id_params=[], identity_vars=[], line_offset=off, config=p.config)
+                    if body.authn or body.forbids:
+                        hooks.middleware.setdefault((mod.path, name.rpartition(".")[0]), []).append(
+                            f"HTTP middleware {node.name} may authenticate ({mod.path}:{node.lineno})")
+        elif isinstance(node, ast.Call) and node.args:
+            name = _call_name(node)
+            if name.endswith((".before_request", ".before_app_request")) and not isinstance(node.args[0], ast.Call):
+                fmod, fn = p.resolve_func(mod, _call_name(node.args[0]))
+                if fmod is not None and fn is not None:
+                    add(name, fmod, fn)
+            elif name.endswith(".add_middleware"):
+                klass = _call_name(node.args[0])
+                if set(name_words(klass)) & {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}:
+                    hooks.middleware.setdefault((mod.path, name.rpartition(".")[0]), []).append(
+                        f"HTTP middleware {klass} may authenticate ({mod.path}:{node.lineno})")
+
+
+@dataclass
+class _Registration:
+    """One ``@router.get(...)``, ``add_api_route(...)``, ``add_url_rule(...)``, or ``add_resource(...)``."""
+
+    mod: PyModule  # where it is written
+    call: ast.Call
+    router: str
+    kind: str
+    path: str
+    methods: List[str]
+    fn_mod: PyModule
+    fn: ast.AST
+    applied: List[Tuple[PyModule, ast.AST]] = field(default_factory=list)  # decorators applied in another way
+
+
+def _registrations(web: _Web, mod: PyModule) -> Iterator[_Registration]:
+    for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for d in node.decorator_list:
+                if not isinstance(d, ast.Call) or not isinstance(d.func, ast.Attribute):
+                    continue
+                var, verb = _call_name(d.func.value), d.func.attr
+                kind = _router_kind(mod, var) if verb in _HTTP + ("route", "api_route", "websocket") else None
+                target = d.args[0] if d.args else _kw(d, "path") or _kw(d, "rule")
+                if kind is None or target is None:
+                    continue
+                path = _route_text(mod, target)
+                if isinstance(node, ast.ClassDef):
+                    if verb == "route":
+                        yield from _class_registrations(web, mod, d, var, [path], mod, node, [])
+                    continue
+                methods = _methods(mod, _kw(d, "methods"), "GET") if verb in ("route", "api_route") else [verb.upper()]
+                yield _Registration(mod, d, var, kind, path, methods, mod, node)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            with guard(web.p.errors, f"{mod.path}:{node.lineno}", "route extraction"):
+                yield from _call_registrations(web, mod, node, _call_name(node.func.value), node.func.attr)
+
+
+def _call_registrations(web: _Web, mod: PyModule, call: ast.Call, var: str, verb: str) -> Iterator[_Registration]:
+    if verb not in ("add_api_route", "add_url_rule", "add_resource"):
+        return
+    kind = _router_kind(mod, var) or ("fastapi" if verb == "add_api_route" else "flask")
+    if verb == "add_resource":
+        view: Optional[ast.AST] = call.args[0] if call.args else None
+        paths = [_route_text(mod, a) for a in call.args[1:]]
+    else:
+        target = call.args[0] if call.args else _kw(call, "path") or _kw(call, "rule")
+        paths = [_route_text(mod, target)] if target is not None else []
+        at = 1 if verb == "add_api_route" else 2
+        view = _kw(call, "endpoint" if verb == "add_api_route" else "view_func") or (call.args[at] if len(call.args) > at else None)
+    if view is None or not paths:
+        return
+    applied: List[Tuple[PyModule, ast.AST]] = []
+    while isinstance(view, ast.Call) and not _call_name(view).endswith(".as_view") and view.args:
+        applied.append((mod, view.func))
+        view = view.args[0]
+    name = _call_name(view)
+    name = name[: -len(".as_view")] if name.endswith(".as_view") else name
+    cmod, local = web.p.resolve_symbol(mod, name)
+    if cmod is not None and local in cmod.classes:
+        yield from _class_registrations(web, mod, call, var, paths, cmod, cmod.classes[local], applied)
+        return
+    fmod, fn = web.p.resolve_func(mod, name)
+    if fn is None and name.startswith("self."):
+        found = [f for key, f in mod.funcs.items() if key.endswith(name[len("self"):])]
+        fmod, fn = (mod, found[0]) if len(found) == 1 else (None, None)
+    if fmod is None or fn is None:
+        if not web.p.is_external(mod, name):
+            web.unread.append(f"{mod.path}:{call.lineno}")
+        return
+    for path in paths:
+        yield _Registration(mod, call, var, kind, path, _methods(mod, _kw(call, "methods"), "GET"), fmod, fn, applied)
+
+
+def _class_registrations(web: _Web, mod: PyModule, call: ast.Call, var: str, paths: Sequence[str], cmod: PyModule, klass: ast.ClassDef,
+                         applied: List[Tuple[PyModule, ast.AST]]) -> Iterator[_Registration]:
+    """The methods of a Flask ``MethodView`` or an API ``Resource``."""
+    view = _view_class(web.p, cmod, klass)
+    shared = list(applied)
+    per_verb: Dict[str, List[Tuple[PyModule, ast.AST]]] = {}
+    for attr in ("decorators", "method_decorators"):
+        where, value = _chain_attr(view.chain, attr)
+        if where is None:
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)):
+            shared = shared + [(where, e) for e in value.elts]
+        elif attr == "method_decorators" and isinstance(value, ast.Dict):
+            for k, v in zip(value.keys, value.values):
+                key = _str(k)
+                if key and isinstance(v, (ast.List, ast.Tuple)):
+                    per_verb.setdefault(key.lower(), []).extend((where, e) for e in v.elts)
+    only = _methods(mod, _kw(call, "methods"), "") if _kw(call, "methods") is not None else []
+    for verb in _HTTP:
+        if verb in view.methods and (not only or verb.upper() in only or "ANY" in only):
+            verb_applied = shared + per_verb.get(verb, [])
+            for path in paths:
+                yield _Registration(mod, call, var, "flask", path, [verb.upper()], view.owners[verb], view.methods[verb], verb_applied)
+
+
+def _emit_routes(web: _Web, reg: _Registration) -> None:
+    """One entrypoint per method and per way the router is mounted."""
+    router = _resolve_router(web.p, reg.mod, reg.router) if reg.router not in reg.mod.objects else (reg.mod.path, reg.router)
+    if router is None or router[1] not in web.p.modules[router[0]].objects:
+        router = (reg.mod.path, reg.router)
+    own_prefix, own_deps = web.own(router)
+    ctor = web.p.modules[router[0]].objects.get(router[1], ("", None))[0]
+    ctxs = web.contexts.get(router) or [("", [], ctor in ("FastAPI", "Flask", "Quart"))]
+    served_by = web.apps.get(router) or {router}
+    hooks = web.hooks
+    before = list(hooks.own.get(router, []))
+    for app in served_by:
+        before += hooks.app.get(app, [])
+        for other, app_hooks in hooks.app.items():  # `bp.before_app_request` runs for every request of the application
+            if other != app and app in (web.apps.get(other) or ()):
+                before += app_hooks
+    if not any(app in hooks.app for app in served_by):
+        before += hooks.app.get((reg.mod.path, "app"), [])
+    maybe = [ev for app in served_by | {router} for ev in hooks.middleware.get(app, [])]
+    for prefix, inherited, resolved in ctxs:
+        path = _join(prefix.rstrip("/") + own_prefix, reg.path)
+        for method in reg.methods:
+            with guard(web.p.errors, f"{reg.mod.path}:{reg.call.lineno}", "route extraction"):
+                _emit_web(web, reg, method, path, inherited + own_deps, before, resolved, maybe)
+
+
+def _emit_web(web: _Web, reg: _Registration, method: str, path: str, router_deps: List[_Dep], hooks: List[Tuple[PyModule, ast.AST]],
+              resolved: bool, maybe: Sequence[str]) -> None:
+    p, b, mod, fn, deco, kind = web.p, web.b, reg.fn_mod, reg.fn, reg.call, reg.kind
+    info = _DepInfo()
+    for dep, dmod in router_deps + _dep_list(p, reg.mod, _kw(deco, "dependencies")):
+        info.names.append(dep)
+        a, z, ev = _classify_dep(p, dmod, dep)
+        _merge_dep(info, a, z, ev)
+    decorators = fn.decorator_list  # type: ignore[attr-defined]
+    registered = decorators.index(deco) if deco in decorators else -1
+    for i, d in enumerate(decorators):
+        name = _call_name(d)
+        if d is deco or name.endswith((".route", ".get", ".post", ".put", ".patch", ".delete", ".api_route")):
+            continue
+        label = _decorator_label(mod, d)
+        a, z, ev = _classify_dep(p, mod, label, decorator=True)
+        if i < registered:
+            # Decorators apply from the bottom up, so the route was registered before this one wrapped the function.
+            if a != "none" or z != "none":
+                info.evidence.append(f"{label} is above the route decorator and has no effect")
+            continue
+        info.names.append(label)
+        _merge_dep(info, a, z, ev)
+    for dmod, d in reg.applied:
+        label = _decorator_label(dmod, d)
+        info.names.append(label)
+        _merge_dep(info, *_classify_dep(p, dmod, label, decorator=True))
+    for hmod, hook in hooks:
+        for verdict in _body_checks(p, hmod, hook, f"before_request {hook.name}"):  # type: ignore[attr-defined]
+            _merge_dep(info, *verdict)
+    for evidence in maybe:
+        _merge_dep(info, "unknown", "none", [evidence])
+
+    ids = _id_params_from_path(path)
+    identity: List[str] = []
+    request_vars: List[str] = []
+    validated: List[str] = []
+    args = fn.args  # type: ignore[attr-defined]
+    positional = list(args.posonlyargs) + list(args.args)
+    all_args = positional + list(args.kwonlyargs)
+    defaults: Dict[str, Optional[ast.AST]] = {}
+    pos_defaults = list(args.defaults)
+    for a, dflt in zip(positional[len(positional) - len(pos_defaults):], pos_defaults):
+        defaults[a.arg] = dflt
+    for a, dflt in zip(args.kwonlyargs, args.kw_defaults):
+        defaults[a.arg] = dflt
+    for a in all_args:
+        if a.arg in ("self", "cls"):
+            continue
+        declared: List[_Dep] = []
+        dt = _dep_target(defaults.get(a.arg))
+        if dt and dt[0]:
+            declared.append((dt[0], mod))
+        declared += _annotated_deps(mod, p, a.annotation)
+        if declared:
+            for dn, dmod in declared:
+                info.names.append(dn)
+                da, dz, dev = _classify_dep(p, dmod, dn)
+                _merge_dep(info, da, dz, dev)
+                # What an authentication dependency returns is the caller; a connection or service object is not.
+                if da in ("enforced", "public") or (da == "unknown" and set(name_words(dn)) & {"user", "principal", "identity"}):
+                    identity.append(a.arg)
+            continue
+        if a.arg in ids:
+            continue
+        dflt = defaults.get(a.arg)
+        ann = _ann_name(a.annotation)
+        if isinstance(dflt, ast.Call) and _call_name(dflt).split(".")[-1] in ("Query", "Header", "Cookie", "Form", "File"):
+            request_vars.append(a.arg)
+        elif isinstance(dflt, ast.Call) and _call_name(dflt).split(".")[-1] == "Body":
+            (validated if ann and ann not in _BUILTIN_TYPES else request_vars).append(a.arg)
+        elif ann and ann[:1].isupper() and ann not in _BUILTIN_TYPES:
+            validated.append(a.arg)
+        elif ann in ("dict", "Dict", "Any") or (not ann and kind == "fastapi"):
+            request_vars.append(a.arg)
+    if kind == "flask":
+        identity.append("current_user")
+    body, via, unresolved = b.analyze(mod, fn, id_params=ids, identity_vars=identity, request_vars=request_vars, validated_vars=validated)
+    tags: List[str] = []
+    if kind == "fastapi" and _kw(deco, "response_model") is None and getattr(fn, "returns", None) is None:
+        code, _ = _body_code(mod, fn)
+        rets = re.findall(r"^\s*return\s+(\w+)\s*$", code, re.M)
+        user_vars = set(identity) | {op_var for op_var in re.findall(r"^\s*(\w+)\s*=\s*.*\b(?:User|Account|Member|Profile)\b", code, re.M)}
+        if any(r in user_vars for r in rets):
+            tags.append("returns-identity-object")
+    elif kind == "fastapi" and _kw(deco, "response_model") is None and _USER_LIKE.search(_ann_name(getattr(fn, "returns", None)) or ""):
+        code, _ = _body_code(mod, fn)
+        if re.search(r"^\s*return\s+\w+\s*$", code, re.M):
+            tags.append("returns-identity-object")
+    ep = b.make(
+        method=method, path=path, framework=kind, mod=mod, fn=fn,
+        line=deco.lineno if deco in decorators else fn.lineno, handler=fn.name,  # type: ignore[attr-defined]
+        deps=info, body=body, via=via, unresolved=unresolved, chain_resolved=resolved, id_params=ids, extra_tags=tags,
+    )
+    b.out.append(ep)
+
+
+# ---------------------------------------------------------------------------
+# Django and DRF
+# ---------------------------------------------------------------------------
+
+
+_COMPUTED = "(computed)"  # a setting or list entry whose value the scan cannot read
+
+
+def _known(node: Optional[ast.AST]) -> Any:
+    """Like ``_literal``, element by element: entries that cannot be read become ``_COMPUTED``."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return [_known(e) for e in node.elts]
+    if isinstance(node, ast.Dict):
+        out = {_literal(k): _known(v) for k, v in zip(node.keys, node.values) if k is not None}
+        if any(k is None for k in node.keys):
+            out.setdefault("DEFAULT_PERMISSION_CLASSES", _COMPUTED)
+        return out
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _known(node.left), _known(node.right)
+        return (left if isinstance(left, list) else [_COMPUTED]) + (right if isinstance(right, list) else [_COMPUTED])
+    if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(getattr(node, "ctx", None), ast.Load):
+        return _call_name(node) if _call_name(node).rsplit(".", 1)[-1] in _DRF_PERMS else _COMPUTED
+    return _COMPUTED
+
+
+def _settings_rank(path: str) -> int:
+    """Test and development settings give way to the base settings, and those to production's."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return 0 if re.search(r"test|local|dev|debug|example|sample|\bci\b", name) else 2 if re.search(r"prod|live|deploy", name) else 1
+
+
+def _settings(p: _PyProject) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    serializers: List[Tuple[str, int, str]] = []
+    for mod in sorted(p.modules.values(), key=lambda m: (_settings_rank(m.path), m.path)):
+        if mod.tree is not None:
+            with guard(p.errors, mod.path, "settings extraction"):
+                _module_settings(mod, out, serializers)
+    rest = out.get("REST_FRAMEWORK")
+    if rest is not None:
+        known = rest.known if isinstance(rest.known, dict) else {"DEFAULT_PERMISSION_CLASSES": _COMPUTED}
+        for key in ("DEFAULT_PERMISSION_CLASSES", "DEFAULT_THROTTLE_CLASSES", "DEFAULT_PAGINATION_CLASS", "DEFAULT_AUTHENTICATION_CLASSES"):
+            out[key] = known.get(key)
+    out["serializers_all_fields"] = sorted(serializers)
+    return out
+
+
+def _module_settings(mod: PyModule, out: Dict[str, Any], serializers: List[Tuple[str, int, str]]) -> None:
+    if mod.path.endswith("settings.py") or "/settings/" in "/" + mod.path or "INSTALLED_APPS" in mod.src:
+        for node in mod.tree.body:  # type: ignore[union-attr]
+            if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
+                continue
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if not isinstance(t, ast.Name) or t.id not in _SETTINGS_KEYS:
+                    continue
+                value, known = _literal(node.value), _known(node.value)
+                if isinstance(node, ast.AugAssign):
+                    before = out.get(t.id)
+                    value = None
+                    known = (before.known if before and isinstance(before.known, list) else [_COMPUTED]) + (known if isinstance(known, list) else [_COMPUTED])
+                out[t.id] = Setting(value, node.lineno, mod.path, mod.line_text(node.lineno).strip(), known)
+        out.setdefault("_settings_files", []).append(mod.path)
+    if "serializers" not in mod.src:
+        return
+    for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+        if not isinstance(node, ast.ClassDef) or node.name != "Meta":
+            continue
+        model = None
+        all_line = None
+        for item in node.body:
+            if isinstance(item, ast.Assign) and isinstance(item.targets[0], ast.Name):
+                if item.targets[0].id == "model":
+                    model = _call_name(item.value) or None
+                if item.targets[0].id == "fields" and _str(item.value) == "__all__":
+                    all_line = item.lineno
+        if all_line:
+            serializers.append((mod.path, all_line, model or "?"))
+
+
+# What a condition or a function returns, in three values: True, False, or None when the scan cannot tell.
+_Atom = Callable[[ast.AST, Dict[str, List[ast.AST]]], Optional[bool]]
+_Env = Dict[str, List[ast.AST]]
+
+
+def _truth(node: Optional[ast.AST], atom: _Atom, env: _Env, depth: int = 0) -> Optional[bool]:
+    if node is None:
+        return False
+    known = atom(node, env) if depth < 12 else None
+    if known is not None or depth >= 12:
+        return known
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        inner = _truth(node.operand, atom, env, depth + 1)
+        return None if inner is None else not inner
+    if isinstance(node, ast.BoolOp):
+        values = [_truth(v, atom, env, depth + 1) for v in node.values]
+        decisive = isinstance(node.op, ast.Or)
+        return decisive if decisive in values else None if None in values else not decisive
+    if isinstance(node, ast.Call) and _call_name(node) == "bool" and len(node.args) == 1:
+        return _truth(node.args[0], atom, env, depth + 1)
+    if isinstance(node, ast.IfExp):
+        test = _truth(node.test, atom, env, depth + 1)
+        if test is None:
+            yes, no = _truth(node.body, atom, env, depth + 1), _truth(node.orelse, atom, env, depth + 1)
+            return yes if yes is no else None
+        return _truth(node.body if test else node.orelse, atom, env, depth + 1)
+    if isinstance(node, ast.Name) and env.get(node.id):
+        values = [_truth(v, atom, {**env, node.id: []}, depth + 1) for v in env[node.id]]
+        return values[0] if all(v is values[0] for v in values) else None
+    return None
+
+
+def _returns(stmts: Sequence[ast.stmt], atom: _Atom, env: _Env, depth: int = 0) -> Tuple[List[Tuple[Optional[ast.AST], _Env]], bool]:
+    """(what these statements may return, whether they can run to their end), following only branches that may be taken."""
+    out: List[Tuple[Optional[ast.AST], _Env]] = []
+    for s in stmts:
+        if isinstance(s, ast.Return):
+            return out + [(s.value, dict(env))], False
+        if isinstance(s, ast.Raise):
+            return out, False
+        if isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None:
+            for t in s.targets if isinstance(s, ast.Assign) else [s.target]:
+                if isinstance(t, ast.Name):
+                    env[t.id] = [s.value]
+        elif isinstance(s, ast.If) and depth < 12:
+            test = _truth(s.test, atom, env)
+            branches = [s.body] if test else [s.orelse] if test is False else [s.body, s.orelse]
+            after: List[_Env] = []
+            for branch in branches:
+                inner = dict(env)
+                found, reaches_end = _returns(branch, atom, inner, depth + 1)
+                out += found
+                if reaches_end:
+                    after.append(inner)
+            if not after:
+                return out, False
+            for name in set().union(*after):
+                env[name] = [v for e in after for v in e.get(name, [])]
+        elif depth < 12 and not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            parts = [getattr(s, block, []) for block in ("body", "orelse", "finalbody")]
+            parts += [h.body for h in getattr(s, "handlers", []) + getattr(s, "cases", [])]
+            inner_returns = [_returns(part, atom, dict(env), depth + 1) for part in parts if isinstance(part, list) and part]
+            for found, _ in inner_returns:
+                out += found
+            if isinstance(s, (ast.With, ast.AsyncWith, ast.Try)) and inner_returns and not any(end for _, end in inner_returns):
+                return out, False
+    return out, True
+
+
+@dataclass
+class _Perm:
+    """What DRF permission classes require for one HTTP method, and in addition for the object a view fetches."""
+
+    authn: str = "none"
+    authz: str = "none"
+    obj_authn: str = "none"
+    obj_authz: str = "none"
+    evidence: List[str] = field(default_factory=list)
+
+    def both(self, other: "_Perm") -> "_Perm":
+        return self._combine(other, max)
+
+    def either(self, other: "_Perm") -> "_Perm":
+        return self._combine(other, min)
+
+    def _combine(self, other: "_Perm", pick: Callable[..., str]) -> "_Perm":
+        return _Perm(
+            pick(self.authn, other.authn, key=_DEP_STRENGTH.__getitem__), pick(self.authz, other.authz, key=_AUTHZ_RANK.__getitem__),
+            pick(self.obj_authn, other.obj_authn, key=_DEP_STRENGTH.__getitem__), pick(self.obj_authz, other.obj_authz, key=_AUTHZ_RANK.__getitem__),
+            self.evidence + other.evidence)
+
+
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+_READS_CALLER = re.compile(r"\brequest\s*\.\s*(?:user|auth|META|headers|COOKIES|session|GET|query_params|data)\b|\(\s*request\b|,\s*request\b")
+_ONLY_SIGNED_IN = re.compile(r"is_authenticated|is_anonymous")
+_SAYS_MORE = re.compile(r"is_staff|is_superuser|role|group|has_perm|perm|owner|admin|member|tenant|scope|==|\bin\b")
+
+
+@dataclass
+class _Request:
+    """The request a permission is evaluated for."""
+
+    method: str
+    action: Optional[str] = None
+
+
+def _compared(node: ast.Compare, value: str) -> Optional[bool]:
+    """Whether ``value`` satisfies ``x == 'a'``, ``x in ('a', 'b')``, or ``x in SAFE_METHODS``."""
+    if len(node.ops) != 1:
+        return None
+    right, op = node.comparators[0], node.ops[0]
+    if isinstance(right, (ast.Name, ast.Attribute)) and _call_name(right).endswith("SAFE_METHODS"):
+        options: Any = _SAFE_METHODS
+    else:
+        options = _literal(right)
+    if isinstance(options, str):
+        options = (options,) if isinstance(op, (ast.Eq, ast.NotEq)) else None
+    if not isinstance(options, (list, tuple, set, frozenset)):
+        return None
+    if isinstance(op, (ast.Eq, ast.In)):
+        return value in options
+    return value not in options if isinstance(op, (ast.NotEq, ast.NotIn)) else None
+
+
+def _dotted_in(node: ast.AST, env: _Env) -> str:
+    """Dotted name of ``node`` with a local alias such as ``user = request.user`` replaced."""
+    name = _call_name(node)
+    root, _, rest = name.partition(".")
+    values = env.get(root) or []
+    if len(values) == 1 and isinstance(values[0], (ast.Name, ast.Attribute)):
+        name = ".".join(x for x in (_call_name(values[0]), rest) if x)
+    return name[len("self."):] if name.startswith("self.request") else name
+
+
+def _request_atom(request: _Request, anonymous: bool = False, inherited: Optional[_Perm] = None) -> _Atom:
+    """Conditions known for ``request``. With ``anonymous``, also what a caller who is not signed in satisfies."""
+
+    def atom(node: ast.AST, env: _Env) -> Optional[bool]:
+        if isinstance(node, ast.Compare):
+            left = _dotted_in(node.left, env)
+            if left == "request.method":
+                return _compared(node, request.method)
+            if left in ("self.action", "view.action") and request.action:
+                return _compared(node, request.action)
+            sides = [left] + [_dotted_in(c, env) for c in node.comparators]
+            if anonymous and any(s.startswith("request.user") for s in sides) and isinstance(node.ops[0], (ast.Eq, ast.In, ast.Is)):
+                return False if not any(isinstance(c, ast.Constant) and c.value is None for c in node.comparators) else None
+            return None
+        if not anonymous or not isinstance(node, (ast.Attribute, ast.Call)):
+            return None
+        name = _dotted_in(node, env)
+        if name.endswith("super.has_permission") or name.endswith("super.has_object_permission"):
+            return inherited is None or inherited.authn in ("none", "public")
+        if name == "request.user.is_anonymous":
+            return True
+        if name.startswith("request.user.") or (name == "request.auth" and isinstance(node, ast.Attribute)):
+            return False
+        return None
+
+    return atom
+
+
+def _allows_anonymous(fn: ast.AST, request: _Request, inherited: _Perm) -> Optional[bool]:
+    atom = _request_atom(request, anonymous=True, inherited=inherited)
+    found, reaches_end = _returns(fn.body, atom, {})  # type: ignore[attr-defined]
+    results = [_truth(value, atom, env) for value, env in found] + ([False] if reaches_end else [])
+    return results[0] if results and all(r is results[0] for r in results) else None if results else False
+
+
+def _drf_perm(name: str, request: _Request) -> Optional[_Perm]:
+    """A permission class that ships with DRF or a common package."""
+    entry = _DRF_PERMS.get(name)
+    if entry is None:
+        return None
+    authn, authz, reads = entry
+    if reads and request.method in _SAFE_METHODS:
+        authn, authz = reads, "none"
+    out = _Perm(authn, authz if authz != "resource" else "none", "none", authz if authz == "resource" else "none", [f"{name} (DRF permission class)"])
+    return out
+
+
+def _perm_class(p: _PyProject, mod: PyModule, name: str, request: _Request, depth: int = 0) -> _Perm:
+    name = name.strip()
+    last = name.split(".")[-1]
+    cmod, local = p.resolve_symbol(mod, name)
+    if cmod is None and "." in name:  # a dotted path in settings
+        parent = p.module(name.rpartition(".")[0], mod)
+        cmod, local = (parent, last) if parent else (None, None)
+    klass = cmod.classes.get(local) if cmod and local else None
+    if klass is None or depth > 4:
+        shipped = _drf_perm(last, request)
+        if shipped is not None:
+            return shipped
+        if cmod and local in cmod.values and depth <= 4:  # `IsStaffOrOwner = IsAdminUser | IsOwner`
+            return _perm_list(p, cmod, cmod.values[local], request, depth=depth + 1)
+        authn, authz, ev = classify_names([last], p.config, "python")
+        if authn == "none" and authz == "none" and last:
+            authn, authz, ev = "enforced", "permission", [f"{last} (permission class)"]
+        return _Perm(authn, authz, evidence=ev)
+    inherited = _Perm()
+    own: Dict[str, Tuple[PyModule, ast.AST]] = {}
+    for bmod, k in reversed(_class_chain(p, cmod, klass)):
+        for base in k.bases:
+            shipped = _drf_perm(_call_name(base).split(".")[-1], request)
+            if shipped is not None:
+                inherited = inherited.both(shipped)
+        for item in k.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own[item.name] = (bmod, item)
+    out = _Perm(inherited.authn, inherited.authz, inherited.obj_authn, inherited.obj_authz, list(inherited.evidence))
+    if "has_permission" in own:
+        out.authn, out.authz, ev = _perm_method(p, *own["has_permission"], request, inherited, last)
+        out.evidence = ev
+    if "has_object_permission" in own:
+        out.obj_authn, level, ev = _perm_method(p, *own["has_object_permission"], request, inherited, last)
+        out.obj_authz = "resource" if level != "none" or out.obj_authn == "enforced" else "none"
+        out.evidence += ev
+    return out
+
+
+def _perm_method(p: _PyProject, mod: PyModule, fn: ast.AST, request: _Request, inherited: _Perm, name: str) -> Tuple[str, str, List[str]]:
+    code, _ = _body_code(mod, fn)
+    method = fn.name  # type: ignore[attr-defined]
+    where = f"{mod.path}:{fn.lineno}"  # type: ignore[attr-defined]
+    allowed = _allows_anonymous(fn, request, inherited)
+    if allowed:
+        conditional = re.search(r"\brequest\.method\b|\bSAFE_METHODS\b|\bview\.action\b", code)
+        return ("public", "none", [f"{name}.{method} lets anyone {request.method} ({where})"]) if conditional else (
+            "none", "none", [f"{name}.{method} allows every request ({where})"])
+    if allowed is None and not _READS_CALLER.search(code) and "super()" not in code:
+        return "unknown", "none", [f"{name}.{method} does not look at the caller ({where})"]
+    signed_in_only = _ONLY_SIGNED_IN.search(code) and not _SAYS_MORE.search(_ONLY_SIGNED_IN.sub("", code))
+    return "enforced", "none" if signed_in_only and allowed is False else "permission", [f"{name}.{method} ({where})"]
+
+
+def _perm_list(p: _PyProject, mod: PyModule, node: Optional[ast.AST], request: _Request, attr: Optional[Callable[[], _Perm]] = None,
+               env: Optional[_Env] = None, depth: int = 0) -> _Perm:
+    """What a ``permission_classes`` value, or an expression that a ``get_permissions`` returns, requires."""
+    unknown = _Perm("unknown", "none", evidence=["permission classes are computed"])
+    if node is None or depth > 8:
+        return unknown
+
+    def again(inner: Optional[ast.AST], where: PyModule = mod) -> _Perm:
+        return _perm_list(p, where, inner, request, attr, env, depth + 1)
+
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        out = _Perm()
+        for e in node.elts:
+            out = out.both(again(e.value if isinstance(e, ast.Starred) else e))
+        return out
+    if isinstance(node, ast.BinOp):
+        left, right = again(node.left), again(node.right)
+        if isinstance(node.op, ast.BitOr):
+            return left.either(right)
+        return left.both(right) if isinstance(node.op, (ast.Add, ast.BitAnd)) else unknown
+    if isinstance(node, (ast.ListComp, ast.GeneratorExp)) and isinstance(node.elt, (ast.Call, ast.Name)):
+        return again(node.generators[0].iter)
+    if isinstance(node, ast.IfExp):
+        test = _truth(node.test, _request_atom(request), env or {})
+        if test is None:
+            return _undecided([again(node.body), again(node.orelse)])
+        return again(node.body if test else node.orelse)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _perm_class(p, mod, node.value, request, depth)
+    name = _call_name(node)
+    if attr is not None and name in ("self.permission_classes", "super.get_permissions", "super.permission_classes"):
+        return attr()
+    if isinstance(node, ast.Name) and env and env.get(node.id):
+        return _undecided([_perm_list(p, mod, v, request, attr, {**env, node.id: []}, depth + 1) for v in env[node.id]])
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        m, local = p.resolve_symbol(mod, name)
+        owner, _, member = (local or "").partition(".")
+        if m and isinstance(m.values.get(owner), (ast.List, ast.Tuple, ast.BinOp)) and not member:
+            return again(m.values[owner], m)
+        if m and member == "permission_classes" and owner in m.classes:
+            cmod, value = _chain_attr(_class_chain(p, m, m.classes[owner]), "permission_classes")
+            return again(value, cmod) if cmod is not None else unknown
+        if name.startswith("self."):
+            return unknown
+        return _perm_class(p, mod, name, request, depth) if name[:1].isupper() or name.split(".")[-1][:1].isupper() else unknown
+    if isinstance(node, ast.Call):
+        if name in ("list", "tuple") and len(node.args) == 1:
+            return again(node.args[0])
+        return _perm_class(p, mod, name, request, depth) if name.split(".")[-1][:1].isupper() else unknown
+    return unknown
+
+
+def _undecided(options: Sequence[_Perm]) -> _Perm:
+    """One of ``options`` applies and the scan cannot tell which."""
+    out = options[0]
+    for option in options[1:]:
+        out = out.either(option)
+    if len({o.authn for o in options}) > 1:
+        out.authn, out.authz = "unknown", "none"
+    return out
+
+
+def _drf_default(p: _PyProject, mod: PyModule, default_perms: Any, uses_drf: bool, request: _Request) -> _Perm:
+    if default_perms is None:
+        return _Perm(evidence=["DRF default AllowAny (DEFAULT_PERMISSION_CLASSES not set)"] if uses_drf else [])
+    names = [str(x) for x in default_perms] if isinstance(default_perms, (list, tuple)) else [str(default_perms)]
+    out = _Perm()
+    for name in names:
+        out = out.both(_Perm("unknown") if name == _COMPUTED else _perm_class(p, mod, name, request))
+    if out.authn == "public":  # open by default is not a decision about this endpoint
+        out.authn = "none"
+    out.evidence = [f"DRF DEFAULT_PERMISSION_CLASSES = {', '.join(n.split('.')[-1] for n in names) or '[]'}"]
+    return out
+
+
+@dataclass
+class _UrlEntry:
+    path: str
+    view: ast.AST
+    mod: PyModule
+    line: int
+    kind: str  # "view" | "router"
+    wrappers: List[ast.AST] = field(default_factory=list)
+    call: Optional[ast.Call] = None  # the as_view() call
+
+
+class _Urls:
+    """URL patterns of the whole project, followed from ``urlpatterns`` through lists, includes, and routers."""
+
+    def __init__(self, p: _PyProject) -> None:
+        self.p = p
+        self.routers: Dict[_Router, List[Tuple[str, ast.AST, int, PyModule]]] = {}
+        self.extends: Dict[_Router, List[_Router]] = {}
+        self.included: Set[str] = set()
+        self.seen: Set[int] = set()
+        self.unresolved: List[str] = []
+
+    def router(self, mod: PyModule, var: str) -> Optional[_Router]:
+        m, local = self.p.resolve_symbol(mod, var)
+        if m and local:
+            return (m.path, local)
+        return (mod.path, var) if (mod.path, var) in self.routers else None
+
+    def index(self, mod: PyModule) -> None:
+        for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if not isinstance(node, ast.Call):
+                continue
+            name = _call_name(node)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "register" and len(node.args) >= 2:
+                prefix = _str(node.args[0])
+                if prefix is not None:
+                    key = self.router(mod, _call_name(node.func.value)) or (mod.path, _call_name(node.func.value))
+                    self.routers.setdefault(key, []).append((prefix, node.args[1], node.lineno, mod))
+            elif name.endswith(".registry.extend") and node.args and _call_name(node.args[0]).endswith(".registry"):
+                into = self.router(mod, name[: -len(".registry.extend")]) or (mod.path, name[: -len(".registry.extend")])
+                other = self.router(mod, _call_name(node.args[0])[: -len(".registry")])
+                if other:
+                    self.extends.setdefault(into, []).append(other)
+            elif name.split(".")[-1] == "include" and node.args:
+                child = self.included_module(mod, node)
+                if child:
+                    self.included.add(child.path)
+
+    def included_module(self, mod: PyModule, call: ast.Call) -> Optional[PyModule]:
+        target = call.args[0]
+        if isinstance(target, ast.Tuple) and target.elts:
+            target = target.elts[0]
+        if _str(target):
+            return self.p.module(_str(target) or "", mod)
+        if isinstance(target, (ast.Name, ast.Attribute)):
+            m, local = self.p.resolve_symbol(mod, _call_name(target))
+            if m is not None and local is None:
+                return m
+            return self.p.module(_call_name(target), mod) if m is None and "." in _call_name(target) else None
+        return None
+
+    def patterns(self, mod: PyModule, node: Optional[ast.AST], prefix: str, parents: Tuple[str, ...], depth: int = 0) -> Iterator[_UrlEntry]:
+        """Entries of a list of patterns, or of one pattern."""
+        if node is None or depth > 12:
+            return
+        if isinstance(node, (ast.List, ast.Tuple)):
+            for e in node.elts:
+                yield from self.patterns(mod, e, prefix, parents, depth + 1)
+        elif isinstance(node, ast.Starred):
+            yield from self.patterns(mod, node.value, prefix, parents, depth + 1)
+        elif isinstance(node, ast.BinOp):
+            yield from self.patterns(mod, node.left, prefix, parents, depth + 1)
+            yield from self.patterns(mod, node.right, prefix, parents, depth + 1)
+        elif isinstance(node, (ast.Name, ast.Attribute)):
+            name = _call_name(node)
+            if name.endswith(".urls"):
+                yield from self.registered(self.router(mod, name[: -len(".urls")]), prefix, 0)
+            elif name != "urlpatterns":
+                m, local = self.p.resolve_symbol(mod, name)
+                if m and local in m.values:
+                    yield from self.patterns(m, m.values[local], prefix, parents, depth + 1)
+        elif isinstance(node, ast.Call):
+            kind = _call_name(node).split(".")[-1]
+            if kind in ("path", "re_path", "url") and len(node.args) >= 2:
+                yield from self.pattern(mod, node, kind, prefix, parents, depth)
+            elif kind in ("i18n_patterns", "format_suffix_patterns", "list", "tuple"):
+                for arg in node.args:
+                    yield from self.patterns(mod, arg, prefix, parents, depth + 1)
+
+    def pattern(self, mod: PyModule, node: ast.Call, kind: str, prefix: str, parents: Tuple[str, ...], depth: int) -> Iterator[_UrlEntry]:
+        self.seen.add(id(node))
+        route = _route_text(mod, node.args[0])
+        if kind in ("re_path", "url"):
+            route = route.lstrip("^").rstrip("$")
+        full = _join(prefix, route)
+        target = node.args[1]
+        if isinstance(target, ast.Call) and _call_name(target).split(".")[-1] == "include" and target.args:
+            child = self.included_module(mod, target)
+            if child is not None:
+                yield from self.module(child, full, parents)
+                return
+            inner = target.args[0]
+            if isinstance(inner, ast.Tuple) and len(inner.elts) == 2 and _str(inner.elts[1]) is not None:
+                inner = inner.elts[0]
+            yield from self.patterns(mod, inner, full, parents, depth + 1)
+            return
+        wrappers: List[ast.AST] = []
+        while isinstance(target, ast.Call) and not _call_name(target).endswith(".as_view") and target.args:
+            wrappers.append(target.func)
+            target = target.args[0]
+        call = target if isinstance(target, ast.Call) else None
+        view = call.func.value if call is not None and isinstance(call.func, ast.Attribute) else target
+        yield _UrlEntry(full, view, mod, node.lineno, "view", wrappers, call)
+
+    def registered(self, router: Optional[_Router], prefix: str, depth: int) -> Iterator[_UrlEntry]:
+        if router is None or depth > 6:
+            return
+        for route, view, line, mod in self.routers.get(router, []):
+            yield _UrlEntry(_join(prefix, route), view, mod, line, "router")
+        for other in self.extends.get(router, []):
+            yield from self.registered(other, prefix, depth + 1)
+
+    def module(self, mod: PyModule, prefix: str, parents: Tuple[str, ...]) -> Iterator[_UrlEntry]:
+        if mod.tree is None or len(parents) > 6 or mod.path in parents:
+            return
+        visits = self.visits.setdefault(mod.path, set())
+        if prefix in visits:
+            return
+        if len(visits) >= _MAX_MOUNTS:
+            self.p.note(f"{mod.path}: these URLs are mounted in more than {_MAX_MOUNTS} ways; the rest were not assessed.")
+            return
+        visits.add(prefix)
+        for node in ast.walk(mod.tree):
+            value: Optional[ast.AST] = None
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "urlpatterns" for t in node.targets):
+                value = node.value
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(node.target, ast.Name) and node.target.id == "urlpatterns":
+                value = node.value
+            elif isinstance(node, ast.Call) and _call_name(node) in ("urlpatterns.append", "urlpatterns.extend", "urlpatterns.insert") and node.args:
+                value = node.args[-1]
+            if value is not None:
+                with guard(self.p.errors, f"{mod.path}:{node.lineno}", "URL extraction"):
+                    yield from self.patterns(mod, value, prefix, parents + (mod.path,))
+
+    def entries(self) -> List[_UrlEntry]:
+        self.visits: Dict[str, Set[str]] = {}
+        out: List[_UrlEntry] = []
+        for mod in self.p.modules.values():
+            if mod.tree is not None and ("register" in mod.src or "include" in mod.src):
+                with guard(self.p.errors, mod.path, "URL extraction"):
+                    self.index(mod)
+        url_mods = [m for m in self.p.modules.values() if m.tree is not None and "urlpatterns" in m.src]
+        for mod in url_mods:
+            if mod.path not in self.included:
+                out += self.module(mod, "", ())
+        for mod in url_mods:  # patterns put together in a way that was not followed
+            for node in ast.walk(mod.tree):  # type: ignore[arg-type]
+                if isinstance(node, ast.Call) and id(node) not in self.seen and len(node.args) >= 2:
+                    kind = _call_name(node).split(".")[-1]
+                    if kind in ("path", "re_path", "url"):
+                        with guard(self.p.errors, f"{mod.path}:{node.lineno}", "URL extraction"):
+                            out += self.pattern(mod, node, kind, "", (mod.path,), 0)
+        return out
+
+
+@dataclass
+class _Django:
+    """Project-wide facts that every Django view is judged by."""
+
+    default_perms: Any
+    uses_drf: bool
+    login_middleware: str  # "", "django" (which DRF views are exempt from), or "project"
+    paginated: bool
+
+
+def _django(p: _PyProject, b: _PyBuilder, settings: Dict[str, Any]) -> None:
+    middleware = settings.get("MIDDLEWARE")
+    names = [str(x) for x in middleware.known] if middleware and isinstance(middleware.known, list) else []
+    login = [n for n in names if n.endswith("LoginRequiredMiddleware")]
+    facts = _Django(
+        settings.get("DEFAULT_PERMISSION_CLASSES"), any("rest_framework" in m.src for m in p.modules.values()),
+        "project" if any(not n.startswith("django.") for n in login) else "django" if login else "", bool(settings.get("DEFAULT_PAGINATION_CLASS")))
+    urls = _Urls(p)
+    for entry in urls.entries():
+        with guard(p.errors, f"{entry.mod.path}:{entry.line}", "view extraction"):
+            _django_entry(p, b, entry, facts, urls)
+    p.unread_routes += len(urls.unresolved)
+    if urls.unresolved:
+        p.note(f"{len(urls.unresolved)} URL patterns point at views that could not be read; their endpoints were not assessed "
+               f"(first: {urls.unresolved[0]}).")
+
+
+def _django_entry(p: _PyProject, b: _PyBuilder, entry: _UrlEntry, facts: _Django, urls: _Urls) -> None:
+    name = _call_name(entry.view)
+    vmod, local = p.resolve_symbol(entry.mod, name)
+    if vmod is not None and local in vmod.funcs and "." not in (local or ""):
+        _django_function_view(p, b, vmod, vmod.funcs[local], entry, facts)
+    elif vmod is not None and local in vmod.classes:
+        _django_class_view(p, b, vmod, vmod.classes[local], entry, facts)
+    elif not name.endswith("site.urls") and not p.is_external(entry.mod, name):
+        urls.unresolved.append(f"{entry.mod.path}:{entry.line}")
+
+
+_BODY_HOOKS = ("dispatch", "initial", "check_permissions")
+
+
+def _body_checks(p: _PyProject, mod: PyModule, fn: ast.AST, label: str) -> List[Tuple[str, str, List[str]]]:
+    """What code that runs before a handler enforces."""
+    code, off = _body_code(mod, fn)
+    body = analyze_body(code, "python", id_params=[], identity_vars=[], line_offset=off, config=p.config)
+    where = f"{mod.path}:{fn.lineno}"  # type: ignore[attr-defined]
+    out: List[Tuple[str, str, List[str]]] = []
+    if body.authn:
+        out.append(("enforced", "none", [f"{label} (authentication, {where})"]))
+    if body.rejects and any(h.enforced for h in body.roles):
+        out.append(("enforced", "role", [f"{label} (role check, {where})"]))
+    if body.rejects and any(h.enforced for h in body.permissions + body.ownership):
+        out.append(("enforced", "permission", [f"{label} (permission check, {where})"]))
+    return out
+
+
+def _django_decorator(p: _PyProject, mod: PyModule, d: ast.AST) -> Tuple[str, str, List[str]]:
+    name = _call_name(d).split(".")[-1]
+    label = _decorator_label(mod, d)
+    if name == "login_not_required":
+        return "public", "none", [label]
+    if name == "user_passes_test" and "is_authenticated" in label and not re.search(r"staff|superuser|group|perm|role", label):
+        return "enforced", "none", [label]
+    if name in ("user_passes_test", "staff_member_required", "superuser_required"):
+        return "enforced", "role", [f"{label} (role check)"]
+    if name == "permission_required":
+        return "enforced", "permission", [f"{label} (permission check)"]
+    return _classify_dep(p, mod, label, decorator=True)
+
+
+_NOT_CHECKS = {"csrf_exempt", "action", "permission_classes", "authentication_classes", "throttle_classes", "schema", "extend_schema",
+               "extend_schema_view", "swagger_auto_schema", "property", "staticmethod", "classmethod", "override"}
+
+
+def _method_decorators(p: _PyProject, mod: PyModule, node: ast.AST) -> Iterator[Tuple[str, str, Tuple[str, str, List[str]]]]:
+    """(method name, label, verdict) of each decorator that ``method_decorator`` applies to a class or to a method."""
+    on_class = isinstance(node, ast.ClassDef)
+    own = "dispatch" if on_class else node.name  # type: ignore[attr-defined]
+    for d in node.decorator_list:  # type: ignore[attr-defined]
+        name = _call_name(d).split(".")[-1]
+        if name == "method_decorator" and isinstance(d, ast.Call) and d.args:
+            target = _str(_kw(d, "name")) or own
+            inner = d.args[0]
+            if isinstance(inner, ast.Name) and isinstance(mod.values.get(inner.id), (ast.List, ast.Tuple)):
+                inner = mod.values[inner.id]
+            for e in inner.elts if isinstance(inner, (ast.List, ast.Tuple)) else [inner]:
+                if _call_name(e).split(".")[-1] not in _NOT_CHECKS:
+                    yield target, _decorator_label(mod, e), _django_decorator(p, mod, e)
+        elif not on_class and name not in _NOT_CHECKS:
+            yield own, _decorator_label(mod, d), _django_decorator(p, mod, d)
+
+
+def _django_function_view(p: _PyProject, b: _PyBuilder, mod: PyModule, fn: ast.AST, entry: _UrlEntry, facts: _Django) -> None:
+    info = _DepInfo()
+    methods = ["ANY"]
+    tags: List[str] = []
+    decorators = fn.decorator_list  # type: ignore[attr-defined]
+    api_view = next((i for i, d in enumerate(decorators) if _call_name(d).split(".")[-1] == "api_view"), None)
+    perms: Optional[ast.AST] = None
+    for i, d in enumerate(decorators):
+        name = _call_name(d).split(".")[-1]
+        label = _decorator_label(mod, d)
+        if name == "api_view":
+            methods = _methods(mod, d.args[0] if isinstance(d, ast.Call) and d.args else None, "GET")
+        elif name in ("require_GET", "require_safe"):
+            methods = ["GET"]
+        elif name == "require_POST":
+            methods = ["POST"]
+        elif name == "require_http_methods" and isinstance(d, ast.Call) and d.args:
+            methods = _methods(mod, d.args[0], "ANY")
+        elif name == "csrf_exempt":
+            tags.append("csrf-exempt")
+        elif name == "permission_classes" and isinstance(d, ast.Call) and d.args:
+            if api_view is not None and i < api_view:
+                info.evidence.append(f"{label} is above @api_view and has no effect")
+            else:
+                perms = d.args[0]
+                info.names.append(label)
+        else:
+            if name != "login_not_required":
+                info.names.append(label)
+            _merge_dep(info, *_django_decorator(p, mod, d))
+    for d in entry.wrappers:
+        if _call_name(d).split(".")[-1] == "csrf_exempt":
+            tags.append("csrf-exempt")
+            continue
+        info.names.append(_decorator_label(entry.mod, d))
+        _merge_dep(info, *_django_decorator(p, entry.mod, d))
+    path = entry.path
+    ids = _id_params_from_path(path) or [a.arg for a in fn.args.args[1:] if ID_NAME.match(a.arg)]  # type: ignore[attr-defined]
+    for method in methods:
+        deps = _DepInfo()
+        deps.names, deps.evidence, deps.authn, deps.authz = list(info.names), list(info.evidence), info.authn, info.authz
+        if perms is not None or (api_view is not None and info.authn == "none"):
+            request = _Request(method)
+            found = _perm_list(p, mod, perms, request) if perms is not None else _drf_default(p, mod, facts.default_perms, facts.uses_drf, request)
+            _merge_dep(deps, found.authn, found.authz, found.evidence)
+        if deps.authn == "none" and (facts.login_middleware == "project" or (facts.login_middleware and api_view is None)):
+            _merge_dep(deps, "enforced", "none", ["LoginRequiredMiddleware"])
+        body, via, unresolved = b.analyze(mod, fn, id_params=ids, identity_vars=[])
+        code, _ = _body_code(mod, fn)
+        extra = list(tags)
+        if method == "ANY" and re.search(r"request\.method\s*(?:==|!=|in)\s*[\[(]?['\"](?:POST|PUT|PATCH|DELETE)", code):
+            extra.append("state-changing")
+        ep = b.make(method=method, path=path, framework="drf" if api_view is not None else "django", mod=mod, fn=fn,
+                    line=fn.lineno, handler=fn.name, deps=deps, body=body, via=via, unresolved=unresolved,  # type: ignore[attr-defined]
+                    chain_resolved=True, id_params=ids, extra_tags=extra)
+        if decorators:
+            ep.line = decorators[0].lineno
+        b.out.append(ep)
+
+
+def _class_bases(mod: PyModule, klass: ast.ClassDef) -> List[str]:
+    out: List[str] = []
+    for base in klass.bases:
+        raw = _call_name(base)
+        if not raw:
+            continue
+        head, _, rest = raw.partition(".")
+        target = mod.imports.get(head)
+        full = f"{target}.{rest}" if target and rest else (target or raw)
+        out.append(full.split(".")[-1])
+    return out
+
+
+def _class_attr(klass: ast.ClassDef, name: str) -> Optional[ast.AST]:
+    """The last statement that assigns ``name`` in a class body (matching Python's class-body execution)."""
+    for item in reversed(klass.body):
+        if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in item.targets):
+            return item
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and item.target.id == name and item.value is not None:
+            return item
+    return None
+
+
+def _c3_merge(seqs: List[List[Tuple[PyModule, ast.ClassDef]]]) -> Optional[List[Tuple[PyModule, ast.ClassDef]]]:
+    out: List[Tuple[PyModule, ast.ClassDef]] = []
+    rem = [list(s) for s in seqs if s]
+    while rem:
+        candidate = None
+        for seq in rem:
+            head = seq[0]
+            if not any(any(id(k) == id(head[1]) for _, k in other[1:]) for other in rem):
+                candidate = head
+                break
+        if candidate is None:
+            return None
+        out.append(candidate)
+        rem = [[item for item in seq if id(item[1]) != id(candidate[1])] for seq in rem]
+        rem = [s for s in rem if s]
+    return out
+
+
+def _class_chain(p: _PyProject, mod: PyModule, klass: ast.ClassDef, depth: int = 0,
+                 active: Optional[Set[int]] = None) -> List[Tuple[PyModule, ast.ClassDef]]:
+    """``klass`` followed by the base classes defined in the project, in Python C3 MRO order."""
+    active = set() if active is None else active
+    if id(klass) in active:
+        return []
+    active = active | {id(klass)}
+    if depth >= 5:
+        return [(mod, klass)]
+    parents: List[Tuple[PyModule, ast.ClassDef]] = []
+    parent_mros: List[List[Tuple[PyModule, ast.ClassDef]]] = []
+    for base in klass.bases:
+        cmod, local = p.resolve_symbol(mod, _call_name(base))
+        parent = cmod.classes.get(local) if cmod and local else None
+        if parent is not None and id(parent) not in active:
+            parents.append((cmod, parent))
+            parent_mros.append(_class_chain(p, cmod, parent, depth + 1, active))
+    if not parents:
+        return [(mod, klass)]
+    merged = _c3_merge(parent_mros + [parents])
+    if merged is not None:
+        return [(mod, klass)] + merged
+    seen = {id(klass)}
+    fallback = [(mod, klass)]
+    for seq in parent_mros:
+        for item in seq:
+            if id(item[1]) not in seen:
+                seen.add(id(item[1]))
+                fallback.append(item)
+    return fallback
+
+
+def _chain_attr(chain: Sequence[Tuple[PyModule, ast.ClassDef]], name: str) -> Tuple[Optional[PyModule], Optional[ast.AST]]:
+    """(module, value) of the nearest class attribute ``name``."""
+    for cmod, k in chain:
+        attr = _class_attr(k, name)
+        if attr is not None:
+            return cmod, attr.value  # type: ignore[attr-defined]
+    return None, None
+
+
+_MIXIN_CHECKS = {"LoginRequiredMixin": ("none", ""), "PermissionRequiredMixin": ("permission", " (permission check)"),
+                 "StaffRequiredMixin": ("role", " (role check)"), "SuperuserRequiredMixin": ("role", " (role check)")}
+
+
+@dataclass
+class _ViewClass:
+    """A class-based view with its project base classes, nearest definition first."""
+
+    mod: PyModule
+    node: ast.ClassDef
+    chain: List[Tuple[PyModule, ast.ClassDef]]
+    bases: List[str]
+    methods: Dict[str, ast.AST] = field(default_factory=dict)
+    owners: Dict[str, PyModule] = field(default_factory=dict)
+
+    def located(self, src: PyModule, line: int) -> Tuple[int, str]:
+        """Inherited code in another file is reported at this class, where the route lives."""
+        own = src is self.mod
+        line = line if own else self.node.lineno
+        return line, self.mod.line_text(line).strip()
+
+
+def _view_class(p: _PyProject, mod: PyModule, klass: ast.ClassDef) -> _ViewClass:
+    chain = _class_chain(p, mod, klass)
+    out = _ViewClass(mod, klass, chain, [base for cmod, k in chain for base in _class_bases(cmod, k)])
+    for cmod, k in reversed(chain):
+        for item in k.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.methods[item.name], out.owners[item.name] = item, cmod
+    return out
+
+
+def _class_checks(p: _PyProject, view: _ViewClass, entry: _UrlEntry) -> Dict[str, _DepInfo]:
+    """Checks outside DRF permissions, by the method they apply to; ``dispatch`` covers every method."""
+    out: Dict[str, _DepInfo] = {"dispatch": _DepInfo()}
+    every = out["dispatch"]
+    for base in view.bases:
+        if base in _MIXIN_CHECKS:
+            authz, label = _MIXIN_CHECKS[base]
+            _merge_dep(every, "enforced", authz, [base + label])
+        elif base == "UserPassesTestMixin":
+            authz = "role"
+            if "test_func" in view.methods:
+                code, _ = _body_code(view.owners["test_func"], view.methods["test_func"])
+                if re.search(r"self\s*\.\s*(?:get_object|kwargs)\b", code) and re.search(r"request\s*\.\s*user\b", code):
+                    authz = "resource"
+            _merge_dep(every, "enforced", authz, [f"{base} ({'resource' if authz == 'resource' else 'role'} check)"])
+    for cmod, k in view.chain:
+        for target, label, verdict in _method_decorators(p, cmod, k):
+            _merge_dep(out.setdefault(target, _DepInfo()), *verdict)
+    for name, fn in view.methods.items():
+        for target, label, verdict in _method_decorators(p, view.owners[name], fn):
+            _merge_dep(out.setdefault(target, _DepInfo()), *verdict)
+        if name in _BODY_HOOKS:
+            for verdict in _body_checks(p, view.owners[name], fn, f"{view.node.name}.{name}"):
+                _merge_dep(every, *verdict)
+    for d in entry.wrappers:
+        if _call_name(d).split(".")[-1] not in _NOT_CHECKS:
+            every.names.append(_decorator_label(entry.mod, d))
+            _merge_dep(every, *_django_decorator(p, entry.mod, d))
+    return out
+
+
+def _view_perms(p: _PyProject, view: _ViewClass, entry: _UrlEntry, facts: _Django, request: _Request, override: Optional[ast.AST],
+                override_mod: PyModule) -> _Perm:
+    """The DRF permissions of one action: ``get_permissions``, or ``permission_classes``, or the project's default."""
+
+    def attribute() -> _Perm:
+        value, where = override, override_mod
+        if value is None:
+            value = _kw(entry.call, "permission_classes") if entry.call is not None else None
+            where = entry.mod
+        if value is None:
+            found, value = _chain_attr(view.chain, "permission_classes")
+            where = found or view.mod
+        if value is None:
+            return _drf_default(p, view.mod, facts.default_perms, facts.uses_drf, request)
+        return _perm_list(p, where, value, request)
+
+    fn = view.methods.get("get_permissions")
+    if fn is None:
+        return attribute()
+    mod = view.owners["get_permissions"]
+    found, reaches_end = _returns(fn.body, _request_atom(request), {})  # type: ignore[attr-defined]
+    options = [_perm_list(p, mod, value, request, attribute, env) for value, env in found]
+    return _undecided(options) if options and not reaches_end else _Perm("unknown", evidence=["get_permissions could not be read"])
+
+
+def _queryset_ops(p: _PyProject, view: _ViewClass, paginated: bool) -> Callable[[str, bool], List[DataOp]]:
+    """Data access that a generic view performs through its queryset."""
+    methods, owners = view.methods, view.owners
+    qs_mod, qs_value = _chain_attr(view.chain, "queryset")
+    _, model_value = _chain_attr(view.chain, "model")
+    model, line, text, scoped = None, view.node.lineno, "", False
+    if "get_queryset" in methods:
+        fn, fmod = methods["get_queryset"], owners["get_queryset"]
+        code, off = _body_code(fmod, fn)
+        body = analyze_body(code, "python", id_params=[], identity_vars=[], line_offset=off, config=p.config)
+        scoped = any(op.scoped for op in body.data_ops) or bool(re.search(r"self\s*\.\s*request\s*\.\s*user", code))
+        model = body.data_ops[0].model if body.data_ops else None
+        line, text = view.located(fmod, fn.lineno)  # type: ignore[attr-defined]
+    elif qs_value is not None and qs_mod is not None:
+        line, text = view.located(qs_mod, qs_value.lineno)  # type: ignore[attr-defined]
+        found = re.match(r"\s*(?:\w+\s*\.\s*){0,3}?([A-Z]\w*)\s*\.\s*objects", qs_mod.seg(qs_value))
+        model = found.group(1) if found else None
+    elif model_value is not None:
+        model = _call_name(model_value).split(".")[-1] or None
+
+    def ops(verb: str, detail: bool) -> List[DataOp]:
+        if not (model or text):
+            return []
+        return [DataOp(line=line, model=model, op=verb, text=(text or view.mod.line_text(line).strip())[:160], by_id=detail and verb != "create",
+                       scoped=scoped, unbounded=verb == "list" and not paginated)]
+
+    return ops
+
+
+@dataclass
+class _ViewRoute:
+    method: str
+    path: str
+    op: str  # a data operation, or "custom"
+    fn: Optional[ast.AST]
+    detail: bool
+    action: Optional[str] = None
+    perms: Optional[ast.AST] = None
+
+
+def _view_routes(view: _ViewClass, entry: _UrlEntry) -> List[_ViewRoute]:
+    """The HTTP methods a class answers."""
+    methods, out = view.methods, []
+    actions: List[str] = []
+    for base in view.bases:
+        actions += [a for a in _GENERIC_ACTIONS.get(base, []) + _GENERIC_VIEWS.get(base, []) if a not in actions]
+    actions += [a for a in _VIEWSET_ACTIONS if a in methods and a not in actions]
+    mapping = _literal(entry.call.args[0]) if entry.call is not None and entry.call.args else None
+    has_id = bool(_id_params_from_path(entry.path))
+    if isinstance(mapping, dict):  # ViewSet.as_view({'get': 'list'})
+        for verb, action in mapping.items():
+            if not isinstance(verb, str) or not isinstance(action, str):
+                continue
+            _, detail, op = _VIEWSET_ACTIONS.get(action, ("", has_id, "custom"))
+            out.append(_ViewRoute(verb.upper(), entry.path, op, methods.get(action), detail, action, _action_perms(methods.get(action))))
+        return out
+    router = entry.kind == "router"
+    for action in actions:
+        method, detail, op = _VIEWSET_ACTIONS[action]
+        path = _join(entry.path, "{pk}") if detail and router else entry.path
+        out.append(_ViewRoute(method, path, op, methods.get(action), detail, action))
+    for name, fn in methods.items():
+        for d in fn.decorator_list:  # type: ignore[attr-defined]
+            if _call_name(d).split(".")[-1] == "action" and isinstance(d, ast.Call):
+                detail = bool(_literal(_kw(d, "detail")))
+                path = _join(_join(entry.path, "{pk}") if detail else entry.path, _str(_kw(d, "url_path")) or name)
+                for method in _methods(view.owners.get(name, view.mod), _kw(d, "methods"), "GET"):
+                    out.append(_ViewRoute(method, path, "custom", fn, detail, name, _action_perms(fn)))
+    if actions:
+        return out
+    answered = [m for m in _HTTP if m in methods]
+    for base in view.bases:
+        if base in _DJANGO_GENERIC:
+            method, op, detail = _DJANGO_GENERIC[base]
+            handler = next((methods[n] for n in (method, "delete" if op == "delete" else "", "get_context_data" if method == "get" else "form_valid")
+                            if n in methods), None)
+            answered = [m for m in answered if m != method and not (op == "delete" and m == "delete")]
+            out.append(_ViewRoute(method.upper(), entry.path, op, handler, detail and has_id))
+            break
+    out += [_ViewRoute(m.upper(), entry.path, "custom", methods[m], has_id) for m in answered]
+    return out
+
+
+def _action_perms(fn: Optional[ast.AST]) -> Optional[ast.AST]:
+    """``permission_classes`` given to ``@action``."""
+    for d in getattr(fn, "decorator_list", []):
+        if _call_name(d).split(".")[-1] == "action" and isinstance(d, ast.Call):
+            return _kw(d, "permission_classes")
+    return None
+
+
+def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.ClassDef, entry: _UrlEntry, facts: _Django) -> None:
+    view = _view_class(p, mod, klass)
+    is_drf = any(re.search(r"APIView|ViewSet", base) for base in view.bases)
+    checks = _class_checks(p, view, entry)
+    paginated = facts.paginated or _chain_attr(view.chain, "pagination_class")[1] is not None or _chain_attr(view.chain, "paginate_by")[1] is not None
+    queryset_ops = _queryset_ops(p, view, paginated)
+    _, perm_value = _chain_attr(view.chain, "permission_classes")
+    for route in _view_routes(view, entry):
+        ids = _id_params_from_path(route.path) or (["pk"] if route.detail else [])
+        fn = route.fn
+        fetches = route.detail and route.op != "custom"
+        if fn is not None:
+            fmod = view.owners.get(getattr(fn, "name", ""), mod)
+            body, via, unresolved = b.analyze(fmod, fn, id_params=ids + ["pk", "kwargs"], identity_vars=[])
+            if fmod is not mod:
+                for data_op in body.data_ops:
+                    data_op.line = klass.lineno
+            own_code = _body_code(fmod, fn)[0]
+            if getattr(fn, "name", "") in ("get_context_data", "form_valid"):  # runs around what the generic view does
+                body.data_ops = (queryset_ops(route.op, route.detail) if route.op != "custom" else []) + body.data_ops
+            elif route.op != "custom":
+                body.data_ops = body.data_ops or queryset_ops(route.op, route.detail)
+            if re.search(r"self\s*\.\s*get_object\s*\(", own_code):
+                body.data_ops = body.data_ops or queryset_ops("read", True)
+            elif not re.search(r"super\s*\(\s*\)|self\s*\.\s*check_object_permissions\s*\(", own_code) and getattr(fn, "name", "") != "form_valid":
+                fetches = False
+            if re.search(r"self\s*\.\s*(?:get_object|check_object_permissions)\s*\(", own_code):
+                fetches = True
+        else:
+            body, via, unresolved = BodyAnalysis(), [], False
+            body.data_ops = queryset_ops(route.op, route.detail)
+        deps = _DepInfo()
+        for key in ("dispatch", getattr(fn, "name", "") or route.method.lower(), route.method.lower()):
+            found = checks.get(key)
+            if found is not None:
+                deps.names += found.names
+                _merge_dep(deps, found.authn, found.authz, [e for e in found.evidence if e not in deps.evidence])
+        if is_drf:
+            perm = _view_perms(p, view, entry, facts, _Request(route.method, route.action), route.perms, view.owners.get(getattr(fn, "name", ""), mod))
+            if perm_value is not None:
+                deps.names.append(f"permission_classes = {_chain_attr(view.chain, 'permission_classes')[0].seg(perm_value)}")  # type: ignore[union-attr]
+            if fetches:
+                perm = _Perm(perm.obj_authn, perm.obj_authz).both(_Perm(perm.authn, perm.authz, evidence=perm.evidence))
+            elif perm.obj_authz == "resource":
+                perm.evidence = [e for e in perm.evidence if "has_object_permission" not in e]
+            if perm.authn != "none" or deps.authn == "none":
+                _merge_dep(deps, perm.authn, perm.authz, perm.evidence)
+        if deps.authn == "none" and (facts.login_middleware == "project" or (facts.login_middleware and not is_drf)):
+            _merge_dep(deps, "enforced", "none", ["LoginRequiredMiddleware"])
+        if any(o.op in ("read", "list") for o in body.data_ops):
+            body.capabilities.add("reads-data")
+        handler = route.op if route.op != "custom" else getattr(fn, "name", route.method.lower())
+        b.out.append(b.make(
+            method=route.method, path=route.path, framework="drf" if is_drf else "django", mod=mod, fn=fn, line=klass.lineno,
+            handler=f"{klass.name}.{handler}", deps=deps, body=body, via=via, unresolved=unresolved, chain_resolved=True, id_params=ids,
+            end_line=getattr(klass, "end_lineno", klass.lineno)))
+
+
+# ---------------------------------------------------------------------------
+# Fallback for files that do not parse
+# ---------------------------------------------------------------------------
+
+_FALLBACK = re.compile(r"^\s*@(\w+)\s*\.\s*(get|post|put|patch|delete|route|api_route)\s*\(\s*['\"]([^'\"]*)['\"]", re.M)
+
+
+def _fallback(p: _PyProject, b: _PyBuilder) -> None:
+    for mod in p.modules.values():
+        if mod.tree is not None:
+            continue
+        for m in _FALLBACK.finditer(mod.src):
+            method = m.group(2).upper() if m.group(2) not in ("route", "api_route") else "ANY"
+            line = mod.src.count("\n", 0, m.start()) + 1
+            path = m.group(3)
+            b.out.append(Entrypoint(
+                id=f"{method} {path}", kind="http", method=method, path=path, framework="python", file=mod.path, line=line,
+                end_line=line, handler=None, authn="unknown", authn_evidence=["file could not be parsed"], authz="unknown",
+                authz_evidence=["file could not be parsed"], tags=sorted(set(path_tags(path, method, p.config))),
+            ))
+
+
+def extract_py(files: FileSet, config: Config) -> PyResult:
+    p = _PyProject(files, config)
+    b = _PyBuilder(p)
+    settings = _settings(p)
+    _web_routes(p, b)
+    _django(p, b, settings)
+    _fallback(p, b)
+    seen: Set[str] = set()
+    eps: List[Entrypoint] = []
+    for ep in b.out:
+        key = f"{ep.id}@{ep.file}:{ep.line}"
+        if key in seen:
+            continue
+        seen.add(key)
+        eps.append(ep)
+    eps.sort(key=lambda e: (e.file, e.line, e.id))
+    return PyResult(entrypoints=eps, parse_errors=list(p.errors), settings=settings, modules=p.modules, notes=list(p.notes),
+                    unread_routes=p.unread_routes)
+

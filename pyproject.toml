@@ -1,0 +1,157 @@
+[build-system]
+requires = ["hatchling>=1.21", "hatch-fancy-pypi-readme>=24.1"]
+build-backend = "hatchling.build"
+
+[project]
+name = "permiscope"
+version = "0.4.2"
+description = "Local-first authentication, authorization, and agent/MCP access reviewer for codebases."
+dynamic = ["readme"]
+license = "Apache-2.0"
+requires-python = ">=3.9"
+authors = [{ name = "Permit.io", email = "support@permit.io" }]
+keywords = ["security", "authorization", "authentication", "sast", "mcp", "ai-agents", "code-review", "compliance"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/permitio/permiscope"
+Documentation = "https://permiscope.permit.io/docs/"
+Source = "https://github.com/permitio/permiscope"
+Changelog = "https://github.com/permitio/permiscope/blob/main/CHANGELOG.md"
+Issues = "https://github.com/permitio/permiscope/issues"
+"Permit.io" = "https://www.permit.io"
+
+[project.scripts]
+permiscope = "permiscope.cli:main"
+
+# Developer tools: exact versions here, hashes in uv.lock. The published package has no dependencies. The build backend
+# is listed so that releases build with these copies (python -m build --no-isolation).
+[dependency-groups]
+dev = [
+  "build==1.6.1",
+  "coverage==7.18.0",
+  "hatch-fancy-pypi-readme==25.1.0",
+  "hatchling==1.33.0",
+  "prek==0.6.0",
+  "ruff==0.17.6",
+  "shellcheck-py==0.11.0.1",
+  "skills-ref==0.1.1",
+  "twine==7.0.0",
+  "typos==1.53.0",
+  "uv==0.13.9",
+  "zizmor==1.33.1",
+]
+
+[tool.uv]
+required-version = ">=0.12.19"
+# The engine runs from the checkout, so the tools' environment never installs the package.
+package = false
+# Take a release only once it has been public for a week.
+exclude-newer = "7 days"
+
+[tool.uv.dependency-groups]
+dev = { requires-python = ">=3.13" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["plugins/permiscope/skills/permiscope/scripts/permiscope"]
+
+[tool.hatch.build.targets.sdist]
+# Anchored: unanchored names match at any depth, which pulled in every README.md and LICENSE under site/ and examples/.
+include = ["/plugins/permiscope/skills/permiscope/scripts/permiscope", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+# PyPI renders the README without the repository around it, so relative links become absolute.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)([^)\s]+)\)'
+replacement = '](https://github.com/permitio/permiscope/blob/main/\1)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'href="(?!https?://|#)([^"]+)"'
+replacement = 'href="https://github.com/permitio/permiscope/blob/main/\1"'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'src="(?!https?://)([^"]+)"'
+replacement = 'src="https://raw.githubusercontent.com/permitio/permiscope/main/\1"'
+
+[tool.ruff]
+target-version = "py39"
+# examples/ holds intentionally vulnerable apps that the evaluation scans; leave them as written.
+extend-exclude = ["examples"]
+
+[tool.ruff.lint]
+select = [
+  "A", "ASYNC", "B", "E4", "E7", "E9", "F", "FA", "G", "INT", "LOG", "PGH", "PLE", "PYI", "RSE", "S", "SLOT", "T10", "W",
+  "YTT",
+]
+# PYI034 asks for typing.Self, which Python 3.9's standard library does not have.
+ignore = ["PYI034"]
+
+# Violations older than the rules above. Fix one and remove its entry. The S rules are the security checks, so they are
+# ignored by file only: git calls (S603, S607), strings that look like a password or an address (S104, S105), asserts
+# (S101), and the tests' seeded randomness (S311).
+[tool.ruff.lint.per-file-ignores]
+".github/scripts/*.py" = ["S603", "S607"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/**" = ["B007"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/cli.py" = ["S603", "S607"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/extract_agents.py" = ["S104"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/files.py" = ["S101", "S603"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/redact.py" = ["S105"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/rules/authn.py" = ["S105"]
+"plugins/permiscope/skills/permiscope/scripts/permiscope/rules/mcp.py" = ["S105"]
+"scripts/calibrate.py" = ["S101"]
+"scripts/set_version.py" = ["S603", "S607"]
+"tests/**" = ["S101", "S105", "S311", "S603", "S607"]
+"tests/test_lexer.py" = ["E401", "E702"]
+
+[tool.typos.files]
+# Generated output, and reports that quote the scanned projects.
+extend-exclude = ["reports/", "site/public/", "site/src/data/", "site/package-lock.json", "uv.lock"]
+
+[tool.typos.type.py]
+# Raw strings hold regular expressions, whose stems look like misspellings; the other strings are made-up keys.
+extend-ignore-re = [
+  '''\b(?i:rf?|fr)"(?:[^"\\\n]|\\.)*"''',
+  '''\b(?i:rf?|fr)'(?:[^'\\\n]|\\.)*\'''',
+  '''"[A-Za-z0-9+/=]{16,}"''',
+  '''eyJ[\w.-]{10,}''',
+  '''"eyJ[\w.'-]{10,}''',
+]
+
+[tool.typos.default.extend-words]
+# Names, plurals such as ANDed and SHOULDs, and deliberate misspellings in tests; each maps to itself to be accepted.
+anc = "anc"
+ba = "ba"
+ded = "ded"
+exclud = "exclud"
+inh = "inh"
+ot = "ot"
+paht = "paht"
+pn = "pn"
+retriev = "retriev"
+secrety = "secrety"
+shoul = "shoul"
+unparseable = "unparseable"
+vally = "vally"

@@ -1,0 +1,54 @@
+{
+  "statuses": [
+    "Potential gap",
+    "Supported by observed evidence",
+    "Not verifiable from repository",
+    "Not applicable / scope-dependent"
+  ],
+  "frameworks": [
+    {
+      "name": "CCPA/CPRA",
+      "controls": 2
+    },
+    {
+      "name": "EU AI Act",
+      "controls": 1
+    },
+    {
+      "name": "GDPR",
+      "controls": 6
+    },
+    {
+      "name": "HIPAA",
+      "controls": 12
+    },
+    {
+      "name": "ISO/IEC 27001:2022",
+      "controls": 15
+    },
+    {
+      "name": "NIST AI RMF 1.0",
+      "controls": 4
+    },
+    {
+      "name": "NIST CSF 2.0",
+      "controls": 7
+    },
+    {
+      "name": "NIST SP 800-53",
+      "controls": 15
+    },
+    {
+      "name": "NIST SP 800-63B",
+      "controls": 1
+    },
+    {
+      "name": "PCI DSS v4.0.1",
+      "controls": 8
+    },
+    {
+      "name": "SOC 2",
+      "controls": 7
+    }
+  ]
+}

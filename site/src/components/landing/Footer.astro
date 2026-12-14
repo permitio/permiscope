@@ -1,0 +1,179 @@
+---
+import headerLogo from '../../assets/logo.svg?raw';
+
+// The mark masks by id, so the footer's copy needs its own.
+const logo = headerLogo.replaceAll('psh', 'psft');
+import { PERMIT_URL, REPO, VERSION, href, repoFile } from '../../lib/links';
+
+const year = new Date().getFullYear();
+const columns = [
+	{
+		title: 'Use it',
+		links: [
+			{ label: 'Quickstart', url: href('/docs/getting-started/quickstart/') },
+			{ label: 'Installation', url: href('/docs/getting-started/installation/') },
+			{ label: 'CLI reference', url: href('/docs/reference/cli/') },
+			{ label: 'Rule catalog', url: href('/docs/reference/rules/') },
+			{ label: 'GitHub Action', url: href('/docs/guides/ci-cd/') },
+		],
+	},
+	{
+		title: 'Understand it',
+		links: [
+			{ label: 'How it works', url: href('/docs/concepts/how-it-works/') },
+			{ label: 'Goldfish review', url: href('/docs/concepts/goldfish/') },
+			{ label: 'Agentic readiness', url: href('/docs/concepts/agentic-readiness/') },
+			{ label: 'MCP security', url: href('/docs/concepts/mcp-security/') },
+			{ label: 'Benchmarks', url: href('/docs/project/benchmarks/') },
+		],
+	},
+	{
+		title: 'The project',
+		links: [
+			{ label: 'Source on GitHub', url: REPO },
+			{ label: 'Changelog', url: href('/docs/project/changelog/') },
+			{ label: 'Privacy', url: href('/docs/project/privacy/') },
+			{ label: 'Security policy', url: repoFile('SECURITY.md') },
+			{ label: 'Contributing', url: href('/docs/project/contributing/') },
+		],
+	},
+];
+---
+
+<footer class="site-footer">
+	<div class="container site-footer__mast">
+		<a class="site-footer__brand" href={href('/')}>
+			<span class="site-footer__mark" set:html={logo} />
+			<span><span class="site-footer__permit">Permit</span> Permiscope</span>
+		</a>
+		<p>
+			Open-source review of authentication, authorization, and AI agent access, from the team at{' '}
+			<a href={PERMIT_URL} rel="noopener">Permit.io</a>.
+		</p>
+	</div>
+	<div class="container site-footer__grid">
+		{
+			columns.map((col) => (
+				<nav aria-label={col.title}>
+					<h2>{col.title}</h2>
+					<ul>
+						{col.links.map((l) => (
+							<li>
+								<a href={l.url}>{l.label}</a>
+							</li>
+						))}
+					</ul>
+				</nav>
+			))
+		}
+	</div>
+	<div class="container site-footer__legal">
+		<p>
+			© {year} Permit.io. Permit Permiscope {VERSION} is released under the Apache License 2.0. It performs static,
+			evidence-backed review and is not a penetration test, compliance audit, or certification.
+		</p>
+		<p>
+			<a href={href('/licenses/bricolage-grotesque-OFL.txt')}>Bricolage Grotesque</a>,{' '}
+			<a href={href('/licenses/manrope-OFL.txt')}>Manrope</a>, and{' '}
+			<a href={href('/licenses/ibm-plex-mono-OFL.txt')}>IBM Plex Mono</a> are used under the SIL Open Font License.
+		</p>
+	</div>
+</footer>
+
+<style>
+	.site-footer {
+		border-top: 1px solid var(--ps-ink-700);
+		background: var(--ps-ink-950);
+		padding-block: var(--ps-space-8) var(--ps-space-6);
+		color: var(--ps-text-muted);
+	}
+	.site-footer__mast {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6);
+		align-items: end;
+		padding-bottom: var(--ps-space-7);
+		border-bottom: 1px solid var(--ps-ink-700);
+	}
+	.site-footer__brand {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.9rem;
+		color: var(--ps-text);
+		font-family: var(--ps-font-display);
+		font-weight: 700;
+		font-size: clamp(2rem, 4.6vw, 3.6rem);
+		letter-spacing: -0.035em;
+		line-height: 1;
+	}
+	.site-footer__brand:hover {
+		color: #fff;
+	}
+	.site-footer__permit {
+		font-family: var(--ps-font-sans);
+		font-weight: 600;
+		color: var(--ps-text-dim);
+		letter-spacing: -0.02em;
+	}
+	.site-footer__mark :global(svg) {
+		width: clamp(40px, 5vw, 60px);
+		height: auto;
+	}
+	.site-footer__mast p {
+		margin: 0;
+		max-width: 44ch;
+		justify-self: end;
+	}
+	.site-footer__grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: var(--ps-space-6);
+		padding-block: var(--ps-space-7);
+	}
+	.site-footer h2 {
+		margin: 0 0 var(--ps-space-3);
+		font-family: var(--ps-font-sans);
+		font-size: 0.95rem;
+		font-weight: 700;
+		color: var(--ps-text);
+	}
+	.site-footer ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: var(--ps-space-2);
+	}
+	.site-footer nav a {
+		color: var(--ps-text-muted);
+		font-size: 0.95rem;
+	}
+	.site-footer nav a:hover {
+		color: #fff;
+	}
+	.site-footer__legal {
+		border-top: 1px solid var(--ps-ink-700);
+		padding-top: var(--ps-space-5);
+		font-size: 0.85rem;
+		color: var(--ps-text-dim);
+	}
+	.site-footer__legal p {
+		margin: 0 0 var(--ps-space-2);
+		max-width: 90ch;
+	}
+	.site-footer__legal a {
+		color: var(--ps-text-muted);
+		text-decoration: underline;
+	}
+	@media (max-width: 760px) {
+		.site-footer__mast {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.site-footer__mast p {
+			justify-self: start;
+		}
+		.site-footer__grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+</style>

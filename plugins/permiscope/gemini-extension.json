@@ -1,0 +1,5 @@
+{
+  "name": "permiscope",
+  "version": "0.4.2",
+  "description": "Permiscope by Permit.io: review authentication, authorization, tenant isolation, and AI agent and MCP access in your codebase."
+}

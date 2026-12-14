@@ -1,0 +1,120 @@
+{
+  "app": "vulnerable-nextjs",
+  "expected": [
+    {
+      "rule": "PSC-AUTHZ-012",
+      "file": "app/api/documents/[id]/route.ts",
+      "contains": "export async function GET(",
+      "note": "GET /api/documents/:id relies only on middleware.ts; the handler never calls auth()."
+    },
+    {
+      "rule": "PSC-AUTHZ-012",
+      "file": "app/api/documents/[id]/route.ts",
+      "contains": "export async function DELETE(",
+      "note": "DELETE /api/documents/:id relies only on middleware.ts; the handler never calls auth()."
+    },
+    {
+      "rule": "PSC-AUTHZ-012",
+      "file": "app/api/documents/route.ts",
+      "contains": "export async function GET(",
+      "note": "GET /api/documents relies only on middleware.ts."
+    },
+    {
+      "rule": "PSC-AUTHZ-012",
+      "file": "app/api/documents/route.ts",
+      "contains": "export async function POST(",
+      "note": "POST /api/documents relies only on middleware.ts."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "app/actions/documents.ts",
+      "contains": "export async function updateDocument(",
+      "note": "Server action is a public POST endpoint and never checks the session (createDocument in the same file does)."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "app/actions/documents.ts",
+      "contains": "export async function deleteDocument(",
+      "note": "Server action deletes documents without checking the session; the page-level auth() check does not cover it."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/api/documents/[id]/route.ts",
+      "contains": "prisma.document.findUnique(",
+      "note": "Loads any document by params.id with no workspace or ownership check."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/api/documents/[id]/route.ts",
+      "contains": "prisma.document.delete(",
+      "note": "Deletes any document by params.id with no workspace or ownership check."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/actions/documents.ts",
+      "contains": "prisma.document.update(",
+      "note": "updateDocument writes any document by the client-supplied id."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/actions/documents.ts",
+      "contains": "prisma.document.delete(",
+      "note": "deleteDocument deletes any document by the client-supplied id."
+    },
+    {
+      "rule": "PSC-AUTHZ-002",
+      "file": "app/api/documents/route.ts",
+      "contains": "prisma.document.findMany(",
+      "note": "Lists documents from every workspace."
+    },
+    {
+      "rule": "PSC-AUTHZ-004",
+      "file": "app/api/documents/route.ts",
+      "contains": "prisma.document.create(",
+      "note": "The parsed request body is passed straight to data, so callers choose workspaceId and authorId."
+    },
+    {
+      "rule": "PSC-AUTHN-020",
+      "file": "package.json",
+      "contains": "\"next\": \"14.1.0\"",
+      "note": "next 14.1.0 is affected by CVE-2025-29927 (middleware bypass via x-middleware-subrequest; fixed in 14.2.25), and this app authenticates in middleware.ts."
+    },
+    {
+      "rule": "PSC-POLICY-003",
+      "file": "prisma/schema.prisma",
+      "contains": "role         String       @default(\"member\")",
+      "note": "Users join several workspaces through Membership, but the role lives on User, so an admin of one workspace is admin everywhere."
+    },
+    {
+      "rule": "PSC-POLICY-004",
+      "file": "app/actions/documents.ts",
+      "contains": "role: `document:${document.id}:${access}`",
+      "note": "Sharing a document mints a new role name per document, so the role table grows with the data."
+    },
+    {
+      "rule": "PSC-TOKEN-005",
+      "file": "lib/auth.ts",
+      "contains": "new SignJWT({})",
+      "note": "The session token stays valid after sign-out or a password reset until it expires."
+    }
+  ],
+  "allowed_extra": [
+    {
+      "rule": "PSC-LIFE-003",
+      "file": "*",
+      "note": "Accurate: the app keeps no audit trail."
+    },
+    {
+      "rule": "PSC-AUTHN-017",
+      "file": "app/api/auth/login/route.ts",
+      "contains": "export async function POST(request: Request)",
+      "note": "Accurate: sign-in is not rate-limited."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "app/api/documents/route.ts",
+      "contains": "prisma.document.findMany(",
+      "note": "Accurate: no page size."
+    }
+  ]
+}

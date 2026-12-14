@@ -1,0 +1,404 @@
+{
+  "fitted": "2026-12-14",
+  "judged_findings": 221,
+  "repositories": 25,
+  "real_findings": 55,
+  "population_findings": 485,
+  "population_base_rate": 0.184,
+  "example_findings": 155,
+  "example_weight": 0.25,
+  "model": {
+    "penalty_rule": 3.0,
+    "penalty_other": 3.0,
+    "features": 172
+  },
+  "held_out": {
+    "auc_prior": 0.912,
+    "auc_with_screening": 0.916,
+    "brier_prior": 0.0856,
+    "brier_with_screening": 0.0855,
+    "log_loss_prior": 0.2821,
+    "log_loss_with_screening": 0.2821,
+    "auc_examples": null
+  },
+  "cutoff": 0.39,
+  "at_cutoff": {
+    "precision": 0.719,
+    "recall": 0.719,
+    "specificity": 0.937,
+    "f1": 0.719,
+    "balanced_accuracy": 0.828,
+    "kept_share": 0.184
+  },
+  "at_cutoff_nested": {
+    "precision": 0.604,
+    "recall": 0.685,
+    "specificity": 0.899,
+    "f1": 0.642,
+    "balanced_accuracy": 0.792,
+    "kept_share": 0.208
+  },
+  "at_cutoff_unweighted": {
+    "precision": 0.586,
+    "recall": 0.618,
+    "specificity": 0.855,
+    "f1": 0.602,
+    "balanced_accuracy": 0.737,
+    "kept_share": 0.262
+  },
+  "at_cutoff_examples_held_out": {
+    "precision": 1.0,
+    "recall": 0.961,
+    "specificity": 0.0,
+    "f1": 0.98,
+    "balanced_accuracy": 0.481,
+    "kept_share": 0.961
+  },
+  "balanced_accuracy_cutoff": 0.1,
+  "at_balanced_accuracy_cutoff": {
+    "precision": 0.396,
+    "recall": 0.983,
+    "specificity": 0.662,
+    "f1": 0.564,
+    "balanced_accuracy": 0.823,
+    "kept_share": 0.456
+  },
+  "curve": [
+    {
+      "cutoff": 0.05,
+      "real_world": {
+        "precision": 0.278,
+        "recall": 1.0,
+        "f1": 0.435
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    {
+      "cutoff": 0.1,
+      "real_world": {
+        "precision": 0.396,
+        "recall": 0.983,
+        "f1": 0.564
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    {
+      "cutoff": 0.15,
+      "real_world": {
+        "precision": 0.438,
+        "recall": 0.871,
+        "f1": 0.583
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    {
+      "cutoff": 0.2,
+      "real_world": {
+        "precision": 0.477,
+        "recall": 0.831,
+        "f1": 0.607
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.994,
+        "f1": 0.997
+      }
+    },
+    {
+      "cutoff": 0.25,
+      "real_world": {
+        "precision": 0.504,
+        "recall": 0.764,
+        "f1": 0.607
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.994,
+        "f1": 0.997
+      }
+    },
+    {
+      "cutoff": 0.3,
+      "real_world": {
+        "precision": 0.55,
+        "recall": 0.742,
+        "f1": 0.632
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.994,
+        "f1": 0.997
+      }
+    },
+    {
+      "cutoff": 0.35,
+      "real_world": {
+        "precision": 0.607,
+        "recall": 0.73,
+        "f1": 0.663
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.994,
+        "f1": 0.997
+      }
+    },
+    {
+      "cutoff": 0.4,
+      "real_world": {
+        "precision": 0.718,
+        "recall": 0.685,
+        "f1": 0.701
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.961,
+        "f1": 0.98
+      }
+    },
+    {
+      "cutoff": 0.45,
+      "real_world": {
+        "precision": 0.722,
+        "recall": 0.584,
+        "f1": 0.646
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.942,
+        "f1": 0.97
+      }
+    },
+    {
+      "cutoff": 0.5,
+      "real_world": {
+        "precision": 0.754,
+        "recall": 0.584,
+        "f1": 0.658
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.89,
+        "f1": 0.942
+      }
+    },
+    {
+      "cutoff": 0.55,
+      "real_world": {
+        "precision": 0.773,
+        "recall": 0.573,
+        "f1": 0.658
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.794,
+        "f1": 0.885
+      }
+    },
+    {
+      "cutoff": 0.6,
+      "real_world": {
+        "precision": 0.806,
+        "recall": 0.562,
+        "f1": 0.662
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.697,
+        "f1": 0.821
+      }
+    },
+    {
+      "cutoff": 0.65,
+      "real_world": {
+        "precision": 0.817,
+        "recall": 0.551,
+        "f1": 0.658
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.555,
+        "f1": 0.714
+      }
+    },
+    {
+      "cutoff": 0.7,
+      "real_world": {
+        "precision": 0.818,
+        "recall": 0.506,
+        "f1": 0.625
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.432,
+        "f1": 0.604
+      }
+    },
+    {
+      "cutoff": 0.75,
+      "real_world": {
+        "precision": 0.824,
+        "recall": 0.315,
+        "f1": 0.455
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.323,
+        "f1": 0.488
+      }
+    },
+    {
+      "cutoff": 0.8,
+      "real_world": {
+        "precision": 0.833,
+        "recall": 0.281,
+        "f1": 0.42
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.219,
+        "f1": 0.36
+      }
+    },
+    {
+      "cutoff": 0.85,
+      "real_world": {
+        "precision": 0.815,
+        "recall": 0.247,
+        "f1": 0.379
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.155,
+        "f1": 0.268
+      }
+    },
+    {
+      "cutoff": 0.9,
+      "real_world": {
+        "precision": 0.5,
+        "recall": 0.034,
+        "f1": 0.063
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.09,
+        "f1": 0.166
+      }
+    },
+    {
+      "cutoff": 0.95,
+      "real_world": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "examples": {
+        "precision": 1.0,
+        "recall": 0.006,
+        "f1": 0.013
+      }
+    }
+  ],
+  "by_category": {
+    "agentic": {
+      "findings": 21,
+      "precision": 0.0
+    },
+    "authentication": {
+      "findings": 200,
+      "precision": 0.155
+    },
+    "authorization": {
+      "findings": 206,
+      "precision": 0.218
+    },
+    "lifecycle": {
+      "findings": 15,
+      "precision": 0.867
+    },
+    "mcp": {
+      "findings": 4,
+      "precision": 0.0
+    },
+    "policy": {
+      "findings": 39,
+      "precision": 0.0
+    }
+  },
+  "examples": {
+    "expected_findings": 155,
+    "recall_at_cutoff": 0.994,
+    "median_probability": 0.741,
+    "unexpected_above_cutoff": 0,
+    "secure_twin_findings_above_cutoff": 0
+  },
+  "reviews": {
+    "reviewed_findings": 96,
+    "real_findings": 35,
+    "repositories": 25,
+    "verdicts": {
+      "confirmed": {
+        "findings": 30,
+        "real": 28
+      },
+      "dismissed": {
+        "findings": 46,
+        "real": 0
+      },
+      "intended": {
+        "findings": 10,
+        "real": 0
+      },
+      "likely": {
+        "findings": 10,
+        "real": 7
+      }
+    },
+    "uses_verdict": false,
+    "log_loss_combined": {
+      "without_verdict": 0.1333,
+      "with_verdict": 0.1426
+    },
+    "auc_engine": 0.642,
+    "auc_reviewer": 0.99,
+    "auc_combined": 0.985,
+    "at_cutoff_engine": {
+      "precision": 0.533,
+      "recall": 0.457,
+      "specificity": 0.77,
+      "f1": 0.492,
+      "balanced_accuracy": 0.614,
+      "kept_share": 0.312
+    },
+    "at_cutoff_reviewer": {
+      "precision": 0.875,
+      "recall": 1.0,
+      "specificity": 0.918,
+      "f1": 0.933,
+      "balanced_accuracy": 0.959,
+      "kept_share": 0.417
+    },
+    "at_cutoff_combined": {
+      "precision": 0.875,
+      "recall": 1.0,
+      "specificity": 0.918,
+      "f1": 0.933,
+      "balanced_accuracy": 0.959,
+      "kept_share": 0.417
+    },
+    "combined_best_cutoff": 0.28
+  }
+}

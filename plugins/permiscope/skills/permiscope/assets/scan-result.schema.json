@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/permitio/permiscope/main/plugins/permiscope/skills/permiscope/assets/scan-result.schema.json",
+  "title": "Permiscope ScanResult",
+  "type": "object",
+  "required": ["schema_version", "tool", "root", "scanned_at", "findings", "coverage"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "root": { "type": "string" },
+    "scanned_at": { "type": "string" },
+    "inventory": { "type": "object" },
+    "entrypoints": { "type": "array" },
+    "mcp_servers": { "type": "array" },
+    "signals": { "type": "object" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "probability": {
+            "description": "Calibrated probability that the finding is real and worth a developer's attention, from judged real-world scans and the example corpus. Null when unscored (a result saved by an older version).",
+            "anyOf": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "null" }]
+          },
+          "screening": {
+            "description": "Context the scan found that argues against the finding (effect 'against') or suggests it is deliberate (effect 'intent'). Already folded into probability.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["key", "effect", "detail"],
+              "properties": {
+                "key": { "type": "string", "minLength": 1 },
+                "effect": { "enum": ["against", "intent"] },
+                "detail": { "type": "string" }
+              }
+            }
+          },
+          "review": {
+            "description": "A reviewer's verdict applied with --verdicts. combined merges the scan's probability with the reviewer's.",
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["verdict", "combined"],
+                "properties": {
+                  "verdict": { "enum": ["confirmed", "likely", "dismissed", "intended", "needs-runtime"] },
+                  "probability": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "null" }] },
+                  "combined": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "reviewer": { "type": "string" },
+                  "note": { "type": "string" }
+                }
+              },
+              { "type": "null" }
+            ]
+          }
+        }
+      }
+    },
+    "coverage": { "type": "object" },
+    "graph": { "type": "object" },
+    "compliance": { "type": "array" },
+    "posture": { "type": "array" },
+    "agentic_delta": { "type": "array" },
+    "calibration": {
+      "description": "The probability model behind findings[].probability. cutoff is the balanced threshold that --min-probability balanced applies.",
+      "type": "object",
+      "properties": {
+        "cutoff": { "type": "number", "minimum": 0, "maximum": 1 },
+        "fitted": { "type": "string" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,57 @@
+---
+import stacks from '../../data/stacks.json';
+
+interface Props {
+	view: 'extraction' | 'inventory';
+}
+
+const { view } = Astro.props;
+const e = stacks.extraction;
+const extraction = [
+	{ surface: 'HTTP (TypeScript / JavaScript)', items: e.http_js },
+	{ surface: 'HTTP (Python)', items: e.http_py },
+	{ surface: 'Agent tools (TypeScript / JavaScript)', items: e.agent_js },
+	{ surface: 'Agent tools (Python)', items: e.agent_py },
+	{ surface: 'MCP servers and tools', items: e.mcp },
+];
+---
+
+{
+	view === 'extraction' ? (
+		<table>
+			<thead>
+				<tr>
+					<th>Surface</th>
+					<th>Frameworks and SDKs</th>
+				</tr>
+			</thead>
+			<tbody>
+				{extraction.map((row) => (
+					<tr>
+						<td>{row.surface}</td>
+						<td>{row.items.join(', ')}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	) : (
+		<table>
+			<thead>
+				<tr>
+					<th>Category</th>
+					<th>npm</th>
+					<th>PyPI</th>
+				</tr>
+			</thead>
+			<tbody>
+				{stacks.inventory.map((row) => (
+					<tr>
+						<td>{row.label}</td>
+						<td>{row.npm.length ? row.npm.join(', ') : '—'}</td>
+						<td>{row.pypi.length ? row.pypi.join(', ') : '—'}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}

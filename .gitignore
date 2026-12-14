@@ -1,0 +1,37 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Output from running Permiscope against this checkout. Commit reports under reports/ instead.
+.permiscope/
+permiscope.json
+permiscope.sarif
+permiscope-report.md
+goldfish.md
+goldfish-briefs/
+.superpowers/
+.DS_Store
+
+# Credentials. Source files may still be named after them.
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.tfstate*
+credentials*
+!credentials*.md
+!credentials*.mdx
+!credentials*.py
+!credentials*.ts
+!credentials*.js

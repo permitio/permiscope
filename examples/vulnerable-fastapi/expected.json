@@ -1,0 +1,265 @@
+{
+  "app": "vulnerable-fastapi",
+  "expected": [
+    {
+      "rule": "PSC-AUTHN-002",
+      "file": "app/sso.py",
+      "contains": "jwt.decode(",
+      "note": "python-jose jwt.decode() for partner SSO assertions passes no algorithms=, so the token header picks the algorithm (HS256 forgery with the public key, CVE-2026-85394)."
+    },
+    {
+      "rule": "PSC-AUTHN-020",
+      "file": "requirements.txt",
+      "contains": "python-jose",
+      "note": "python-jose==3.3.0 is affected by CVE-2026-85394 (unrestricted algorithms, no fix) and CVE-2024-33663/CVE-2024-33664 (fixed in 3.4.0); the unrestricted decode in app/sso.py satisfies the jose-unrestricted-alg condition."
+    },
+    {
+      "rule": "PSC-AUTHN-003",
+      "file": "app/auth.py",
+      "contains": "options={\"verify_aud\": False}",
+      "note": "Main access-token verification disables audience validation, although tokens are minted with aud=acme-portal."
+    },
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "app/config.py",
+      "contains": "os.getenv(\"SECRET_KEY\", \"dev-secret\")",
+      "note": "HS256 signing secret falls back to a literal 'dev-secret' when SECRET_KEY is unset."
+    },
+    {
+      "rule": "PSC-AUTHN-005",
+      "file": "app/config.py",
+      "contains": "AKIAIOSFODNN7EXAMPLE",
+      "note": "AWS access key ID committed in source (AWS documentation example key), with the paired secret access key on the next line."
+    },
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "app/config.py",
+      "contains": "AWS_SECRET_ACCESS_KEY: str =",
+      "note": "The paired AWS secret access key is a literal default on the Settings class (AWS documentation example value)."
+    },
+    {
+      "rule": "PSC-AUTHN-009",
+      "file": "app/auth.py",
+      "contains": "hashlib.sha256(password.encode()).hexdigest()",
+      "note": "Passwords stored as unsalted single-round SHA-256."
+    },
+    {
+      "rule": "PSC-AUTHN-010",
+      "file": "app/deps.py",
+      "contains": "request.headers.get(\"X-User-Id\")",
+      "note": "get_current_user falls back to a client-supplied X-User-Id header when no bearer token is sent, so any caller can impersonate any user."
+    },
+    {
+      "rule": "PSC-AUTHN-010",
+      "file": "app/routers/admin.py",
+      "contains": "request.headers.get(\"X-Role\")",
+      "note": "Privilege taken from a client-controllable X-Role header."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "app/routers/records.py",
+      "contains": "@router.delete(\"/{record_id}\"",
+      "note": "DELETE /records/{record_id} has no get_current_user dependency while every sibling route does; unauthenticated callers can delete medical records."
+    },
+    {
+      "rule": "PSC-AUTHN-014",
+      "file": "app/lab_client.py",
+      "contains": "verify=False",
+      "note": "TLS certificate verification disabled when sending PHI to the lab-results service."
+    },
+    {
+      "rule": "PSC-AUTHN-015",
+      "file": "app/deps.py",
+      "contains": "x_api_key == settings.LAB_API_KEY",
+      "note": "Lab callback API key compared with == instead of hmac.compare_digest."
+    },
+    {
+      "rule": "PSC-AUTHN-016",
+      "file": "app/auth.py",
+      "contains": "jwt.encode(payload, SECRET_KEY, algorithm=\"HS256\")",
+      "note": "Access tokens are issued without an exp claim and never expire."
+    },
+    {
+      "rule": "PSC-AUTHN-017",
+      "file": "*",
+      "contains": "",
+      "note": "POST /auth/login (and /auth/sso/callback) have no rate limiting or lockout; no rate-limit library is present."
+    },
+    {
+      "rule": "PSC-AUTHN-019",
+      "file": "app/main.py",
+      "contains": "allow_origins=[\"*\"]",
+      "note": "Starlette CORSMiddleware with allow_origins=['*'] and allow_credentials=True reflects any Origin with credentials."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/routers/records.py",
+      "contains": "record = db.get(Record, record_id)",
+      "note": "GET /records/{record_id} authenticates the caller but loads any record by ID with no owner_id/org_id check (BOLA)."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/routers/records.py",
+      "contains": "db.query(Record).filter(Record.id == record_id)",
+      "note": "DELETE /records/{record_id} deletes any record by ID with no ownership check (co-occurs with the missing authentication)."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "app/routers/admin.py",
+      "contains": "target = db.get(User, user_id)",
+      "note": "Role-change endpoint loads any user by ID for any authenticated caller (co-occurs with the missing admin check)."
+    },
+    {
+      "rule": "PSC-AUTHZ-002",
+      "file": "app/routers/patients.py",
+      "contains": "db.query(Patient)",
+      "note": "GET /patients/ returns every patient in every organization; no org_id filter."
+    },
+    {
+      "rule": "PSC-AUTHZ-003",
+      "file": "app/routers/admin.py",
+      "contains": "@router.post(\"/users/{user_id}/role\"",
+      "note": "Admin role-change endpoint only depends on get_current_user (no require_admin), and writes User.role: any clinician can make themselves admin."
+    },
+    {
+      "rule": "PSC-AUTHZ-004",
+      "file": "app/routers/users.py",
+      "contains": "setattr(current_user, field, value)",
+      "note": "PATCH /users/me copies raw request JSON onto the User row, so callers can set role, org_id, is_active or hashed_password."
+    },
+    {
+      "rule": "PSC-AUTHZ-005",
+      "file": "app/routers/orgs.py",
+      "contains": "Patient.org_id == org_id",
+      "note": "GET /orgs/{org_id}/patients filters by the org_id path parameter without checking the caller belongs to that organization."
+    },
+    {
+      "rule": "PSC-AUTHZ-006",
+      "file": "app/routers/admin.py",
+      "contains": "request.headers.get(\"X-Role\") == \"admin\"",
+      "note": "Admin access to the cross-organization user list is granted when the client sends X-Role: admin."
+    },
+    {
+      "rule": "PSC-AUTHZ-008",
+      "file": "app/routers/users.py",
+      "contains": "@router.get(\"/me\")",
+      "note": "GET /users/me returns the ORM User (including hashed_password) without a response_model."
+    },
+    {
+      "rule": "PSC-MCP-001",
+      "file": "app/mcp_server.py",
+      "contains": "mcp.run(transport=\"streamable-http\")",
+      "note": "FastMCP served over streamable HTTP with no token_verifier/auth; tools include record deletion."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "app/mcp_server.py",
+      "contains": "@mcp.tool(title=\"Get patient record\")",
+      "note": "Reads PHI with no per-tool scope or permission check."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "app/mcp_server.py",
+      "contains": "@mcp.tool(title=\"Delete record\")",
+      "note": "Deletes records with no per-tool scope or permission check."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "app/mcp_server.py",
+      "contains": "@mcp.tool(title=\"Run SQL query\")",
+      "note": "Queries the whole database with no per-tool scope or permission check."
+    },
+    {
+      "rule": "PSC-MCP-005",
+      "file": "app/mcp_server.py",
+      "contains": "host=\"0.0.0.0\"",
+      "note": "MCP HTTP server bound to all interfaces with no Origin/Host validation."
+    },
+    {
+      "rule": "PSC-AGENT-001",
+      "file": "app/mcp_server.py",
+      "contains": "@mcp.tool(title=\"Delete record\")",
+      "note": "Destructive tool with no human approval step."
+    },
+    {
+      "rule": "PSC-AGENT-001",
+      "file": "app/agents/tools.py",
+      "contains": "@function_tool",
+      "note": "issue_refund moves money and is registered without needs_approval."
+    },
+    {
+      "rule": "PSC-AGENT-002",
+      "file": "app/agents/tools.py",
+      "contains": "@function_tool",
+      "note": "issue_refund uses the platform-wide STRIPE_SECRET_KEY rather than a credential scoped to the requesting user."
+    },
+    {
+      "rule": "PSC-AGENT-002",
+      "file": "app/agents/tools.py",
+      "contains": "@tool",
+      "note": "lookup_patient connects with DB_ADMIN_URL (admin database credential) on behalf of any user of the assistant."
+    },
+    {
+      "rule": "PSC-AGENT-003",
+      "file": "app/mcp_server.py",
+      "contains": "@mcp.tool(title=\"Run SQL query\")",
+      "note": "run_sql executes model-supplied SQL text via text(query)."
+    },
+    {
+      "rule": "PSC-AGENT-004",
+      "file": "app/mcp_server.py",
+      "contains": "record = db.get(Record, record_id)",
+      "note": "get_patient_record loads any record by model-supplied ID with no user or org scoping."
+    },
+    {
+      "rule": "PSC-AGENT-004",
+      "file": "app/mcp_server.py",
+      "contains": "delete(Record).where(Record.id == record_id)",
+      "note": "delete_record deletes any record by model-supplied ID with no user or org scoping."
+    },
+    {
+      "rule": "PSC-AGENT-005",
+      "file": "app/mcp_server.py",
+      "contains": "mcp = FastMCP(",
+      "note": "Lethal trifecta on one server: fetch_url (untrusted content) + get_patient_record/run_sql (private data) + send_message (external communication), plus untrusted input alongside a destructive tool without approval."
+    },
+    {
+      "rule": "PSC-LIFE-001",
+      "file": "*",
+      "contains": "",
+      "note": "Tests only cover happy paths; none assert 401/403 for unauthenticated or cross-tenant access."
+    },
+    {
+      "rule": "PSC-LIFE-003",
+      "file": "*",
+      "contains": "",
+      "note": "No audit trail for record deletion, role changes, refunds or PHI reads."
+    },
+    {
+      "rule": "PSC-TOKEN-001",
+      "file": "app/auth.py",
+      "contains": "return jwt.encode(payload, SECRET_KEY",
+      "note": "The never-expiring access token embeds the user's role, so a demoted clinician keeps the old role in every token."
+    },
+    {
+      "rule": "PSC-TOKEN-005",
+      "file": "app/auth.py",
+      "contains": "jwt.encode(payload, SECRET_KEY",
+      "note": "Access tokens cannot be ended before they expire: no token version, deny-list, or session store."
+    }
+  ],
+  "allowed_extra": [
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "app/routers/admin.py",
+      "contains": "select(User).order_by(",
+      "note": "Accurate: no page size."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "app/routers/patients.py",
+      "contains": "db.query(Patient).order_by(",
+      "note": "Accurate: no page size."
+    }
+  ]
+}

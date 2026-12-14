@@ -1,0 +1,168 @@
+{
+  "app": "vulnerable-flask",
+  "expected": [
+    {
+      "rule": "PSC-AUTHN-001",
+      "file": "expenses/auth.py",
+      "contains": "\"verify_signature\": False",
+      "note": "POST /auth/sso/session decodes the browser-supplied ID token without checking its signature, so anyone can sign in as any email."
+    },
+    {
+      "rule": "PSC-AUTHN-013",
+      "file": "expenses/auth.py",
+      "contains": "\"grant_type\": \"password\"",
+      "note": "The mobile sign-in uses the OAuth resource-owner password grant: the API handles SSO passwords and SSO MFA is bypassed."
+    },
+    {
+      "rule": "PSC-AUTHN-017",
+      "file": "expenses/auth.py",
+      "contains": "@bp.post(\"/login\")",
+      "note": "Password sign-in (local and SSO password grant) has no rate limit or lockout."
+    },
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "expenses/config.py",
+      "contains": "SECRET_KEY = os.environ.get(\"SECRET_KEY\", \"acme-expenses-dev\")",
+      "note": "Flask signs session cookies with SECRET_KEY; a deployment without the variable uses a value anyone with the code knows."
+    },
+    {
+      "rule": "PSC-AUTHN-006",
+      "file": "expenses/config.py",
+      "contains": "SESSION_COOKIE_SECURE = False",
+      "note": "The session cookie is also sent over plain HTTP."
+    },
+    {
+      "rule": "PSC-AUTHN-007",
+      "file": "expenses/config.py",
+      "contains": "WTF_CSRF_ENABLED = False",
+      "note": "CSRF protection is off for a cookie-authenticated API."
+    },
+    {
+      "rule": "PSC-AUTHN-019",
+      "file": "expenses/__init__.py",
+      "contains": "CORS(app, supports_credentials=True)",
+      "note": "Flask-CORS defaults to every origin; with credentials, any website can call the API as the signed-in user."
+    },
+    {
+      "rule": "PSC-AUTHN-009",
+      "file": "expenses/models.py",
+      "contains": "self.password_hash = hashlib.sha256(",
+      "note": "Passwords are stored as unsalted SHA-256."
+    },
+    {
+      "rule": "PSC-AUTHN-009",
+      "file": "expenses/models.py",
+      "contains": "return self.password_hash == hashlib.sha256(",
+      "note": "Password verification uses the same unsalted SHA-256."
+    },
+    {
+      "rule": "PSC-AUTHZ-004",
+      "file": "expenses/api.py",
+      "contains": "Expense(**data,",
+      "note": "POST /api/expenses passes the JSON body to the model, so an employee can create an expense with status=approved."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "expenses/api.py",
+      "contains": "def get_expense(expense_id):",
+      "note": "GET /api/expenses/<id> returns any employee's expense (Expense.query.get_or_404 with no owner or team check)."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "expenses/api.py",
+      "contains": "@bp.post(\"/expenses/<int:expense_id>/receipt\")",
+      "note": "The receipt upload has no @login_required; anyone can attach files to any expense and trigger the assistant."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "expenses/api.py",
+      "contains": "def upload_receipt(expense_id):",
+      "note": "The receipt upload loads any expense by ID and overwrites its fields."
+    },
+    {
+      "rule": "PSC-AUTHZ-009",
+      "file": "expenses/policy.py",
+      "contains": "return True",
+      "note": "can_approve returns True when OPA is unreachable, so an outage approves every expense."
+    },
+    {
+      "rule": "PSC-AUTHZ-005",
+      "file": "expenses/reports.py",
+      "contains": "Expense.query.filter_by(team_id=team_id)",
+      "note": "Any employee can read any team's expense report by changing team_id."
+    },
+    {
+      "rule": "PSC-AUTHZ-003",
+      "file": "expenses/admin.py",
+      "contains": "@bp.post(\"/users/<int:user_id>/role\")",
+      "note": "Any signed-in user can make themselves (or anyone) finance or admin."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "expenses/admin.py",
+      "contains": "user = db.get_or_404(User, user_id)",
+      "note": "The role change loads any user by ID with no admin check."
+    },
+    {
+      "rule": "PSC-AGENT-006",
+      "file": "expenses/assistant.py",
+      "contains": "permission_mode=\"bypassPermissions\"",
+      "note": "The receipt assistant reads untrusted uploads with permission checks bypassed, so a prompt-injected receipt can run any tool."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "expenses/api.py",
+      "contains": "Expense.query.filter_by(owner_id=current_user.id)",
+      "note": "GET /api/expenses returns every expense the employee ever filed, with no page size."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "expenses/reports.py",
+      "contains": "Expense.query.filter_by(team_id=team_id)",
+      "note": "The team report returns every matching expense with no page size."
+    },
+    {
+      "rule": "PSC-LIFE-002",
+      "file": "policies/expenses.rego",
+      "contains": "package expenses",
+      "note": "The approval policy has no _test.rego tests."
+    },
+    {
+      "rule": "PSC-LIFE-001",
+      "file": "expenses/api.py",
+      "contains": "def list_expenses():",
+      "note": "tests/test_api.py only covers the happy path; nothing asserts a 401/403 for another user's expense."
+    },
+    {
+      "rule": "PSC-LIFE-003",
+      "file": "expenses/admin.py",
+      "contains": "@bp.post(\"/users/<int:user_id>/role\")",
+      "note": "Approvals, role changes and sign-ins are not audited."
+    },
+    {
+      "rule": "PSC-TOKEN-002",
+      "file": "expenses/auth.py",
+      "contains": "token = jwt.encode(",
+      "note": "Mobile API tokens are valid for 90 days and cannot be revoked."
+    },
+    {
+      "rule": "PSC-TOKEN-007",
+      "file": "expenses/auth.py",
+      "contains": "**user.to_dict()",
+      "note": "The mobile token embeds the whole user dictionary (email, role, team), readable by anyone holding it and stale until expiry."
+    },
+    {
+      "rule": "PSC-TOKEN-008",
+      "file": "expenses/sso.py",
+      "contains": "claims.get(\"groups\", [])",
+      "note": "Finance access comes from the Entra groups claim, which Entra omits for users in more than 200 groups."
+    },
+    {
+      "rule": "PSC-TOKEN-005",
+      "file": "expenses/auth.py",
+      "contains": "jwt.encode(",
+      "note": "API tokens cannot be revoked before they expire."
+    }
+  ],
+  "allowed_extra": []
+}

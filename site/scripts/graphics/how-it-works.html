@@ -1,0 +1,88 @@
+<!doctype html>
+<!-- README "How it works" diagram. Rendered by scripts/render-graphics.mjs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="base.css">
+<script>document.documentElement.className = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+	.art { width: 1280px; padding: 40px 40px 36px; }
+	.flow { display: grid; grid-template-columns: 224px 34px 1fr 34px 262px 34px 252px; align-items: stretch; }
+	.box { border: 1px solid var(--line-2); border-radius: 16px; background: var(--panel); padding: 20px 20px 18px; display: flex; flex-direction: column; }
+	.box--engine { border-color: var(--line-2); }
+	.box--goldfish { border-color: var(--violet); }
+	.kicker { font: 600 14px/1 var(--sans); color: var(--dim); }
+	.box h3 { margin: 10px 0 0; font-family: var(--display); font-size: 22px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; }
+	.box p { margin: 8px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--muted); }
+	.list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 7px; }
+	.list li { font: 500 13px/1.3 var(--mono); color: var(--text); }
+	.list li::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 2px; background: var(--line-2); margin-right: 9px; vertical-align: 2px; }
+	.steps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+	.steps li { padding: 11px 12px; border-radius: 10px; background: var(--panel-2); }
+	.steps b { display: block; font-size: 15px; font-weight: 750; }
+	.steps span { display: block; margin-top: 3px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+	.foot { margin-top: auto; padding-top: 14px; font: 500 12.5px/1.3 var(--mono); color: var(--dim); }
+	.verdicts { display: grid; gap: 7px; margin-top: 16px; justify-items: start; }
+	.formats { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 9px; }
+	.formats li { display: flex; justify-content: space-between; gap: 10px; font-size: 14.5px; font-weight: 600; }
+	.formats code { font: 500 12.5px/1.6 var(--mono); color: var(--dim); }
+	.arrow { display: flex; align-items: center; justify-content: center; }
+	.arrow svg { width: 26px; height: 14px; }
+</style>
+</head>
+<body>
+<div class="art" id="art">
+	<div class="flow">
+		<section class="box">
+			<div class="kicker">Input</div>
+			<h3>Your codebase</h3>
+			<p>Read-only. Nothing is executed or installed.</p>
+			<ul class="list">
+				<li>routes and handlers</li>
+				<li>middleware and guards</li>
+				<li>queries and models</li>
+				<li>MCP servers</li>
+				<li>agent tools</li>
+				<li>dependencies</li>
+			</ul>
+		</section>
+		<div class="arrow"><svg viewBox="0 0 26 14"><path d="M0 7h22M17 1.5 23 7l-6 5.5" fill="none" stroke="var(--dim)" stroke-width="2"/></svg></div>
+		<section class="box box--engine">
+			<div class="kicker">Deterministic engine</div>
+			<h3>Reconstructs who can do what</h3>
+			<ol class="steps">
+				<li><b>Discover</b><span>Files, frameworks, auth libraries</span></li>
+				<li><b>Extract</b><span>Routes, actions, RPC, MCP and agent tools</span></li>
+				<li><b>Classify</b><span>AuthN and AuthZ evidence per entrypoint</span></li>
+				<li><b>Analyze</b><span>Rules, access graph, agentic delta</span></li>
+			</ol>
+			<div class="foot">offline · no dependencies · repeatable</div>
+		</section>
+		<div class="arrow"><svg viewBox="0 0 26 14"><path d="M0 7h22M17 1.5 23 7l-6 5.5" fill="none" stroke="var(--dim)" stroke-width="2"/></svg></div>
+		<section class="box box--goldfish">
+			<div class="kicker">Goldfish review</div>
+			<h3>A fresh reviewer tries to disprove it</h3>
+			<p>Each high-severity candidate goes to a subagent with no shared context, only a brief and a reading list.</p>
+			<div class="verdicts">
+				<span class="chip chip--high">confirmed</span>
+				<span class="chip chip--ok">dismissed</span>
+				<span class="chip chip--unknown">needs runtime</span>
+			</div>
+		</section>
+		<div class="arrow"><svg viewBox="0 0 26 14"><path d="M0 7h22M17 1.5 23 7l-6 5.5" fill="none" stroke="var(--dim)" stroke-width="2"/></svg></div>
+		<section class="box">
+			<div class="kicker">Output</div>
+			<h3>Findings cited to the line</h3>
+			<ul class="formats">
+				<li>Agent brief <code>agent</code></li>
+				<li>Markdown <code>md</code></li>
+				<li>Visual report <code>html</code></li>
+				<li>Code Scanning <code>sarif</code></li>
+				<li>Pipelines <code>json</code></li>
+			</ul>
+			<div class="foot">path:line · severity · fix</div>
+		</section>
+	</div>
+</div>
+</body>
+</html>

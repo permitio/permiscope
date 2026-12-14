@@ -1,0 +1,207 @@
+---
+/**
+ * Renders captured Permiscope terminal output with light syntax coloring.
+ * `compact` keeps headings, findings, locations, and posture; it drops prose, snippets, and next steps.
+ */
+interface Props {
+	text: string;
+	command?: string;
+	title?: string;
+	compact?: boolean;
+}
+
+const { text, command, title = 'Terminal', compact = false } = Astro.props;
+
+type Part = { t: string; c?: string };
+type Line = { parts: Part[]; c?: string };
+
+const RATING: Record<string, string> = {
+	'at-risk': 'bad',
+	'needs-attention': 'warn',
+	'no-issues-detected': 'good',
+	'insufficient-evidence': 'muted',
+	good: 'good',
+	partial: 'warn',
+	limited: 'bad',
+};
+
+const lines: Line[] = [];
+let footer = '';
+for (const raw of text.split('\n')) {
+	const trimmed = raw.trim();
+	if (compact && trimmed === 'Next steps') break;
+	const finding = raw.match(/^(\s+)(CRITICAL|HIGH|MEDIUM|LOW|INFO) (PSC-[A-Z]+-\d+) (.*)$/);
+	if (finding) {
+		lines.push({
+			parts: [
+				{ t: finding[1] },
+				{ t: finding[2], c: `sev-${finding[2].toLowerCase()}` },
+				{ t: ' ' },
+				{ t: finding[3], c: 'rule' },
+				{ t: ` ${finding[4]}` },
+			],
+		});
+		continue;
+	}
+	const heading = trimmed.match(/^(CRITICAL|HIGH|MEDIUM|LOW|INFO) \(\d+\)$/);
+	if (heading) {
+		lines.push({ parts: [{ t: raw }], c: `heading sev-${heading[1].toLowerCase()}` });
+		continue;
+	}
+	if (trimmed.startsWith('Posture:')) {
+		const parts: Part[] = [{ t: 'Posture: ', c: 'label' }];
+		trimmed
+			.slice('Posture: '.length)
+			.split(' · ')
+			.forEach((item, i) => {
+				const [area, rating] = item.split('=');
+				if (i) parts.push({ t: ' · ', c: 'muted' });
+				parts.push({ t: `${area}=` }, { t: rating, c: `rating-${RATING[rating] ?? 'muted'}` });
+			});
+		lines.push({ parts });
+		continue;
+	}
+	if (/^\s+\|/.test(raw)) {
+		if (!compact) lines.push({ parts: [{ t: raw }], c: 'snippet' });
+		continue;
+	}
+	if (/^\s+→/.test(raw)) {
+		if (!compact) lines.push({ parts: [{ t: raw }], c: 'fix' });
+		continue;
+	}
+	if (/^\s{4}\S+:\d+/.test(raw)) {
+		lines.push({ parts: [{ t: raw }], c: 'loc' });
+		continue;
+	}
+	if (/^\s{4}\S/.test(raw)) {
+		if (!compact) lines.push({ parts: [{ t: raw }], c: 'prose' });
+		continue;
+	}
+	if (compact && trimmed.startsWith('· Showing')) {
+		footer = trimmed.replace(/^·\s*/, '');
+		continue;
+	}
+	if (raw.startsWith('Permiscope ')) {
+		lines.push({ parts: [{ t: raw }], c: 'title' });
+		continue;
+	}
+	if (/^(Root|Inventory|Entrypoints):/.test(raw)) {
+		const idx = raw.indexOf(':');
+		lines.push({ parts: [{ t: raw.slice(0, idx + 1), c: 'label' }, { t: raw.slice(idx + 1) }] });
+		continue;
+	}
+	if (trimmed === 'No open findings.') {
+		lines.push({ parts: [{ t: raw }], c: 'good' });
+		continue;
+	}
+	lines.push({ parts: [{ t: raw }] });
+}
+if (compact && footer) {
+	lines.push({ parts: [{ t: '' }] });
+	lines.push({ parts: [{ t: footer }], c: 'muted' });
+}
+---
+
+<figure class="term">
+	<figcaption class="term__bar">{title}</figcaption>
+	<pre class="term__body" tabindex="0"><code>{command && <span class="term__cmd"><span class="term__prompt">$</span> {command}{'\n'}</span>}{lines.map((line) => <span class:list={['line', line.c]}>{line.parts.map((p) => (p.c ? <span class={p.c}>{p.t}</span> : p.t))}{'\n'}</span>)}</code></pre>
+</figure>
+
+<style>
+	.term {
+		margin: 0;
+		border-radius: 12px;
+		border: 1px solid var(--ps-ink-600, #252b50);
+		background: var(--ps-ink-950, #03050f);
+		overflow: hidden;
+		text-align: left;
+	}
+	.term__bar {
+		padding: 0.6rem 1.25rem;
+		border-bottom: 1px solid var(--ps-ink-700, #181d3c);
+		font-size: 0.78rem;
+		color: var(--ps-text-dim, #8a91ae);
+		font-family: var(--ps-font-mono, monospace);
+	}
+	.term__body {
+		margin: 0;
+		padding: 1.1rem 1.25rem 1.3rem;
+		font-family: var(--ps-font-mono, monospace);
+		font-size: 0.8rem;
+		line-height: 1.65;
+		color: #d6daea;
+		white-space: pre-wrap;
+		word-break: break-word;
+		overflow-x: auto;
+		background: transparent;
+		border: 0;
+	}
+	.term__body code {
+		font: inherit;
+		background: none;
+		padding: 0;
+		color: inherit;
+	}
+	.term__cmd {
+		color: #fff;
+	}
+	.term__prompt {
+		color: #8a91ae;
+		user-select: none;
+	}
+	.title {
+		color: #fff;
+		font-weight: 700;
+	}
+	.label {
+		color: #9aa1bd;
+	}
+	.heading {
+		font-weight: 700;
+	}
+	.rule {
+		color: #c7b5ff;
+	}
+	.loc {
+		color: #ffb27a;
+	}
+	.snippet,
+	.prose,
+	.muted {
+		color: #8a91ae;
+	}
+	.fix {
+		color: #8fe9bd;
+	}
+	.good,
+	.rating-good {
+		color: #5ee0a0;
+	}
+	.rating-bad {
+		color: #ff6b85;
+	}
+	.rating-warn {
+		color: #f5c542;
+	}
+	.rating-muted {
+		color: #a8afc8;
+	}
+	.sev-critical {
+		color: #ff5c7a;
+		font-weight: 700;
+	}
+	.sev-high {
+		color: #ff8841;
+		font-weight: 700;
+	}
+	.sev-medium {
+		color: #f5c542;
+		font-weight: 700;
+	}
+	.sev-low {
+		color: #5cb2ff;
+	}
+	.sev-info {
+		color: #9aa3bf;
+	}
+</style>

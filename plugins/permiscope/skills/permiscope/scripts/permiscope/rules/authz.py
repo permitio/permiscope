@@ -1,0 +1,1333 @@
+"""Authorization rules: PSC-AUTHZ-001 .. PSC-AUTHZ-012."""
+
+from __future__ import annotations
+
+import ast
+import re
+from bisect import bisect_left
+from collections import Counter
+from functools import lru_cache
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+from .. import lexer
+from ..extract_py import _call_name
+from ..model import DataOp, Entrypoint, Finding
+from ..signals import FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, SENSITIVE_MODEL, analyze_body, name_words
+from . import RuleMeta, ScanContext, py_function_at, rule
+from .common import (
+    CODE, MEMBER_QUERY, found_between, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
+    named_between, openers, py_lines_span, py_modules, request_entrypoints,
+)
+
+_SKIP_TAGS = {"webhook", "public-intent", "auth-flow"}
+_FUNCTION_LEVEL = ("role", "permission")
+
+
+def _meta(n: int, title: str, kind: str, severity: str, topics: str, standards: str, summary: str,
+          remediation: str, tests: Tuple[str, ...], verify: Tuple[str, ...] = ()) -> RuleMeta:
+    return RuleMeta(
+        id=f"PSC-AUTHZ-{n:03d}", title=title, category="authorization", kind=kind, severity=severity,
+        summary=summary, remediation=remediation, standards=tuple(standards.split()), topics=tuple(topics.split()),
+        tests=tests, verify=verify,
+    )
+
+
+def _names(eps: List[Entrypoint]) -> str:
+    ids = list(dict.fromkeys(e.id for e in eps))
+    return ", ".join(f"`{i}`" for i in ids[:5]) + (f" and {len(ids) - 5} more" if len(ids) > 5 else "")
+
+
+def _op_evidence(op: DataOp) -> str:
+    return f"line {op.line}: `{' '.join(op.text.split())[:90]}`"
+
+
+_VERBS = {"read": "reads", "list": "lists", "update": "modifies", "delete": "deletes", "create": "creates"}
+
+
+def _verbs(ops: List[DataOp]) -> str:
+    verbs = list(dict.fromkeys(_VERBS.get(op.op, "accesses") for op in ops))
+    return verbs[0] if len(verbs) == 1 else ", ".join(verbs[:-1]) + " and " + verbs[-1]
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-001 BOLA / IDOR
+# ---------------------------------------------------------------------------
+
+M001 = _meta(
+    1, "Object fetched by request-controlled ID without object-level authorization (BOLA/IDOR)", "vulnerability",
+    "high", "access-control", "cwe:639 cwe:862 asvs:8.2.2 api:API1",
+    "A record is loaded or changed by an ID from the request, and nothing checks that the caller may access that record.",
+    "Scope the query to the caller (`where: { id, orgId: user.orgId }` or `.filter(owner=request.user)`), or call an "
+    "instance-level check (`can(user, 'read', record)`, `permit.check(user, 'read', {type, key, tenant})`) before "
+    "returning or changing it. Return 404 rather than 403 so IDs cannot be probed.",
+    ("User A requesting user B's record by ID gets 404.", "User A cannot update or delete user B's record by ID."),
+)
+
+
+# A filter that only lets published or public records through decides what anyone may read.
+_VISIBLE = re.compile(r"(?i)\b(?:is_?)?(?:published|public|visible|listed)['\"]?\s*[:=]\s*(?:true|1)\b|"
+                      r"\b(?:status|visibility|state)['\"]?\s*[:=]\s*['\"](?:published|public|live|active|visible|listed)['\"]")
+_ASSIGN_VAR = re.compile(r"^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:await\s+)?")
+_EARLY_EXIT = re.compile(r"\b(?:throw|return|raise|abort)\b|\bnext\s*\(")
+_NEW_BLOCK = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|def|class)\b")
+
+
+def _post_fetch_visibility_guard(ctx: ScanContext, path: str, line: int) -> bool:
+    """True when the statements right after a read reject records that are not published/public."""
+    lines = ctx.code_lines(path)
+    if not (1 <= line <= len(lines)):
+        return False
+    var: Optional[str] = None
+    for idx in (line - 1, line - 2):
+        if 0 <= idx < len(lines):
+            m = _ASSIGN_VAR.match(lines[idx])
+            if m and m.group(1) not in ("return", "await", "if", "const", "let", "var"):
+                var = m.group(1)
+                break
+    if not var:
+        return False
+    v = re.escape(var)
+    neg_vis = re.compile(
+        rf"(?i)(?:!\s*{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\b"
+        rf"|\bnot\s+{v}\.(?:is_?)?(?:published|public|visible|listed)\b"
+        rf"|{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\s*(?:===?|==)\s*(?:false|0)\b"
+        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:!==?|!=)\s*['\"](?:published|public|live|active|visible|listed)['\"])"
+    )
+    pos_vis = re.compile(
+        rf"(?i)(?:{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\s*(?:===?|==)\s*(?:true|1)\b"
+        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:===?|==)\s*['\"](?:published|public|live|active|visible|listed)['\"])"
+    )
+    window = lines[line:min(len(lines), line + 12)]
+    for i, text in enumerate(window):
+        if _NEW_BLOCK.match(text):
+            break
+        if neg_vis.search(text):
+            tail = " ".join(window[i:min(len(window), i + 3)])
+            if _EARLY_EXIT.search(tail):
+                return True
+        if pos_vis.search(text) and re.search(r"\bif\b", text):
+            tail = " ".join(window[i:min(len(window), i + 4)])
+            if re.search(r"\breturn\b", tail):
+                return True
+    return False
+
+
+def _reads_public_content(ctx: ScanContext, eps: List[Entrypoint], ops: List[DataOp], owned: Set[str]) -> bool:
+    """Anonymous reads of a model that holds no sensitive data and is scoped to nobody elsewhere."""
+    return all(e.authn == "none" and e.method in ("GET", "HEAD", "QUERY") for e in eps) and all(
+        op.op in ("read", "list") and op.model and op.model not in owned
+        and not SENSITIVE_MODEL.search(op.model) and not ctx.schema.is_sensitive(op.model)
+        for op in ops
+    )
+
+
+def _reads_unowned_schema_model(ctx: ScanContext, eps: List[Entrypoint], ops: List[DataOp], owned: Set[str]) -> bool:
+    """Read-only access to a model explicitly defined in a schema without any user/tenant ownership."""
+    return all(e.method in ("GET", "HEAD", "QUERY") for e in eps) and all(
+        op.op in ("read", "list") and op.model and op.model not in owned
+        and not SENSITIVE_MODEL.search(op.model) and not ctx.schema.is_sensitive(op.model)
+        and ctx.schema.is_unowned(op.model)
+        for op in ops
+    )
+
+
+_TENANT_PATH_PARAM = re.compile(
+    r"(?i)/(?:workspaces?|orgs?|organi[sz]ations?|tenants?|teams?|projects?|accounts?|companies?)/"
+    r"(?:[:{<]\s*(?:[\w]+:)?|\(\?P<)([A-Za-z_]\w*)"
+)
+_TENANT_QUERY_FILTER = re.compile(
+    r"(?i)\b(?:workspace|org|organi[sz]ation|tenant|team|project|account|company)"
+    r"(?:__(?:slug|id|pk)|_?(?:id|Id|slug|Slug))\s*(?:=(?!=)|:)"
+)
+
+
+def _tenant_route_scoped(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> bool:
+    """True when a permission/role-guarded tenant route filters the query by its tenant/workspace/project scope."""
+    if ep.authz not in ("permission", "role"):
+        return False
+    if _TENANT_PATH_PARAM.search(ep.path or "") and _TENANT_QUERY_FILTER.search(op.text):
+        return True
+    return _route_parent_lookup(ctx, ep, op)
+
+
+_TENANT_SEGMENT = re.compile(
+    r"(?i)/(workspace|org|organi[sz]ation|tenant|team|project|account|compan(?:y|ie))s?/"
+    r"(?:[:{<]\s*(?:[\w]+:)?|\(\?P<)([A-Za-z_]\w*)"
+)
+_EVIDENCE_AT = re.compile(r"\(([^()]*?,\s*)?([\w./\-\[\]@]+\.(?:py|[cm]?[jt]sx?)):(\d+)\)")
+
+
+def _route_parent_lookup(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> bool:
+    """`Project.objects.get(id=project_id)` on `/projects/<project_id>/...`: the record is the route's own tenant
+    object, loaded by the route parameter that a guard of this route reads to decide the caller's access."""
+    model = "".join(name_words(op.model or ""))
+    for m in _TENANT_SEGMENT.finditer(ep.path or ""):
+        noun, param = re.sub(r"ie$", "y", m.group(1).lower()), m.group(2)
+        if re.sub(r"ies$", "y", model) not in (noun, noun + "s"):
+            continue
+        value = rf"(?:(?:self\.|view\.)?kwargs\s*(?:\.\s*get\s*\(|\[)\s*['\"]{re.escape(param)}['\"]|(?:req|request)\.params\.{re.escape(param)}\b|{re.escape(param)}\b)"
+        if not re.search(rf"(?i)\b(?:id|pk|slug|uuid|key)\w*\s*(?:=(?!=)|:)\s*{value}\s*[,)}}]", op.text):
+            continue
+        if _guard_reads(ctx, ep, param):
+            return True
+    return False
+
+
+def _guard_reads(ctx: ScanContext, ep: Entrypoint, param: str) -> bool:
+    """A check that the entrypoint's authorization evidence points at mentions the route parameter."""
+    name = re.compile(rf"(?<![\w$]){re.escape(param)}(?![\w$])")
+    for evidence in list(ep.authz_evidence) + list(ep.authn_evidence):
+        for m in _EVIDENCE_AT.finditer(evidence):
+            path, line = m.group(2), int(m.group(3))
+            lines = ctx.code_lines(path) if path in ctx.py_modules or path in ctx.js_files else []
+            if not lines:
+                continue
+            mod = ctx.py_modules.get(path)
+            fn = py_function_at(mod, line) if mod is not None and mod.tree is not None else None
+            end = getattr(fn, "end_lineno", None) or min(len(lines), line + 40)
+            if name.search("\n".join(lines[line - 1:end])):
+                return True
+    return False
+
+
+@rule(M001)
+def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
+    owned = {op.model for ep in request_entrypoints(ctx) for op in ep.data_ops if op.scoped and op.model}
+    groups: Dict[Tuple[str, int], List[Tuple[Entrypoint, DataOp]]] = {}
+    for ep in request_entrypoints(ctx):
+        tags = set(ep.tags)
+        if tags & _SKIP_TAGS or ("admin" in tags and ep.authz in _FUNCTION_LEVEL):
+            continue
+        for op in ep.data_ops:
+            op_file = op.file or ep.file
+            if ep.authz == "resource" and not op.unguarded_mutation:
+                continue
+            if not op.by_id or op.scoped or op.guarded or _tenant_route_scoped(ctx, ep, op):
+                continue
+            if op.op == "read" and (_VISIBLE.search(op.text) or _post_fetch_visibility_guard(ctx, op_file, op.line)):
+                continue
+            if any(o.by_id and o.scoped and o.model == op.model for o in ep.data_ops):
+                continue  # the same record was already loaded with a caller-scoped query
+            groups.setdefault((op_file, op.line), []).append((ep, op))
+    for (path, line), items in sorted(groups.items()):
+        eps = [ep for ep, _ in items]
+        ops = [op for _, op in items]
+        ep = eps[0]
+        authz = {e.authz for e in eps}
+        evidence = [_op_evidence(ops[0])]
+        assumptions = []
+        if authz & set(_FUNCTION_LEVEL):
+            confidence = "low"
+            evidence.append("function-level check present, not instance-level: " + "; ".join(ep.authz_evidence[:2]))
+        elif "unknown" in authz:
+            confidence = "low"
+            evidence.append("data access is delegated to code that could not be resolved")
+        elif "scoped-query" in authz:
+            confidence = "medium"
+        elif ctx.schema.has_rls(ops[0].model):
+            confidence = "low"
+            assumptions.append(f"PostgreSQL row-level security is enabled on `{ops[0].model}` in SQL migrations; "
+                               "verify that the policy covers this operation and database role.")
+        elif _reads_public_content(ctx, eps, ops, owned):
+            confidence = "low"
+            assumptions.append(f"Assumes `{ops[0].model}` records belong to a user or tenant; this is fine if they are "
+                               "public content.")
+        elif _reads_unowned_schema_model(ctx, eps, ops, owned):
+            confidence = "low"
+            assumptions.append(f"Schema defines `{ctx.schema.model_name(ops[0].model)}` with no user or tenant ownership "
+                               f"field; this is not a BOLA issue if `{ops[0].model}` is shared or catalog content.")
+        else:
+            confidence = "high" if ep.authn in ("enforced", "none") else "medium"
+        who = "anyone" if all(e.authn == "none" for e in eps) else "any signed-in user"
+        model = ops[0].model or "record"
+        message = (f"{_names(eps)} {_verbs(ops)} `{model}` by a request-supplied ID without checking that the caller may "
+                   f"access that record, so {who} can reach other users' or tenants' data by changing the ID.")
+        if any(op.op in ("update", "delete") for op in ops):
+            message += " This is state-changing: records can be modified or destroyed."
+        yield ctx.finding(M001, path, line, message, confidence=confidence, evidence=evidence, assumptions=assumptions,
+                          entrypoint=ep.id)
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-002 Collection not scoped to caller or tenant
+# ---------------------------------------------------------------------------
+
+M002 = _meta(
+    2, "Collection query not scoped to caller or tenant", "vulnerability", "high", "access-control data-minimisation",
+    "cwe:862 asvs:8.2.2 asvs:8.4.1 api:API1",
+    "A list endpoint returns records without filtering by the caller's tenant or ownership.",
+    "Filter every list query by the caller's tenant or ownership (`where: { orgId: user.orgId }`, "
+    "`.filter(org=request.user.org)`), or use a policy-aware filter (row-level security, `filterObjects`, query "
+    "scoping in the ORM layer) so new queries are scoped by default.",
+    ("A user in tenant A listing the collection sees no records from tenant B.",),
+)
+
+
+@rule(M002)
+def _authz_002(ctx: ScanContext) -> Iterator[Finding]:
+    for ep in request_entrypoints(ctx):
+        tags = set(ep.tags)
+        if ep.method not in ("GET", "ANY", "QUERY") and ep.kind != "server-action":
+            continue
+        if tags & _SKIP_TAGS or ep.authz in ("resource", "scoped-query") or ("admin" in tags and ep.authz in _FUNCTION_LEVEL):
+            continue
+        for op in ep.data_ops:
+            if (op.op != "list" or op.scoped or op.guarded or op.tenant_from_request
+                    or _tenant_route_scoped(ctx, ep, op)
+                    or not (SENSITIVE_MODEL.search(op.model or "") or ctx.schema.is_sensitive(op.model))):
+                continue
+            rls = ctx.schema.has_rls(op.model)
+            assumptions = (
+                [f"PostgreSQL row-level security is enabled on `{op.model}` in SQL migrations; "
+                 "verify that the policy covers this operation and database role."]
+                if rls else []
+            )
+            yield ctx.finding(
+                M002, op.file or ep.file, op.line,
+                f"`{ep.id}` lists `{op.model}` records without filtering by the caller's tenant or ownership, so every "
+                "caller sees every record across all tenants.",
+                confidence="low" if rls else ("high" if ep.authz == "none" else "low" if ep.authz in _FUNCTION_LEVEL else "medium"),
+                evidence=[_op_evidence(op)], assumptions=assumptions, entrypoint=ep.id,
+            )
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-003 Privileged operation without a role or permission check (BFLA)
+# ---------------------------------------------------------------------------
+
+M003 = _meta(
+    3, "Privileged operation without role or permission check (BFLA)", "vulnerability", "high", "privileged-access",
+    "cwe:862 asvs:8.2.1 api:API5",
+    "An admin or role-changing endpoint only requires a signed-in user.",
+    "Add a function-level check before the handler (`requireRole('admin')`, `Depends(require_admin)`, "
+    "`IsAdminUser`, `@Roles('admin')`) or, better, a permission check (`can(user, 'manage', 'User')`), and deny by "
+    "default for every route under the admin prefix.",
+    ("A non-admin user calling the endpoint gets 403.", "A user cannot change their own role."),
+)
+
+_ADMIN_SEGMENT = re.compile(r"(?i)(?:^|/)(?:admin|manage|management|staff|superuser|backoffice|sudo)(?:/|$|\b)")
+_ROLE_FIELD = re.compile(r"\b(?:role|roles|isAdmin|is_admin|permissions|is_superuser|is_staff|isSuperuser|isStaff)\b")
+_ROLE_ASSIGN = re.compile(r"\.\s*(?:role|roles|is_admin|isAdmin|is_superuser|is_staff|permissions)\s*=(?!=)")
+
+
+def _written_text(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> str:
+    """Source of the documents an update writes, without its filter and projection."""
+    f = ctx.js_files.get(op.file or ep.file)
+    spans = _documents(f, op) if f is not None else None
+    if spans is None:
+        return op.text
+    return "\n".join(f.code[a:b] for a, b in spans)
+
+
+@rule(M003)
+def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
+    for ep in request_entrypoints(ctx):
+        if ep.authn != "enforced" or ep.authz != "none":
+            continue
+        admin = "admin" in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+        writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
+            _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
+        if not (admin or writes_role):
+            continue
+        if writes_role:
+            message = (f"`{ep.id}` changes roles or privileges but only requires a signed-in user, so any user can grant "
+                       "themselves (or anyone) elevated access.")
+        else:
+            message = (f"`{ep.id}` is an admin operation but only requires a signed-in user; no role or permission check "
+                       "runs, so any user can call it.")
+        yield ctx.finding(M003, ep.file, ep.line, message, confidence="high" if admin else "medium",
+                          evidence=ep.authn_evidence[:2], entrypoint=ep.id)
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-004 Mass assignment
+# ---------------------------------------------------------------------------
+
+M004 = _meta(
+    4, "Request body mass-assigned into persistence", "vulnerability", "high", "access-control integrity",
+    "cwe:915 asvs:15.3.3 api:API3",
+    "The raw request body is written into a database record, so callers can set columns they should not control.",
+    "Parse the body with an allowlist schema (zod `.strict()`, Pydantic model with explicit fields, DRF serializer "
+    "with explicit `fields` and `read_only_fields`) and write only those fields; never pass `req.body` or "
+    "`**request.json()` to the ORM.",
+    ("Sending `role: 'admin'` (or another tenant's ID) in the body does not change that column.",),
+)
+
+_PRIV_MODEL = re.compile(r"(?i)user|account|member|profile|org|tenant|team|customer|employee|staff|role")
+_PRIV_FIELDS = re.compile(r"\b(role|roles|isAdmin|is_admin|is_superuser|is_staff|orgId|org_id|tenantId|tenant_id|ownerId|"
+                          r"owner_id|authorId|author_id|workspaceId|workspace_id|passwordHash|password_hash|hashed_password)\b")
+
+
+_JS_BODY = re.compile(
+    r"(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request)\s*\.\s*(?:json|formData)\s*\(\s*\)"
+    r"|c\s*\.\s*req\s*\.\s*(?:json|parseBody)\s*\(\s*\)|Object\s*\.\s*fromEntries\s*\(\s*(?:await\s+)?[\w$.]*[fF]ormData[\w$.()\s]*\))"
+    r"(?:\s*[?!]?\s*\.\s*[A-Za-z_$][\w$]*)*")
+_JS_COPIES = re.compile(r"(?:Object\s*\.\s*assign|(?:_|lodash)\s*\.\s*(?:assign|merge|extend|omit|clone\w*)|omit|merge|JSON\s*\.\s*parse"
+                        r"|structuredClone)\s*\(")
+# Positions of the written document among the arguments of each ORM method.
+_DOCUMENT_ARGS = {
+    "create": (0,), "createMany": (0,), "createManyAndReturn": (0,), "insert": (0,), "insertOne": (0,), "insertMany": (0,),
+    "bulkCreate": (0,), "values": (0,), "set": (0,), "save": (0,), "add": (0,), "upsert": (0, 1), "update": (0, 1),
+    "updateMany": (0, 1), "updateOne": (1,), "replaceOne": (1,), "findByIdAndUpdate": (1,), "findOneAndUpdate": (1,),
+    "findOneAndReplace": (1,),
+}
+_DOCUMENT_KEYS = {"data", "values", "set", "defaults", "create", "update", "document", "$set", "$setOnInsert"}
+_FILTER_KEYS = {"where", "select", "include", "orderBy", "returning"}
+_CHAINED = re.compile(r"\s*[?!]?\s*\.\s*([\w$]+)\s*\(")
+_NEW_RECORD = re.compile(r"\bnew\s+([A-Z][\w$]*)\s*\(")
+_ASSIGN_RECORD = re.compile(r"\bObject\s*\.\s*assign\s*\(|(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*set\s*\(")
+
+
+def _statement_end(skel: str, start: int) -> int:
+    """End of the expression that starts at ``start``: a ``;``, a comma, or a closing bracket at its own depth."""
+    depth, i = 0, start
+    while i < len(skel):
+        ch = skel[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if depth < 0 or (depth == 0 and ch in ",;"):
+            break
+        if depth == 0 and ch == "\n" and skel[start:i].strip() and not re.match(r"\s*(?:[.?:&|+=]|as\b)", skel[i:i + 80]):
+            break
+        i += 1
+    return i
+
+
+def _is_body(f: Any, start: int, end: int, depth: int = 0) -> bool:
+    """The expression is the request body, or an object the caller can put any field into."""
+    text = f.code[start:end]
+    lead = len(text) - len(text.lstrip())
+    awaited = re.match(r"\s*(?:await\s+)?", text)
+    start += max(lead, awaited.end() if awaited else 0)
+    text = re.sub(r"\s+(?:as|satisfies)\s+[\w$<>\[\].| ,]+$|!$", "", f.code[start:end].rstrip()).rstrip()
+    if not text or depth > 4:
+        return False
+    if text.startswith("(") and lexer.find_matching(f.skel, start) == start + len(text) - 1:
+        return _is_body(f, start + 1, start + len(text) - 1, depth + 1)
+    if _JS_BODY.fullmatch(text):
+        return True
+    fallback = re.match(r"([\w$.]+)\s*(?:\|\||\?\?)", text)
+    if fallback:
+        return _is_body(f, start, start + fallback.end(1), depth + 1)
+    if text.startswith("{"):
+        return any(f.code[a:b].lstrip().startswith("...")
+                   and _is_body(f, a + f.code[a:b].index("...") + 3, b, depth + 1)
+                   for a, b in lexer.split_args(f.skel, start, start + len(text) - 1))
+    copies = _JS_COPIES.match(text)
+    if copies:
+        open_idx = start + copies.end() - 1
+        return any(_is_body(f, a, b, depth + 1) for a, b in lexer.split_args(f.skel, open_idx, lexer.find_matching(f.skel, open_idx)))
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", text):
+        return _bound_to_body(f, text, start, depth)
+    return False
+
+
+_JS_ASSIGN = re.compile(r"(?<![\w$.])([\w$]+)(?=(\s*(?::[^=;\n]{1,200})?=(?![=>])))")
+_JS_DESTRUCTURE = re.compile(r"(?<![\w$.])\{([^{}]*)\}\s*(?::[^=;\n]{1,200})?=(?![=>])")
+
+
+@lru_cache(maxsize=64)
+def _assignments(skel: str) -> Dict[str, List[Tuple[int, int]]]:
+    """Each variable's assignments, destructured ones included, as ``(where, end of the equals sign)``."""
+    out: Dict[str, List[Tuple[int, int]]] = {}
+    for m in _JS_ASSIGN.finditer(skel):
+        out.setdefault(m.group(1), []).append((m.start(), m.end(2)))
+    for m in _JS_DESTRUCTURE.finditer(skel):
+        for piece in m.group(1).split(","):
+            name = re.search(r"([\w$]+)\s*(?:=.*)?$", piece, re.S)
+            if name:
+                out.setdefault(name.group(1), []).append((m.start(), m.end()))
+    for found in out.values():
+        found.sort()
+    return out
+
+
+def _bound_to_body(f: Any, name: str, offset: int, depth: int) -> bool:
+    """The last assignment of ``name`` before ``offset`` takes the body, the rest of it, or one of its properties."""
+    found = _assignments(f.skel).get(name, ())
+    i = bisect_left(found, (offset, 0)) - 1
+    if i < 0 or found[i][0] < js_scopes(f, offset)[-1][0]:
+        return False
+    return _is_body(f, found[i][1], _statement_end(f.skel, found[i][1]), depth + 1)
+
+
+def _written_parts(f: Any, start: int, end: int, depth: int = 0) -> List[Tuple[int, int]]:
+    """The spans of a document argument that are written: itself, or what it holds under ``data``, ``$set``, and
+    similar keys."""
+    text = f.code[start:end]
+    open_idx = start + len(text) - len(text.lstrip())
+    if f.skel[open_idx:open_idx + 1] != "{" or depth > 2:
+        return [(start, end)]
+    pieces = lexer.split_args(f.skel, open_idx, lexer.find_matching(f.skel, open_idx))
+    keys = [re.match(r"\s*['\"]?([\w$]+)['\"]?\s*(:?)", f.code[a:b]) for a, b in pieces]
+    containers = [(m, a, b) for m, (a, b) in zip(keys, pieces) if m and m.group(1) in _DOCUMENT_KEYS]
+    if containers or any(m and m.group(1) in _FILTER_KEYS for m in keys):
+        return [span for m, a, b in containers for span in _written_parts(f, a + m.end() if m.group(2) else a, b, depth + 1)]
+    return [(open_idx, end)]
+
+
+def _documents(f: Any, op: DataOp) -> Optional[List[Tuple[int, int]]]:
+    """Spans of the documents the statement behind ``op`` writes; None when the statement is not found."""
+    head = op.text[:op.text.find("(") + 1] if "(" in op.text else ""
+    call = re.compile(r"\s*".join(re.escape(t) for t in re.findall(r"[\w$]+|[^\w\s$]", head))) if head else None
+    start = f.lines.line_start(op.line)
+    end = f.skel.find("\n", start)
+    m = call.search(f.skel, start, (end if end >= 0 else len(f.skel)) + 2000) if call else None
+    if m is None or f.line(m.start()) != op.line:
+        return None
+    out: List[Tuple[int, int]] = []
+    open_idx = m.end() - 1
+    method = re.search(r"([\w$]+)\s*\($", m.group(0))
+    while method:
+        close = lexer.find_matching(f.skel, open_idx)
+        if close < 0:
+            break
+        spans = lexer.split_args(f.skel, open_idx, close)
+        for i in _DOCUMENT_ARGS.get(method.group(1), ()):
+            if i < len(spans):
+                out += _written_parts(f, *spans[i])
+        method = _CHAINED.match(f.skel, close + 1)
+        open_idx = method.end() - 1 if method else -1
+    return out
+
+
+def _op_writes_body(f: Any, op: DataOp) -> bool:
+    spans = _documents(f, op)
+    return op.raw_body if spans is None else any(_is_body(f, a, b) for a, b in spans)
+
+
+def _record_writes(f: Any) -> Iterator[Tuple[int, str]]:
+    """``new User(req.body)`` and ``Object.assign(user, req.body)`` followed by a save: ``(offset, record)``."""
+    for m, o, c in lexer.iter_calls(f.skel, _NEW_RECORD):
+        spans = lexer.split_args(f.skel, o, c)
+        if not spans or not _is_body(f, *spans[0]):
+            continue
+        before, end = f.skel[max(0, m.start() - 120):m.start()], js_scopes(f, m.start())[0][1]
+        var = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*(?:await\s+)?$", before)
+        if re.search(r"(?:save|persist|insert\w*|create)\s*\(\s*$", before) or re.match(r"\s*\)?\s*\.\s*save\s*\(", f.skel[c + 1:c + 40]) or (
+                var and _saved(f, var.group(1), c, end)):
+            yield m.start(), m.group(1)
+    for m, o, c in lexer.iter_calls(f.skel, _ASSIGN_RECORD):
+        spans = lexer.split_args(f.skel, o, c)
+        if m.group(1):
+            record, sources = m.group(1), spans
+        else:
+            record, sources = (f.code[slice(*spans[0])].strip() if spans else ""), spans[1:]
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", record) and any(_is_body(f, *s) for s in sources) and _saved(
+                f, record, c, js_scopes(f, m.start())[0][1]):
+            yield m.start(), record
+
+
+_SAVES_ITSELF = re.compile(r"(?<![\w$.])([\w$]+)(?=\s*\.\s*save\s*\()")
+_SAVES = re.compile(r"\b(?:save|persist)\s*\(\s*([\w$]+)\b")
+
+
+def _saved(f: Any, name: str, start: int, end: int) -> bool:
+    return any(last_named(pattern, f.skel, name, start, end) for pattern in (_SAVES_ITSELF, _SAVES))
+
+
+@lru_cache(maxsize=64)
+def _privileged_fields(code: str) -> List[str]:
+    return sorted(set(_PRIV_FIELDS.findall(code)))[:5]
+
+
+@rule(M004)
+def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
+    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str) -> Finding:
+        fields = _privileged_fields(ctx.code(ep.file if ep else path))
+        privileged = bool(_PRIV_MODEL.search(model) or _PRIV_MODEL.search(where) or fields)
+        extra = f" (this code base has fields such as {', '.join(f'`{x}`' for x in fields)})" if fields else ""
+        who = f"`{ep.id}` writes" if ep else "This code writes"
+        return ctx.finding(
+            M004, path, line,
+            f"{who} the raw request body into `{model or 'the record'}`, so callers can set any column, "
+            f"including ownership, tenant, and privilege fields{extra}.",
+            confidence="high", severity=None if privileged else "medium", evidence=[evidence],
+            entrypoint=ep.id if ep else None,
+        )
+
+    for ep in request_entrypoints(ctx):
+        for op in ep.data_ops:
+            path = op.file or ep.file
+            f = ctx.js_files.get(path)
+            if op.op in ("create", "update") and (_op_writes_body(f, op) if f is not None else op.raw_body):
+                yield finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
+    for f in js_files(ctx):
+        if not _JS_BODY.search(f.code):
+            continue
+        for offset, record in _record_writes(f):
+            line = f.line(offset)
+            ep = _entrypoint_at(ctx, f.path, line)
+            yield finding(ep, f.path, line, record, ep.path if ep else f.path,
+                          f"line {line}: `{' '.join(ctx.code_line(f.path, line).split())[:90]}`")
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-005 Tenant selected from the request without a membership check
+# ---------------------------------------------------------------------------
+
+M005 = _meta(
+    5, "Tenant selected from request without membership check", "vulnerability", "high", "access-control",
+    "cwe:639 asvs:8.4.1 api:API1",
+    "A tenant or organization ID from the URL, body, or header selects the data, and nothing checks the caller belongs "
+    "to that tenant.",
+    "Check membership before using a tenant ID from the request (`requireMembership(orgId)`, "
+    "`Depends(require_org_member)`), or ignore the request value and use the tenant from the caller's session/token.",
+    ("A user who is not a member of org B gets 404 for /orgs/B/... routes.",),
+)
+
+_MEMBERSHIP = re.compile(r"(?i)member|membership|tenant|\borg|organization|workspace|team")
+
+
+_TENANT_SLOT = re.compile(r"(?i)\b(?:org|organi[sz]ation|tenant|workspace|team|company|account)(?:_?id|_?slug)?['\"]?\s*(?:[:=]=?\s*([\w$.]+)|(?=\s*[,})]))")
+_THROWS = re.compile(r"(?i)OrThrow|OrFail|get_object_or_404")
+_DENIES = re.compile(r"\bif\b[^\n]*\n?[^\n]*(?:\breturn\b|\bthrow\b|\braise\b|\babort\b|\bres\s*\.)|\?\?\s*(?:\(\s*\(\s*\)\s*=>|throw)")
+_CALLER = re.compile(r"(?i)\buser(?:_?id)?\b|\bsub\b|\bprincipal\b")
+
+
+def _membership_checked(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> bool:
+    """Earlier in the handler the caller's membership in the same tenant is queried, and a miss ends the request."""
+    if op.file and op.file != ep.file:
+        return False
+    slot = _TENANT_SLOT.search(op.text)
+    tenant = (slot.group(1) or re.split(r"[^\w]", slot.group(0).strip("'\""))[0]) if slot else ""
+    before = "\n".join(ctx.code_lines(ep.file)[max(0, ep.line - 1):op.line - 1])
+    for m in MEMBER_QUERY.finditer(before):
+        close = lexer.find_matching(before, before.index("(", m.start()))
+        args = before[m.start():close + 1] if close > 0 else ""
+        if not tenant or not re.search(rf"[{{,(:=]\s*{re.escape(tenant)}\s*[,}})]", args):
+            continue
+        if (IDENTITY_TOKEN.search(args) or _CALLER.search(args)) and (_THROWS.search(m.group(0)) or _DENIES.search(before[close:])):
+            return True
+    return False
+
+
+@rule(M005)
+def _authz_005(ctx: ScanContext) -> Iterator[Finding]:
+    for ep in request_entrypoints(ctx):
+        if ep.authz == "resource" or set(ep.tags) & _SKIP_TAGS:
+            continue
+        if any(_MEMBERSHIP.search(ev) for ev in ep.authz_evidence):
+            continue
+        for op in ep.data_ops:
+            if not op.tenant_from_request or _membership_checked(ctx, ep, op):
+                continue
+            yield ctx.finding(
+                M005, op.file or ep.file, op.line,
+                f"`{ep.id}` selects `{op.model or 'records'}` by a tenant ID taken from the request without checking that "
+                "the caller belongs to that tenant, so any user can read another organization's data by changing the ID.",
+                confidence="high" if ep.authz == "none" else "medium",
+                evidence=[_op_evidence(op)], entrypoint=ep.id,
+            )
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-006 Authorization decided from a client-supplied role
+# ---------------------------------------------------------------------------
+
+M006 = _meta(
+    6, "Authorization decided from client-supplied role or privilege flag", "vulnerability", "high",
+    "privileged-access", "cwe:807 asvs:8.3.1",
+    "A role, admin flag, or permission sent by the client decides access, or the client chooses its own role.",
+    "Read roles and permissions only from server-side state (the session, a verified token, or the database), and "
+    "assign roles from server-side data such as the invitation record.",
+    ("A request with `role: 'admin'` in the body, query, or headers does not gain admin access.",),
+)
+
+_PRIV_NAME = r"(?:x-)?(?:role|roles|is_?admin|isAdmin|admin|permissions?|scopes?|privileges?|access_?level|user_?type)"
+_JS_REQ_PRIV = re.compile(
+    r"\breq\s*\.\s*(?:body|query|headers|params|cookies)\s*(?:\.\s*|\[\s*['\"])" + _PRIV_NAME + r"\b(?!\s*=[^=])", re.I)
+_PY_REQ_PRIV = re.compile(
+    r"\brequest\s*\.\s*(?:headers|query_params|args|form|json|cookies|GET|POST|data)\b[^\n]{0,30}?['\"]" + _PRIV_NAME + r"['\"]",
+    re.I)
+_JS_DESTRUCTURED = re.compile(r"\{([^{}=;]*)\}\s*=\s*(?:req|request)\s*\.\s*(?:body|query|headers|params|cookies)\b(?!\s*[.\[(])")
+_PRIV_FLAG = re.compile(r"(?i)^(?:x-)?(?:is_?)?(?:admin|superuser|staff)$")
+_PRIV_LITERAL = re.compile(r"(?i)admin|owner|super|root|staff|moderator|manager|operator|internal|system|service|\*")
+_AFTER_READ = re.compile(r"['\"]?\s*\]|['\"]?\s*(?:,[^)\n]*)?\)")
+_EQ_AFTER = re.compile(r"\s*(===?|!==?)\s*(['\"`])([\w:*-]+)\2")
+_EQ_BEFORE = re.compile(r"(['\"`])([\w:*-]+)\1\s*(===?|!==?)\s*$")
+_HAS_AFTER = re.compile(r"\s*[?!]?\s*\.\s*includes\s*\(\s*(['\"])([\w:*-]+)\1")
+_IN_BEFORE = re.compile(r"(!?)\s*\[([^\]\[]*)\]\s*\.\s*includes\s*\(\s*$")
+_IN_AFTER = re.compile(r"\s+(not\s+)?in\s*[(\[{]([^)\]}]*)[)\]}]")
+_TRUTH_AFTER = re.compile(r"\s*(?:\)|&&|\|\||\?(?!\.)|:|\band\b|\bor\b|$)")
+_REJECTS_INPUT = re.compile(r"\b4(?:00|22)\b|BadRequest|ValidationError|(?i:invalid|required|must be)")
+_FILTERS = re.compile(r"[\s{]*(?:[\w$]+\s*\.\s*)*(?:where|filter|query|params|conditions?|qs?)\w*\s*(?:[.\[][\w$.'\"\]]*\s*)?(?:=(?!=)|\.\s*(?:where|filter|andWhere))")
+_ROLE_KEYS = r"role|roles|isAdmin|is_admin|permissions|is_superuser|is_staff"
+_ROLE_FROM_BODY = re.compile(
+    r"\b(?:role|roles|isAdmin|is_admin|permissions|is_superuser|is_staff)\s*:\s*req\s*\.\s*(?:body|query)\b|"
+    r"\b(?:role|is_admin|is_superuser|is_staff)\s*=\s*(?:payload|body|data|request\.json\(\))\s*(?:\.|\[\s*['\"])(?:role|is_admin)"
+)
+
+
+def _entrypoint_at(ctx: ScanContext, path: str, line: int):
+    for ep in ctx.entrypoints:
+        if ep.file == path and ep.line <= line <= max(ep.line, ep.end_line):
+            return ep
+    return None
+
+
+def _privilege_test(head: str, tail: str, flag: bool) -> Optional[bool]:
+    """Whether the code around a client value tests it for a privilege: None when it does not, else True when the
+    test is negated."""
+    m = _EQ_AFTER.match(tail)
+    if m:
+        return m.group(1).startswith("!") if _PRIV_LITERAL.search(m.group(3)) else None
+    m = _EQ_BEFORE.search(head)
+    if m:
+        return m.group(3).startswith("!") if _PRIV_LITERAL.search(m.group(2)) else None
+    m = _HAS_AFTER.match(tail)
+    if m:
+        return head.rstrip().endswith("!") if _PRIV_LITERAL.search(m.group(2)) else None
+    m = _IN_BEFORE.search(head)
+    if m:
+        return bool(m.group(1)) if _PRIV_LITERAL.search(m.group(2)) else None
+    m = _IN_AFTER.match(tail)
+    if m:
+        return bool(m.group(1)) if _PRIV_LITERAL.search(m.group(2)) else None
+    if flag and _TRUTH_AFTER.match(tail) and re.search(r"(?:\(|!|&&|\|\||\bif|\bnot|\band|\bor|\breturn)\s*$", head):
+        return re.search(r"(?:!|\bnot)\s*$", head) is not None
+    return None
+
+
+def _branch(code: str, skel: Optional[str], start: int, line: str) -> Optional[str]:
+    """Source that runs when the ``if`` around ``start`` holds; None outside an ``if``."""
+    if skel is None:
+        head = re.match(r"(\s*)(?:el)?if\b", line)
+        if not head:
+            return None
+        after = code[code.find("\n", start) + 1:].split("\n")[:6]
+        body = []
+        for text in after:
+            if text.strip() and len(text) - len(text.lstrip()) <= len(head.group(1)):
+                break
+            body.append(text)
+        return line.rpartition(":")[2] + "\n" + "\n".join(body)
+    for m in reversed(list(re.finditer(r"\bif\s*\(", skel[max(0, start - 300):start]))):
+        open_idx = max(0, start - 300) + m.end() - 1
+        close = lexer.find_matching(skel, open_idx)
+        if not open_idx < start < close:
+            continue
+        body = close + 1 + len(skel[close + 1:]) - len(skel[close + 1:].lstrip())
+        end = lexer.find_matching(skel, body) if skel[body:body + 1] == "{" else _statement_end(skel, body)
+        return code[body:min(end if end > 0 else body + 400, body + 400)]
+    return None
+
+
+def _trusts_client_privilege(code: str, skel: Optional[str], start: int, end: int, flag: bool) -> bool:
+    """The value read from the request at ``code[start:end]`` decides access: its test grants something, or a failed
+    test answers 401/403. Validation (400/422), presence checks, query filters, and refusing to grant a role are not
+    decisions."""
+    line_start = code.rfind("\n", 0, start) + 1
+    line_end = code.find("\n", end)
+    line = code[line_start:line_end if line_end >= 0 else len(code)]
+    read = _AFTER_READ.match(code, end) if skel is None or code[end:end + 1] in "'\"" else None
+    tail = code[read.end() if read else end:line_start + len(line)]
+    head = code[line_start:start]
+    negated = _privilege_test(head, tail, flag)
+    if negated is None:
+        return False
+    branch = _branch(code, skel, start, line)
+    if branch is None:
+        return not _IN_BEFORE.search(head) or re.search(r"(?i)(?:admin|allow|authori|grant|privileg)\w*\s*=[^=]", head) is not None
+    if FORBID.search(branch):
+        return negated
+    return not negated and not _REJECTS_INPUT.search(branch) and not _FILTERS.match(branch)
+
+
+def _client_privilege_reads(ctx: ScanContext, path: str) -> Iterator[Tuple[int, int, bool]]:
+    """``(start, end, is a flag)`` for each read of a role, scope, or admin flag sent by the client."""
+    code, f = ctx.code(path), ctx.js_files.get(path)
+    for pattern in (_JS_REQ_PRIV, _PY_REQ_PRIV):
+        for m in pattern.finditer(code):
+            name = re.search(_PRIV_NAME + r"['\"]?$", m.group(0), re.I)
+            end = m.end() - (1 if pattern is _PY_REQ_PRIV else 0)
+            yield m.start(), end, bool(name and _PRIV_FLAG.match(name.group(0).strip("'\"")))
+    for var, reads in _destructured(f.code).items() if f is not None else ():
+        spans = [(end, js_scopes(f, start)[0][1]) for start, end, name in reads if re.fullmatch(_PRIV_NAME, name, re.I)]
+        flag = any(_PRIV_FLAG.match(name) for _, _, name in reads)
+        read_to = 0
+        for start, end in spans:  # in order, so a use that two of them reach is read once
+            for use in named_between(_JS_USE, f.skel, var, max(start, read_to), end):
+                yield use.start(), use.end(), flag
+            read_to = max(read_to, end)
+
+
+_JS_USE = re.compile(r"(?<![\w$.])([\w$]+)(?![\w$])(?!:)")
+
+
+@lru_cache(maxsize=64)
+def _destructured(code: str) -> Dict[str, List[Tuple[int, int, str]]]:
+    """``const { role: r } = req.body``: each variable, with ``(start, end, name of the property)`` of the statements."""
+    out: Dict[str, List[Tuple[int, int, str]]] = {}
+    for m in _JS_DESTRUCTURED.finditer(code):
+        for piece in m.group(1).split(","):
+            name, _, local = (x.strip().strip("'\"") for x in piece.partition(":"))
+            out.setdefault(local or name, []).append((m.start(), m.end(), name))
+    return out
+
+
+def _role_from_destructured_body(f: Any, op: DataOp) -> bool:
+    """``const { email, role } = req.body`` written as ``{ email, role }``."""
+    for a, b in _documents(f, op) or ():
+        for m in re.finditer(rf"[{{,]\s*(?:(?:{_ROLE_KEYS})\s*:\s*)?({_ROLE_KEYS})\s*(?=[,}}])", f.skel[a:b]):
+            reads = _destructured(f.code).get(m.group(1), ())
+            i = bisect_left(reads, (a, 0, "")) - 1
+            if i >= 0 and reads[i][0] >= js_scopes(f, a)[0][0]:
+                return True
+    return False
+
+
+@rule(M006)
+def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
+    chooses = "The caller chooses its own role from the request body, so anyone can grant themselves elevated privileges."
+
+    def may_assign(ep: Optional[Entrypoint]) -> bool:
+        return ep is not None and (ep.authz in ("role", "permission", "resource")
+                                   or ("admin" in ep.tags and _ADMIN_SEGMENT.search(ep.path) is not None))
+
+    for path in ctx.paths(CODE):
+        code = ctx.code(path)
+        f = ctx.js_files.get(path)
+        for start, end, flag in _client_privilege_reads(ctx, path):
+            if _trusts_client_privilege(code, f.skel if f is not None else None, start, end, flag):
+                yield ctx.finding(M006, path, ctx.line_of(path, start),
+                                  "An access decision trusts a role or privilege value sent by the client, so any "
+                                  "caller can claim it.", confidence="high")
+        for m in _ROLE_FROM_BODY.finditer(code):
+            line = ctx.line_of(path, m.start())
+            ep = _entrypoint_at(ctx, path, line)
+            if not may_assign(ep):
+                yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "medium",
+                                  entrypoint=ep.id if ep is not None else None)
+    for ep in request_entrypoints(ctx):
+        for op in ep.data_ops if not may_assign(ep) else ():
+            f = ctx.js_files.get(op.file or ep.file)
+            if f is not None and op.op in ("create", "update") and _role_from_destructured_body(f, op):
+                yield ctx.finding(M006, f.path, op.line, chooses, confidence="high", entrypoint=ep.id)
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-007 Hardcoded role checks scattered across the code base
+# ---------------------------------------------------------------------------
+
+M007 = _meta(
+    7, "Hardcoded role checks scattered across the codebase", "architectural-risk", "low", "access-control",
+    "asvs:8.1.1",
+    "Role string comparisons are spread across many files, so the access policy is implicit and hard to audit or change.",
+    "Centralize decisions behind one policy function or engine (`can(user, action, resource)`), keep the role-to-"
+    "permission mapping in one place (code or policy-as-code such as OPA/Rego, Cedar, or a policy service), and test "
+    "it as a table.",
+    ("A table-driven test covers every role x action pair in the central policy.",),
+)
+
+_NON_AUTHZ_ROLE_PATH = re.compile(r"(?i)(?:^|/)(?:migrations?|alembic/versions|seeds?|fixtures?)(?:/|$)")
+_NON_AUTHZ_RECEIVER = frozenset({
+    "message", "messages", "msg", "msgs", "prompt", "prompts", "turn", "turns", "chunk", "delta", "part", "entry",
+    "utterance", "completion", "choice", "chat", "conversation", "dialog", "dialogue", "transcript", "history", "content",
+    "el", "elem", "element", "node", "target", "button", "widget", "component", "aria",
+    "server", "host", "cluster", "replica", "instance", "peer", "endpoint", "database", "db", "connection", "socket",
+    "stream", "channel", "migration", "branch", "container", "pod", "worker", "edge", "link",
+})
+_LLM_ONLY_ROLES = frozenset({
+    "assistant", "tool", "function", "model", "human", "ai", "bot", "chatbot", "tool_call", "tool-call",
+    "tool_result", "tool-result", "tool_use", "tool-use", "function_call", "function-call", "thought", "observation",
+})
+_NON_RBAC_ROLES = _LLM_ONLY_ROLES | frozenset({
+    "main", "primary", "secondary", "replica", "standby", "leader", "follower", "source", "target", "origin",
+    "destination", "master", "slave", "sender", "receiver", "publisher", "subscriber", "producer", "consumer",
+    "client", "server", "upstream", "downstream", "proxy", "gateway", "fallback", "backup", "default", "none",
+    "unknown", "other", "auto",
+    "button", "dialog", "alert", "checkbox", "combobox", "grid", "heading", "listbox", "menu", "menuitem",
+    "navigation", "option", "presentation", "radio", "region", "scrollbar", "searchbox", "separator", "slider",
+    "status", "switch", "tab", "table", "tablist", "tabpanel", "textbox", "toolbar", "tooltip", "tree",
+})
+_LLM_AMBIGUOUS_ROLES = frozenset({"user", "system", "developer"})
+_LLM_CHAT_CONTEXT = re.compile(r"(?i)\b(?:messages?|chat|prompt|completion|conversation|openai|anthropic|langchain|llm|assistant)\b")
+_ROLE_LIT = re.compile(r"['\"]([\w-]+)['\"]")
+_ROLE_RECEIVER_BEFORE = re.compile(r"([A-Za-z_$][\w$]*)\s*[?!]?\.\s*$")
+_ROLE_RECEIVER_IN = re.compile(r"([A-Za-z_$][\w$]*)\s*[?!]?\.\s*(?:role|roles|user_?role|userRole)\b")
+
+
+def _is_non_authz_role_check(code: str, m: re.Match, file_has_llm_roles: bool) -> bool:
+    text = m.group(0)
+    literals = [lit.lower() for lit in _ROLE_LIT.findall(text)]
+    if not literals:
+        return False
+    if any(lit in _LLM_ONLY_ROLES for lit in literals) or all(lit in _NON_RBAC_ROLES for lit in literals):
+        return True
+    explicit_user_role = bool(re.search(r"(?i)\buser_?role\b", text))
+    recv = ""
+    if not explicit_user_role:
+        rm = _ROLE_RECEIVER_IN.search(text)
+        if rm:
+            recv = rm.group(1)
+        else:
+            bm = _ROLE_RECEIVER_BEFORE.search(code[max(0, m.start() - 40):m.start()])
+            if bm:
+                recv = bm.group(1)
+        if recv:
+            words = name_words(recv)
+            if words and words[-1] in _NON_AUTHZ_RECEIVER:
+                return True
+    if all(lit in _LLM_AMBIGUOUS_ROLES for lit in literals):
+        if file_has_llm_roles:
+            return True
+        if not recv or len(recv) <= 2 or recv.lower() in ("item", "row", "obj", "val", "entry"):
+            lo = max(0, code.rfind("\n", 0, max(0, m.start() - 120)))
+            hi = code.find("\n", min(len(code), m.end() + 120))
+            window = code[lo: hi if hi >= 0 else len(code)]
+            if _LLM_CHAT_CONTEXT.search(window):
+                return True
+    return False
+
+
+@rule(M007)
+def _authz_007(ctx: ScanContext) -> Iterator[Finding]:
+    sites: Dict[Tuple[str, int], str] = {}
+    for path in ctx.paths(CODE):
+        if _NON_AUTHZ_ROLE_PATH.search(path):
+            continue
+        code = ctx.code(path)
+        matches = [(m, m.group(1)) for pattern in ROLE_COMPARISONS for m in pattern.finditer(code)]
+        if not matches:
+            continue
+        file_has_llm = any(
+            any(lit.lower() in _LLM_ONLY_ROLES for lit in _ROLE_LIT.findall(m.group(0)))
+            for m, _ in matches
+        )
+        for m, role in matches:
+            if _is_non_authz_role_check(code, m, file_has_llm):
+                continue
+            sites.setdefault((path, m.start()), role)
+    files = {p for p, _ in sites}
+    if len(sites) < 5 or len(files) < 3:
+        return
+    lines = sorted({(p, ctx.line_of(p, off)) for p, off in sites})
+    counts = Counter(sites.values())
+    summary = ", ".join(f"'{role}' x{n}" for role, n in counts.most_common(6))
+    path, line = lines[0]
+    yield ctx.finding(
+        M007, path, line,
+        f"{len(sites)} hardcoded role checks across {len(files)} files ({summary}); the access policy lives in scattered "
+        "string comparisons, so changes and audits must find every one.",
+        confidence="high", project_key="*", evidence=[f"{p}:{n}" for p, n in lines[:10]],
+    )
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-008 Sensitive fields exposed without field-level filtering
+# ---------------------------------------------------------------------------
+
+M008 = _meta(
+    8, "Sensitive fields exposed without field-level filtering", "vulnerability", "medium", "data-minimisation",
+    "asvs:8.2.3 asvs:15.3.1 api:API3",
+    "A user-like record is returned whole, so password hashes, internal flags, and other private columns reach clients.",
+    "Return an explicit response shape: `select`/`omit` in Prisma, a DTO or `toPublicUser()`, a Pydantic "
+    "`response_model`, or a DRF serializer with an explicit `fields` list that excludes secrets and privilege flags.",
+    ("The response body never contains password hashes or privilege flags.",),
+)
+
+_USERISH_MODEL = re.compile(r"(?i)^(?:\w*user|users|member|members|profile|profiles|employee|employees|staff|patient|"
+                            r"patients|person|people|customer|customers|admin|admins)$")
+_RELATED_USER = re.compile(r"\binclude\s*:\s*\{[^}]*\b(?:author|owner|user|users|creator|createdBy|members?|assignee)\s*:\s*true")
+_SHAPED = re.compile(r"\b(?:select|omit|exclude|projection|attributes)\s*:|\.\s*(?:select|addSelect|project)\s*\(\s*(?!['\"]\+)")
+# Mongoose's second argument names the fields to return: `findById(id, 'name email')`, `findOne(filter, { password: 0 })`.
+_PROJECTION = re.compile(r"\.\s*(?:findById|findOne|find)\s*\((?:[^(){}]|\{[^{}]*\}|\([^()]*\))*?,\s*(?:['\"][^+]|\{[^{}]*:\s*[01]\b)")
+_DTO = re.compile(r"(?i)toDTO|toDto|serializ|toJSON|\bpick\s*\(|\bomit\s*\(|sanitiz|toPublic|PUBLIC_|publicUser|"
+                  r"present\w*\(|transform\w*\(")
+
+
+def _returned(code: str, var: str) -> bool:
+    """True when ``var`` itself (not one of its properties) is sent in a response."""
+    v = re.escape(var)
+    whole = rf"{v}\s*[,)}}]"
+    return re.search(
+        rf"\b(?:json|send)\s*\(\s*(?:{whole}|\{{[^;]*?(?:[{{,]\s*{whole}|:\s*{whole}))"
+        rf"|\breturn\s+{v}\s*;?\s*$|\b(?:Response|NextResponse)\s*\.\s*json\s*\(\s*{whole}",
+        code, re.M) is not None
+
+
+@rule(M008)
+def _authz_008(ctx: ScanContext) -> Iterator[Finding]:
+    for ep in request_entrypoints(ctx):
+        if "returns-identity-object" in ep.tags:
+            yield ctx.finding(M008, ep.file, ep.line,
+                              f"`{ep.id}` returns the ORM user object without a response model, so every column "
+                              "(including password hashes and privilege flags) is serialized.",
+                              confidence="low", entrypoint=ep.id)
+            continue
+        if ep.file not in ctx.js_files:
+            continue
+        code = ctx.entrypoint_code(ep)
+        if _DTO.search(code):
+            continue
+        for op in ep.data_ops:
+            if op.op not in ("read", "list"):
+                continue
+            related = bool(_RELATED_USER.search(op.text))
+            if not related and (not _USERISH_MODEL.search(op.model or "") or _SHAPED.search(op.text) or _PROJECTION.search(op.text)):
+                continue
+            assigned = re.search(r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?$",
+                                 ctx.line_text(ep.file, op.line)[: ctx.line_text(ep.file, op.line).find(op.text[:12])])
+            direct = re.search(r"\b(?:json|send)\s*\(\s*(?:await\s+)?" + re.escape(op.text[:20]), code)
+            if not (direct or (assigned and _returned(code, assigned.group(1)))):
+                continue
+            what = "a related user record (`include: { …: true }`)" if related else f"the full `{op.model}` record"
+            yield ctx.finding(M008, ep.file, op.line,
+                              f"`{ep.id}` returns {what} without selecting fields, so password hashes, tokens, and "
+                              "privilege flags reach the client.",
+                              confidence="medium", evidence=[_op_evidence(op)], entrypoint=ep.id)
+    for path, line, model in ctx.py_settings.get("serializers_all_fields", []):
+        if _USERISH_MODEL.search(model.split(".")[-1]) or model.endswith("get_user_model"):
+            yield ctx.finding(M008, path, line,
+                              f"The `{model}` serializer uses `fields = \"__all__\"`, exposing every column (password "
+                              "hash, superuser and staff flags, groups) wherever it is used.", confidence="medium")
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-009 Authorization fails open
+# ---------------------------------------------------------------------------
+
+M009 = _meta(
+    9, "Authorization fails open on error", "vulnerability", "high", "access-control", "cwe:636 asvs:V16.5",
+    "When the authorization check throws (policy service down, token parse error), the code allows the request.",
+    "Deny on error: return `false`/403 from the catch block, log the failure, and alert. If availability matters, "
+    "cache the last known decision with a short TTL instead of allowing everything.",
+    ("When the policy service is unreachable, the protected endpoint returns 403/503, not 200.",),
+)
+
+# Names of functions whose true (or whose `next()`) lets the caller through.
+_DECIDES = re.compile(
+    r"(?i)(?:^|[._])(?:can|may)(?:[A-Z_]|$)|allow(?:ed|s)?|permi(?:t|ssion)|authori[sz]|authenticat|guard|policy|(?:^|_)acl|"
+    r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
+    r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
+    r"jwt|token|login|admin|owner|member)")
+_TRUE_DENIES = re.compile(r"(?i)expired|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
+_CHECKS = re.compile(r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|jwt|session|token|role|access")
+_CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
+_FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
+                           r"isAuthorized|hasAccess)\s*=\s*true\b|\bresolve\s*\(\s*true\s*\)")
+_CATCH_TRUE = re.compile(r"\.\s*catch\s*\(\s*(?:async\s*)?\(?[\w$\s,:]*\)?\s*=>\s*(?:\{\s*return\s+)?(?:true\b|next\s*\(\s*\))")
+_CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\s*=\s*(?:null|undefined)\b")
+_LEAVES = re.compile(r"\breturn\b|\bthrow\b|=\s*false\b|\bnext\s*\(\s*\w|\bres\s*\.|\bprocess\s*\.\s*exit")
+
+
+def _decides(name: str) -> bool:
+    return bool(_DECIDES.search(name)) and not _TRUE_DENIES.search(name) and not _OPTIONAL.search(name)
+
+
+def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
+    """Offset of the statement in the catch block that lets the request through."""
+    hit = _FAIL_OPEN_JS.search(f.code, *catch)
+    if hit is None:
+        return None
+    if not name:  # an inline middleware: only an authorization call says what it decides
+        return hit.start() if PERMISSION_CALL.search(try_body) else None
+    if not _decides(name) or not _CHECKS.search(try_body):
+        return None
+    anonymous = _CLEARS_USER.search(f.code, *catch) and not re.match(r"(?i)require|ensure|assert|enforce|protect", name)
+    return None if anonymous else hit.start()
+
+
+_JS_ALLOWED = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)(?=\s*(?::[^=\n]{1,200})?=\s*true\b)")
+
+
+def _js_default_allow(f: Any, try_open: int, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
+    """Offset of ``let allowed = true`` when only the try block's authorization call can change it."""
+    m = re.search(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?!=)\s*(?:await\s+)?", try_body)
+    if m is None or not PERMISSION_CALL.search(try_body[m.end():]) or _LEAVES.search(f.code, *catch):
+        return None
+    declared = last_named(_JS_ALLOWED, f.skel, m.group(1), js_scopes(f, try_open)[0][0], try_open)
+    return declared.start() if declared else None
+
+
+@rule(M009)
+def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
+    message = ("The authorization check allows the request when it fails with an error, so an outage or a malformed "
+               "input bypasses access control.")
+    for f in js_files(ctx):
+        for m in _CATCH.finditer(f.skel):
+            open_idx = m.end() - 1
+            close = lexer.find_matching(f.skel, open_idx)
+            end_of_try = f.skel[:m.start()].rstrip()
+            outer = openers(f.skel, len(end_of_try) - 1, 1) if end_of_try.endswith("}") else []
+            if close < 0 or not outer:
+                continue
+            try_body = f.code[outer[0]:m.start()]
+            hit = _js_fails_open(f, js_function_name(f, m.start()), try_body, (open_idx, close))
+            if hit is None:
+                hit = _js_default_allow(f, outer[0], try_body, (open_idx, close))
+            if hit is not None:
+                yield ctx.finding(M009, f.path, f.line(hit), message, confidence="high")
+        for m in _CATCH_TRUE.finditer(f.code):
+            statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
+            if PERMISSION_CALL.search(statement) or (_decides(js_function_name(f, m.start())) and _CHECKS.search(statement)):
+                yield ctx.finding(M009, f.path, f.line(m.start()), message, confidence="high")
+    for mod in py_modules(ctx):
+        for fn in ast.walk(mod.tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _decides(fn.name):
+                continue
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Try) and any(isinstance(c, ast.Call) for s in node.body for c in ast.walk(s)):
+                    for stmt in _py_fails_open(fn, node):
+                        yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="high")
+
+
+_PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
+
+
+def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:
+    for handler in node.handlers:
+        for stmt in handler.body:
+            if (isinstance(stmt, ast.Return) and is_const(stmt.value, True)) or (
+                    isinstance(stmt, ast.Assign) and is_const(stmt.value, True)
+                    and any(isinstance(t, ast.Name) and _PY_ALLOW.search(t.id) for t in stmt.targets)):
+                yield stmt
+    # `allowed = True` before a try whose handlers neither leave nor change it
+    assigned = {t.id for s in node.body if isinstance(s, ast.Assign) and any(isinstance(c, ast.Call) for c in ast.walk(s.value))
+                for t in s.targets if isinstance(t, ast.Name) and _PY_ALLOW.search(t.id)}
+    handled = [n for h in node.handlers for s in h.body for n in ast.walk(s)]
+    if not assigned or any(isinstance(n, (ast.Return, ast.Raise)) or (
+            isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in assigned) for n in handled):
+        return
+    for stmt in ast.walk(fn):
+        if (isinstance(stmt, ast.Assign) and stmt.lineno < node.lineno and is_const(stmt.value, True)
+                and any(isinstance(t, ast.Name) and t.id in assigned for t in stmt.targets)):
+            yield stmt
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-010 Authorization cache key omits decision inputs
+# ---------------------------------------------------------------------------
+
+M010 = _meta(
+    10, "Authorization cache key omits decision inputs", "architectural-risk", "medium", "access-control",
+    "cwe:863 asvs:8.3.2",
+    "A cached authorization decision is keyed only by the user, so one decision is reused for other resources or actions.",
+    "Key cached decisions by every input to the decision: subject, action, resource (type and ID), and tenant, for "
+    "example `authz:${user.id}:${tenantId}:${action}:${resourceType}:${resourceId}`; keep TTLs short and invalidate on "
+    "role or membership changes.",
+    ("After user A is allowed on project 1, a request for project 2 still consults the policy.",),
+)
+
+_KEY_PREFIX = re.compile(r"(?i)^\s*[\w-]*(?:perm|authz|authorization|acl|access|allowed|allow|decision|policy|can)[\w-]*:")
+_SUBJECT_ONLY = re.compile(r"(?i)^\s*(?:[\w$]+\s*[?!]?\.\s*)*(?:user|subject|principal|actor|caller|me|account|sub|uid|"
+                           r"userId|user_id|subjectId|principalId)(?:\s*[?!]?\.\s*(?:id|sub|uid|pk|key))?\s*$")
+_CACHEISH = re.compile(r"(?i)cache|redis|memo|lru|\bkv\b")
+_JS_TEMPLATE = re.compile(r"`([^`]*)`")
+_PY_FSTRING = re.compile(r"\bf(['\"])(.*?)\1")
+
+
+# A user's whole permission set is meant to be cached per user; a single decision is not.
+_SET_KEY = re.compile(r"(?i)^\s*(?:[\w-]+:)*[\w-]*(?:permissions|perms|scopes|roles|policies|abilities|grants|entitlements|acls)[\w-]*:")
+
+
+def _subject_only_key(text: str, interp: "re.Pattern[str]") -> bool:
+    static = interp.sub(":", text)
+    parts = [m.group(1) for m in interp.finditer(text)]
+    return (bool(parts) and bool(_KEY_PREFIX.search(static)) and not _SET_KEY.search(static)
+            and all(_SUBJECT_ONLY.match(p) for p in parts))
+
+
+@rule(M010)
+def _authz_010(ctx: ScanContext) -> Iterator[Finding]:
+    message = ("The authorization decision cache key only identifies the user, so a decision made for one resource or "
+               "action is reused for every other one.")
+    for path in ctx.paths(CODE):
+        code = ctx.code(path)
+        if not _CACHEISH.search(code):
+            continue
+        pattern, interp, group = (_JS_TEMPLATE, re.compile(r"\$\{([^}]*)\}"), 1) if path in ctx.js_files else (
+            _PY_FSTRING, re.compile(r"\{([^}]*)\}"), 2)
+        for m in pattern.finditer(code):
+            if _subject_only_key(m.group(group), interp):
+                yield ctx.finding(M010, path, ctx.line_of(path, m.start()), message, confidence="high")
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-011 Per-item authorization calls in a loop
+# ---------------------------------------------------------------------------
+
+M011 = _meta(
+    11, "Per-item authorization calls in a loop (N+1)", "architectural-risk", "low", "performance", "",
+    "The code makes one authorization call per item in a collection, which is slow and tempts teams to cache unsafely.",
+    "Use a bulk decision API (`bulk_check`, `filterObjects`, `checkMany`, OPA partial evaluation) or push the "
+    "authorization filter into the query so one call covers the whole list.",
+    ("Listing 100 items makes a constant number of authorization calls.",),
+)
+
+_PERM_CALL = re.compile(
+    r"(?<![\w$])(?:(?:permit|authz|authorizer|policy|opa|cerbos|oso|openfga|fga|spicedb|warrant|casbin|enforcer|ability|"
+    r"acl|guard)\s*\.\s*(?:check|is_allowed|isAllowed|authorize|enforce|can|allowed|checkPermission|check_permission)|"
+    r"can[A-Z]\w*|can_\w+|is_?allowed|isAllowed|is_permitted|authorize\w*|has_?permissions?|hasPermission|hasAccess|"
+    r"has_access|checkAccess|check_access|check_permission|checkPermission)\s*\(")
+_NETWORKED = re.compile(r"(?i)\bawait\b|Promise\s*\.\s*all|permit|opa|cerbos|openfga|fga|spicedb|warrant|policy")
+_POLICY_CLIENT = re.compile(r"(?i)(?<![\w$])(?:permit|opa|cerbos|openfga|fga|spicedb|warrant|oso|authz|authorizer|policy)\s*\.|Promise\s*\.\s*all")
+_JS_LOOP_CALL = re.compile(r"\.\s*(?:map|forEach|filter|some|every|flatMap|reduce)\s*\(")
+_JS_PREDICATE_LOOP = re.compile(r"\.\s*(?:filter|some|every)\s*\($")
+_JS_FOR = re.compile(r"\bfor\s*(?:await\s*)?\(")
+_ASYNC = re.compile(r"\bawait\b|\.\s*then\s*\(|Promise\s*\.")
+# `can<Verb>` helpers that decide parsing, merging, or rendering rather than access (`URL.canParse`, `canMerge`).
+_NOT_AUTHZ_CAN = re.compile(
+    r"(?i)(?:^|\.)can_?(?:parse|have|has|be|merge|scrape|handle|transform|encode|decode|match|set|convert|render|display|"
+    r"show|fit|load|process|serialize|apply|retry|undo|redo|navigate|scroll|drag|drop|focus|split|compress|play|go|"
+    r"hover|select|expand|collapse|resize|preview|cache|batch|stream|reuse|skip|start|stop|pause|resume|send|emit|"
+    r"consume|fetch|format|validate|compile|inline)\w*$"
+)
+
+
+def _perm_calls(text: str) -> bool:
+    return any(not _NOT_AUTHZ_CAN.search(m.group(0)[:-1].rstrip().split(".")[-1]) for m in _PERM_CALL.finditer(text))
+
+
+def _awaited_perm_call(body: str) -> bool:
+    """A per-item check costs a round trip when the check itself is awaited or goes to a policy client; an `await` on
+    some other statement of the loop says nothing about the check."""
+    for m in _PERM_CALL.finditer(body):
+        if _NOT_AUTHZ_CAN.search(m.group(0)[:-1].rstrip().split(".")[-1]):
+            continue
+        close = lexer.find_matching(body, m.end() - 1)
+        if (re.search(r"\bawait\s+(?:[\w$]+\s*[?!]?\.\s*)*$", body[max(0, m.start() - 80):m.start()])
+                or _POLICY_CLIENT.match(m.group(0)) or (close > 0 and re.match(r"\s*\.\s*then\s*\(", body[close + 1:]))):
+            return True
+    return False
+
+
+_PY_IO = re.compile(r"\bawait\b|\b(?:requests|httpx|aiohttp|urllib\w*|grpc|socket|redis|memcache\w*|cache|session|db|cursor|conn\w*|"
+                    r"client)\s*\.|\.\s*(?:objects|query|execute|has_perm|has_perms)\b")
+
+
+def _in_memory_callee(ctx: ScanContext, name: str) -> bool:
+    """Every definition of the callee in the scan only computes on its arguments: no query, client, or policy call."""
+    last = name.split(".")[-1]
+    if not last or _POLICY_CLIENT.match(name + "."):
+        return False
+    if "authz011:defs" not in ctx.cache:
+        defs: Dict[str, List[Tuple[Any, ast.AST]]] = {}
+        for mod in py_modules(ctx):
+            for node in ast.walk(mod.tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    defs.setdefault(node.name, []).append((mod, node))
+        ctx.cache["authz011:defs"] = defs
+    found = ctx.cache["authz011:defs"].get(last, [])
+    if not found:
+        return False
+    for mod, fn in found:
+        if isinstance(fn, ast.AsyncFunctionDef):
+            return False
+        src = ast.unparse(fn)
+        if _PY_IO.search(src) or _POLICY_CLIENT.search(src) or analyze_body(src, "python", id_params=[], identity_vars=[], line_offset=0, config=ctx.config).data_ops:
+            return False
+        inner = {_call_name(c).split(".")[-1] for c in ast.walk(fn) if isinstance(c, ast.Call)} - {last}
+        if any(_PERM_CALL.match(n + "(") for n in inner):
+            return False  # hands the decision to another check that was not read
+    return True
+
+
+_PY_LOOPS = (ast.For, ast.AsyncFor, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+_PY_SCOPES = _PY_LOOPS + (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _own_loop_calls(roots: List[ast.AST]) -> Tuple[List[ast.Call], Set[int]]:
+    """Calls directly owned by this loop (not inside nested loops, comprehensions, functions, or classes)."""
+    calls: List[ast.Call] = []
+    awaited: Set[int] = set()
+    stack = list(roots)
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Await) and isinstance(cur.value, ast.Call):
+            awaited.add(id(cur.value))
+        if isinstance(cur, ast.Call):
+            calls.append(cur)
+        for child in ast.iter_child_nodes(cur):
+            if not isinstance(child, _PY_SCOPES):
+                stack.append(child)
+    return calls, awaited
+
+
+def _is_fixed_retry_loop(node: ast.AST) -> bool:
+    """``for _ in range(N):`` with an unused discard target is a polling/retry loop, not per-item collection authz."""
+    if not isinstance(node, (ast.For, ast.AsyncFor)):
+        return False
+    if not (isinstance(node.target, ast.Name) and node.target.id == "_"):
+        return False
+    return isinstance(node.iter, ast.Call) and _call_name(node.iter) == "range"
+
+
+@rule(M011)
+def _authz_011(ctx: ScanContext) -> Iterator[Finding]:
+    message = ("Authorization is checked once per item inside a loop, one policy call per row; use a bulk check or "
+               "filter in the query instead.")
+    for f in js_files(ctx):
+        for m, o, c in lexer.iter_calls(f.skel, _JS_LOOP_CALL):
+            body = f.code[o:c]
+            line_text = ctx.code_line(f.path, f.line(m.start()))
+            # A synchronous callback cannot do I/O per item, so it is an in-memory check, not N+1 policy calls.
+            if not _ASYNC.search(body) and (
+                    _JS_PREDICATE_LOOP.search(f.skel[m.start():o + 1]) or not _POLICY_CLIENT.search(body + line_text)):
+                continue
+            if _perm_calls(body):
+                yield ctx.finding(M011, f.path, f.line(m.start()), message,
+                                  confidence="medium" if _NETWORKED.search(body + line_text) else "low")
+        for m in _JS_FOR.finditer(f.skel):
+            close = lexer.find_matching(f.skel, m.end() - 1)
+            brace = f.skel.find("{", close)
+            if close < 0 or brace < 0 or f.skel[close + 1:brace].strip():
+                continue
+            end = lexer.find_matching(f.skel, brace)
+            body = f.code[brace:end] if end > 0 else ""
+            if _ASYNC.search(body) and _awaited_perm_call(body):
+                yield ctx.finding(M011, f.path, f.line(m.start()), message,
+                                  confidence="medium" if _NETWORKED.search(body) else "low")
+    for mod in py_modules(ctx):
+        for node in ast.walk(mod.tree):
+            if not isinstance(node, _PY_LOOPS) or _is_fixed_retry_loop(node):
+                continue
+            if isinstance(node, (ast.For, ast.AsyncFor)):
+                roots: List[ast.AST] = list(node.body)
+            elif isinstance(node, ast.DictComp):
+                roots = [node.key, node.value] + [cond for gen in node.generators for cond in gen.ifs]
+            else:
+                roots = [node.elt] + [cond for gen in node.generators for cond in gen.ifs]
+            calls, awaited = _own_loop_calls(roots)
+            names = [_call_name(c) for c in calls if id(c) in awaited or not _in_memory_callee(ctx, _call_name(c))]
+            if any((_PERM_CALL.match(n.split(".")[-1] + "(") or _PERM_CALL.match(n + "("))
+                   and not _NOT_AUTHZ_CAN.search(n.split(".")[-1]) for n in names):
+                yield ctx.finding(M011, mod.path, node.lineno, message,
+                                  confidence="medium" if found_between(
+                                      _NETWORKED, mod.code, *py_lines_span(mod, node.lineno, node.end_lineno or node.lineno)) else "low")
+
+
+# ---------------------------------------------------------------------------
+# PSC-AUTHZ-012 Authorization enforced only in Next.js middleware
+# ---------------------------------------------------------------------------
+
+M012 = _meta(
+    12, "Authorization enforced only in Next.js middleware/proxy", "architectural-risk", "medium", "access-control",
+    "cve:CVE-2025-29927 asvs:8.3.1",
+    "A Next.js route relies on `middleware.ts` alone; the handler never verifies the session or permissions.",
+    "Verify the session and permissions inside each route handler, server action, and data-access function "
+    "(`const session = await auth(); if (!session) return 401`); treat middleware as an optimistic redirect only.",
+    ("Calling the route handler with a forged `x-middleware-subrequest` header and no session returns 401.",),
+)
+
+_HANDLER_SESSION = re.compile(r"(?i)\b(?:auth|getServerSession|getSession|currentUser|requireSession|requireUser|requireAuth|"
+                              r"getUser|verifySession|validateRequest|getToken|withAuth|getAuth|clerkClient)\s*\(")
+
+
+@rule(M012)
+def _authz_012(ctx: ScanContext) -> Iterator[Finding]:
+    for ep in request_entrypoints(ctx):
+        if "next-middleware (optimistic)" not in ep.authn_evidence or set(ep.tags) & _SKIP_TAGS:
+            continue
+        if _HANDLER_SESSION.search(ctx.entrypoint_code(ep)) or is_stub_handler(ctx, ep):
+            continue
+        yield ctx.finding(
+            M012, ep.file, ep.line,
+            f"`{ep.id}` is protected only by `middleware.ts`; the handler never checks the session itself. Middleware is "
+            "an optimistic check that has been bypassed before (CVE-2025-29927) and is easy to misconfigure with matchers.",
+            confidence="high", evidence=ep.authn_evidence[:2], entrypoint=ep.id,
+        )

@@ -1,0 +1,71 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String?
+  passwordHash String
+  role         String       @default("member")
+  tokenVersion Int          @default(0)
+  workspaceId  String
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id])
+  memberships  Membership[]
+  documents    Document[]
+  createdAt    DateTime     @default(now())
+}
+
+model Workspace {
+  id          String       @id @default(cuid())
+  name        String
+  slug        String       @unique
+  users       User[]
+  memberships Membership[]
+  documents   Document[]
+  createdAt   DateTime     @default(now())
+}
+
+model Membership {
+  id          String    @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        String    @default("editor")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+}
+
+model Document {
+  id          String    @id @default(cuid())
+  title       String
+  content     String    @default("")
+  visibility  String    @default("workspace")
+  workspaceId String
+  authorId    String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  author      User      @relation(fields: [authorId], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([workspaceId, updatedAt])
+}
+
+model AuditEvent {
+  id          String   @id @default(cuid())
+  actorId     String
+  workspaceId String
+  action      String
+  targetId    String
+  details     Json     @default("{}")
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+}

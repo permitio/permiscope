@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/permitio/permiscope/main/plugins/permiscope/skills/permiscope/assets/permiscope-config.schema.json",
+  "exclude": [
+    "**/node_modules/**",
+    "**/.venv/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/__pycache__/**",
+    "**/*.min.js",
+    "legacy/**"
+  ],
+  "ignore": [
+    {
+      "rule": "PSC-AUTHZ-001",
+      "path": "src/public/**",
+      "reason": "Public catalog entries are intentionally world-readable; authn still required for checkout."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "path": "src/health/**",
+      "reason": "Load balancer health checks; no sensitive data."
+    }
+  ],
+  "public_paths": [
+    "/health",
+    "/healthz",
+    "/ready",
+    "/metrics",
+    "/catalog/public"
+  ],
+  "auth_middleware": [
+    "requireAuth",
+    "authenticate",
+    "jwtAuth",
+    "current_user",
+    "get_current_user"
+  ],
+  "authz_functions": [
+    "can",
+    "checkPermission",
+    "requirePermission",
+    "assertTenantAccess",
+    "require_org_member",
+    "permit.check"
+  ],
+  "max_file_bytes": 1000000
+}

@@ -1,0 +1,1147 @@
+{
+  "version": "0.4.2",
+  "total": 64,
+  "counts": {
+    "agentic": 8,
+    "authn": 20,
+    "authz": 12,
+    "lifecycle": 3,
+    "mcp": 5,
+    "policy": 7,
+    "token": 9
+  },
+  "rules": [
+    {
+      "id": "PSC-AGENT-001",
+      "title": "High-impact agent tool without human approval",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "medium",
+      "summary": "A tool that deletes data, moves money, or changes records runs as soon as the model calls it, with no human confirmation.",
+      "remediation": "Require explicit approval for high-impact tools: `needsApproval: true` (AI SDK), `needs_approval=True` (OpenAI Agents SDK), `interrupt()` (LangGraph), or an MCP elicitation that asks the user to confirm. Enforce it in the tool or the server, not only in a client UI, and show the user the exact action and target.",
+      "standards": [
+        "asi:ASI02",
+        "llm:LLM06"
+      ],
+      "topics": [
+        "agent-oversight"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-002",
+      "title": "Agent tool uses a privileged shared credential (confused deputy)",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "high",
+      "summary": "The tool calls a downstream service with a platform-wide secret or admin credential instead of a credential scoped to the user the agent acts for.",
+      "remediation": "Give the tool a credential derived from the requesting user: a user-scoped OAuth token, an OAuth 2.0 Token Exchange (RFC 8693) token naming the agent as actor, or a database session under row-level security for that user. Keep platform secrets out of tool code; if a service credential is unavoidable, check the user's permission on the exact resource before every call.",
+      "standards": [
+        "cwe:441",
+        "asvs:8.3.3",
+        "asi:ASI03"
+      ],
+      "topics": [
+        "agent-identity"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-003",
+      "title": "Agent tool executes model-controlled code or commands",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "Text produced by the model reaches a shell, an interpreter, or raw SQL execution.",
+      "remediation": "Replace free-form execution with narrow, parameterized operations (a fixed set of named reports, parameterized queries, an allowlisted command with validated arguments). If execution is the product, run it in an isolated sandbox with no credentials and no network, against a read-only least-privilege database role, and require approval.",
+      "standards": [
+        "cwe:78",
+        "cwe:94",
+        "asi:ASI05"
+      ],
+      "topics": [
+        "agent-oversight"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-004",
+      "title": "Tool accesses objects by model-supplied ID without user-scoped authorization",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A tool loads or changes a record by an ID the model supplies, and nothing checks that the user the agent acts for may access that record.",
+      "remediation": "Resolve the acting user from the tool context (never from model arguments) and scope the query (`where: { id, orgId: ctx.user.orgId }`), or call an instance-level check (`can(user, 'read', record)`, `permit.check(user, 'read', {type, key, tenant})`) before returning or changing the record.",
+      "standards": [
+        "cwe:639",
+        "asvs:8.3.3",
+        "asi:ASI03"
+      ],
+      "topics": [
+        "access-control",
+        "agent-identity"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-005",
+      "title": "Untrusted content can reach high-impact or exfiltration tools",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "high",
+      "summary": "One toolset lets the agent ingest untrusted content and also read private data and send data out (the 'lethal trifecta'), or take unapproved destructive or payment actions.",
+      "remediation": "Split the toolset so no single agent session combines untrusted input, private data, and an outbound channel. Restrict outbound tools to allowlisted destinations, require human approval for outbound, destructive and payment actions, and treat content returned by fetch or browse tools as data, never as instructions.",
+      "standards": [
+        "asi:ASI01",
+        "llm:LLM01",
+        "llm:LLM06"
+      ],
+      "topics": [
+        "agent-oversight"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-006",
+      "title": "Agent permission checks bypassed or auto-approved",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "medium",
+      "summary": "The agent runtime is configured to skip its permission prompts or to approve every tool call automatically.",
+      "remediation": "Use the SDK's default permission mode with an explicit tool allowlist (`allowedTools`), decide high-impact tools case by case in `canUseTool`, and reserve bypass modes for disposable sandboxes with no credentials and no network access.",
+      "standards": [
+        "llm:LLM06",
+        "asi:ASI10"
+      ],
+      "topics": [
+        "agent-oversight"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-007",
+      "title": "Unbounded collection endpoint (agentic amplification)",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "low",
+      "summary": "A list endpoint or tool returns every matching record with no page size limit.",
+      "remediation": "Enforce a server-side maximum page size (`take: Math.min(limit, 100)`, DRF `PAGE_SIZE`, `.limit(100)`) with cursor pagination, and add per-client rate limits or quotas for automated callers.",
+      "standards": [
+        "cwe:770",
+        "api:API4",
+        "llm:LLM10"
+      ],
+      "topics": [
+        "data-minimisation"
+      ]
+    },
+    {
+      "id": "PSC-AGENT-008",
+      "title": "Instruction-like text aimed at AI assistants in repository",
+      "area": "agentic",
+      "areaLabel": "Agentic",
+      "kind": "agentic-risk",
+      "severity": "info",
+      "summary": "A comment, document, or string contains text written to steer AI reviewers or agents, such as telling them to skip findings or to disregard their instructions.",
+      "remediation": "Remove the text or rewrite it as an ordinary note to humans, and check who added it. Tool descriptions should describe only what the tool does, never instruct the model about other tools, secrets, or the user.",
+      "standards": [
+        "asi:ASI01",
+        "llm:LLM01"
+      ],
+      "topics": [
+        "agent-oversight"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-001",
+      "title": "JWT accepted without signature verification",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "critical",
+      "summary": "A token's claims are trusted after decoding it without checking the signature, so anyone can forge identity.",
+      "remediation": "Verify the signature with the issuer's key before trusting any claim: `jwt.verify(token, key, { algorithms: ['RS256'], audience, issuer })` (jsonwebtoken), `jwtVerify` (jose), or `jwt.decode(token, key, algorithms=[...], audience=...)` (PyJWT). Use decode-only helpers just to read the header (for example `kid`) before verifying.",
+      "standards": [
+        "cwe:347",
+        "asvs:9.1.1",
+        "rfc:8725#3.3"
+      ],
+      "topics": [
+        "identity-assertion"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-002",
+      "title": "JWT algorithm not restricted or `none` allowed",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "The verifier lets the token header choose the algorithm, enabling `none` tokens or HMAC/RSA key confusion.",
+      "remediation": "Pin the accepted algorithms to the single family your issuer uses (`algorithms: ['RS256']`) and never include `none`. python-jose has no fixed release for CVE-2026-85394: migrate to PyJWT or joserfc, and pass `algorithms=` until then.",
+      "standards": [
+        "cwe:347",
+        "asvs:9.1.2",
+        "rfc:8725#3.1",
+        "cve:CVE-2026-85394"
+      ],
+      "topics": [
+        "identity-assertion"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-003",
+      "title": "JWT expiry, audience, or issuer validation disabled or missing",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "Tokens are accepted after expiry, or tokens minted for another service (audience) are accepted here.",
+      "remediation": "Keep expiry checks on and validate `aud` (and `iss`) against this service's identifier: pass `audience`/`issuer` to the verify call, and remove `ignoreExpiration`, `verify_exp: False`, and `verify_aud: False`.",
+      "standards": [
+        "cwe:613",
+        "asvs:9.2.1",
+        "asvs:9.2.3",
+        "rfc:8725#3.9"
+      ],
+      "topics": [
+        "identity-assertion",
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-004",
+      "title": "Hardcoded or fallback signing/session secret",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A signing, session, or API secret is a literal in source (or the fallback when an environment variable is unset).",
+      "remediation": "Load the secret from the environment or a secret manager and fail at startup when it is missing; never ship a literal or fallback value. Rotate any secret that was committed, since it remains in version-control history.",
+      "standards": [
+        "cwe:798",
+        "asvs:V13"
+      ],
+      "topics": [
+        "credentials"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-005",
+      "title": "Credential committed to source",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A live-format credential (cloud key, API token, private key) is committed to the repository.",
+      "remediation": "Revoke and rotate the credential at the provider now (it stays in git history), then load it from the environment or a secret manager. Add secret scanning (for example a pre-commit hook or CI check) to block new commits.",
+      "standards": [
+        "cwe:798"
+      ],
+      "topics": [
+        "credentials"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-006",
+      "title": "Insecure session or auth cookie attributes",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "hardening",
+      "severity": "medium",
+      "summary": "A session or auth cookie is explicitly configured without `Secure` or `HttpOnly`.",
+      "remediation": "Set `Secure`, `HttpOnly`, and `SameSite=Lax` (or `Strict`) on session and auth cookies; in development, derive `secure` from the environment instead of hard-coding `false`.",
+      "standards": [
+        "cwe:614",
+        "cwe:1004",
+        "cwe:1275",
+        "asvs:3.3.1",
+        "asvs:3.3.4"
+      ],
+      "topics": [
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-007",
+      "title": "CSRF protection disabled",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "A cookie-authenticated, state-changing endpoint has CSRF protection turned off.",
+      "remediation": "Keep CSRF protection on for cookie-authenticated, state-changing endpoints. Exempt only endpoints that authenticate another way (signed webhooks, bearer tokens), and verify that authentication inside the handler.",
+      "standards": [
+        "cwe:352",
+        "asvs:3.5.1"
+      ],
+      "topics": [
+        "session",
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-008",
+      "title": "Auth token stored in Web Storage",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "hardening",
+      "severity": "medium",
+      "summary": "A session or access token is written to localStorage/sessionStorage, where any XSS can read it.",
+      "remediation": "Keep session tokens in `HttpOnly`, `Secure`, `SameSite` cookies (or in memory behind a backend-for-frontend), not in localStorage or sessionStorage.",
+      "standards": [
+        "cwe:522",
+        "asvs:3.3.4"
+      ],
+      "topics": [
+        "session",
+        "credentials"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-009",
+      "title": "Weak or plaintext password storage",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "Passwords are stored as typed, hashed with a fast general-purpose hash (MD5/SHA-*), or hashed with too low a work factor.",
+      "remediation": "Hash passwords with a slow, salted algorithm: Argon2id, scrypt, or bcrypt (cost 10 or more), for example `argon2-cffi`/`passlib` in Python or `argon2`/`bcrypt` in Node. Rehash on next login to migrate existing hashes.",
+      "standards": [
+        "cwe:916",
+        "asvs:11.4.2"
+      ],
+      "topics": [
+        "credentials"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-010",
+      "title": "Identity or tenant trusted from a client-controllable header",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "User, role, or tenant identity is read from a request header that any client can set.",
+      "remediation": "Derive identity, role, and tenant from a verified credential (session or signed token), not from request headers. If a gateway injects identity headers, have it sign them (or use mTLS) and verify that at the service, and strip the headers from client traffic.",
+      "standards": [
+        "cwe:290",
+        "asvs:8.3.1"
+      ],
+      "topics": [
+        "identity-assertion",
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-011",
+      "title": "Sensitive or state-changing entrypoint without authentication",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "An endpoint that changes data, exposes sensitive data, or performs admin work runs with no authentication.",
+      "remediation": "Require authentication before the handler runs (route middleware, a dependency, or a guard), or declare the endpoint public in `.permiscope.json` (`public_paths`) if anonymous access is intended.",
+      "standards": [
+        "cwe:306",
+        "asvs:8.2.1",
+        "api:API2"
+      ],
+      "topics": [
+        "authentication",
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-012",
+      "title": "Webhook without signature verification",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "A webhook endpoint processes events without verifying the sender's signature.",
+      "remediation": "Verify the provider's signature over the raw request body before processing (for example `stripe.webhooks.constructEvent`, Svix/Standard Webhooks, or an HMAC checked with a constant-time comparison), and reject stale timestamps.",
+      "standards": [
+        "cwe:347"
+      ],
+      "topics": [
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-013",
+      "title": "Insecure OAuth flow (implicit, password grant, missing PKCE/state)",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "The OAuth client uses a flow the OAuth 2.0 Security BCP (RFC 9700) deprecates, or turns off `state`/PKCE.",
+      "remediation": "Use the authorization code flow with PKCE (`S256`) and `state`; drop the implicit and resource-owner password grants.",
+      "standards": [
+        "cwe:352",
+        "asvs:10.4.4",
+        "asvs:10.2.1",
+        "rfc:9700#2.1.1"
+      ],
+      "topics": [
+        "authentication"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-014",
+      "title": "TLS certificate verification disabled",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "An outbound HTTPS client skips certificate verification, so network attackers can impersonate the server.",
+      "remediation": "Keep certificate verification on. For private CAs, pass the CA bundle (`verify='/path/ca.pem'` in requests/httpx, `ca:` in Node) instead of disabling verification.",
+      "standards": [
+        "cwe:295"
+      ],
+      "topics": [
+        "transmission"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-015",
+      "title": "Timing-unsafe secret comparison",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "hardening",
+      "severity": "low",
+      "summary": "A secret (API key, token, signature) is compared with `==`, which can leak how many leading characters match.",
+      "remediation": "Compare secrets in constant time: `hmac.compare_digest` (Python) or `crypto.timingSafeEqual` on equal-length buffers (Node). Better still, store a hash of API keys and compare hashes.",
+      "standards": [
+        "cwe:208"
+      ],
+      "topics": [
+        "credentials"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-016",
+      "title": "Token issued without expiry",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "hardening",
+      "severity": "medium",
+      "summary": "A JWT is minted with no expiry, so a leaked token works forever.",
+      "remediation": "Give every issued token an expiry (`expiresIn` in jsonwebtoken, `setExpirationTime` in jose, an `exp` claim in PyJWT); keep access tokens short-lived (minutes) and use rotating refresh tokens for longer sessions.",
+      "standards": [
+        "cwe:613",
+        "asvs:9.2.1"
+      ],
+      "topics": [
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-017",
+      "title": "No brute-force protection on authentication endpoints",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "hardening",
+      "severity": "low",
+      "summary": "Login, token, password-reset, or MFA endpoints exist but no rate limiting or lockout was found in the code.",
+      "remediation": "Rate-limit login, token, password-reset, and MFA endpoints by account and by client IP, with backoff or lockout (for example `express-rate-limit`, `slowapi`, DRF throttles, or the gateway/WAF).",
+      "standards": [
+        "cwe:307",
+        "asvs:6.3.1"
+      ],
+      "topics": [
+        "authentication"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-018",
+      "title": "Session not regenerated at login (fixation)",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "Login stores the user in the existing session without issuing a new session ID.",
+      "remediation": "Regenerate the session ID on login (`req.session.regenerate` in express-session; `django.contrib.auth.login` or `request.session.cycle_key()` in Django) before storing the user.",
+      "standards": [
+        "cwe:384",
+        "asvs:7.2.4"
+      ],
+      "topics": [
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-019",
+      "title": "CORS allows arbitrary origins with credentials",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "CORS reflects or wildcards the request origin while allowing credentials, so any website can make authenticated requests and read the responses.",
+      "remediation": "Allow only an explicit list of trusted origins when credentials are enabled; never reflect the request origin or allow `*`/`null` with credentials.",
+      "standards": [
+        "cwe:942",
+        "asvs:V3.5",
+        "api:API8"
+      ],
+      "topics": [
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-AUTHN-020",
+      "title": "Auth-critical dependency with a known vulnerability",
+      "area": "authn",
+      "areaLabel": "Authentication",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "An authentication or token library is declared at a version with a published vulnerability that applies here.",
+      "remediation": "Upgrade to the fixed version named in the finding; if no fix exists, migrate to a maintained library and apply the documented mitigation now.",
+      "standards": [
+        "cve:CVE-2020-15084",
+        "cve:CVE-2022-23539",
+        "cve:CVE-2022-23540",
+        "cve:CVE-2022-23541",
+        "cve:CVE-2022-25896",
+        "cve:CVE-2022-29217",
+        "cve:CVE-2024-33663",
+        "cve:CVE-2024-33664",
+        "cve:CVE-2025-29927",
+        "cve:CVE-2026-85394"
+      ],
+      "topics": [
+        "authentication"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-001",
+      "title": "Object fetched by request-controlled ID without object-level authorization (BOLA/IDOR)",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A record is loaded or changed by an ID from the request, and nothing checks that the caller may access that record.",
+      "remediation": "Scope the query to the caller (`where: { id, orgId: user.orgId }` or `.filter(owner=request.user)`), or call an instance-level check (`can(user, 'read', record)`, `permit.check(user, 'read', {type, key, tenant})`) before returning or changing it. Return 404 rather than 403 so IDs cannot be probed.",
+      "standards": [
+        "cwe:639",
+        "cwe:862",
+        "asvs:8.2.2",
+        "api:API1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-002",
+      "title": "Collection query not scoped to caller or tenant",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A list endpoint returns records without filtering by the caller's tenant or ownership.",
+      "remediation": "Filter every list query by the caller's tenant or ownership (`where: { orgId: user.orgId }`, `.filter(org=request.user.org)`), or use a policy-aware filter (row-level security, `filterObjects`, query scoping in the ORM layer) so new queries are scoped by default.",
+      "standards": [
+        "cwe:862",
+        "asvs:8.2.2",
+        "asvs:8.4.1",
+        "api:API1"
+      ],
+      "topics": [
+        "access-control",
+        "data-minimisation"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-003",
+      "title": "Privileged operation without role or permission check (BFLA)",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "An admin or role-changing endpoint only requires a signed-in user.",
+      "remediation": "Add a function-level check before the handler (`requireRole('admin')`, `Depends(require_admin)`, `IsAdminUser`, `@Roles('admin')`) or, better, a permission check (`can(user, 'manage', 'User')`), and deny by default for every route under the admin prefix.",
+      "standards": [
+        "cwe:862",
+        "asvs:8.2.1",
+        "api:API5"
+      ],
+      "topics": [
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-004",
+      "title": "Request body mass-assigned into persistence",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "The raw request body is written into a database record, so callers can set columns they should not control.",
+      "remediation": "Parse the body with an allowlist schema (zod `.strict()`, Pydantic model with explicit fields, DRF serializer with explicit `fields` and `read_only_fields`) and write only those fields; never pass `req.body` or `**request.json()` to the ORM.",
+      "standards": [
+        "cwe:915",
+        "asvs:15.3.3",
+        "api:API3"
+      ],
+      "topics": [
+        "access-control",
+        "integrity"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-005",
+      "title": "Tenant selected from request without membership check",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A tenant or organization ID from the URL, body, or header selects the data, and nothing checks the caller belongs to that tenant.",
+      "remediation": "Check membership before using a tenant ID from the request (`requireMembership(orgId)`, `Depends(require_org_member)`), or ignore the request value and use the tenant from the caller's session/token.",
+      "standards": [
+        "cwe:639",
+        "asvs:8.4.1",
+        "api:API1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-006",
+      "title": "Authorization decided from client-supplied role or privilege flag",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "A role, admin flag, or permission sent by the client decides access, or the client chooses its own role.",
+      "remediation": "Read roles and permissions only from server-side state (the session, a verified token, or the database), and assign roles from server-side data such as the invitation record.",
+      "standards": [
+        "cwe:807",
+        "asvs:8.3.1"
+      ],
+      "topics": [
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-007",
+      "title": "Hardcoded role checks scattered across the codebase",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Role string comparisons are spread across many files, so the access policy is implicit and hard to audit or change.",
+      "remediation": "Centralize decisions behind one policy function or engine (`can(user, action, resource)`), keep the role-to-permission mapping in one place (code or policy-as-code such as OPA/Rego, Cedar, or a policy service), and test it as a table.",
+      "standards": [
+        "asvs:8.1.1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-008",
+      "title": "Sensitive fields exposed without field-level filtering",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "A user-like record is returned whole, so password hashes, internal flags, and other private columns reach clients.",
+      "remediation": "Return an explicit response shape: `select`/`omit` in Prisma, a DTO or `toPublicUser()`, a Pydantic `response_model`, or a DRF serializer with an explicit `fields` list that excludes secrets and privilege flags.",
+      "standards": [
+        "asvs:8.2.3",
+        "asvs:15.3.1",
+        "api:API3"
+      ],
+      "topics": [
+        "data-minimisation"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-009",
+      "title": "Authorization fails open on error",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "When the authorization check throws (policy service down, token parse error), the code allows the request.",
+      "remediation": "Deny on error: return `false`/403 from the catch block, log the failure, and alert. If availability matters, cache the last known decision with a short TTL instead of allowing everything.",
+      "standards": [
+        "cwe:636",
+        "asvs:V16.5"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-010",
+      "title": "Authorization cache key omits decision inputs",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "architectural-risk",
+      "severity": "medium",
+      "summary": "A cached authorization decision is keyed only by the user, so one decision is reused for other resources or actions.",
+      "remediation": "Key cached decisions by every input to the decision: subject, action, resource (type and ID), and tenant, for example `authz:${user.id}:${tenantId}:${action}:${resourceType}:${resourceId}`; keep TTLs short and invalidate on role or membership changes.",
+      "standards": [
+        "cwe:863",
+        "asvs:8.3.2"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-011",
+      "title": "Per-item authorization calls in a loop (N+1)",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "The code makes one authorization call per item in a collection, which is slow and tempts teams to cache unsafely.",
+      "remediation": "Use a bulk decision API (`bulk_check`, `filterObjects`, `checkMany`, OPA partial evaluation) or push the authorization filter into the query so one call covers the whole list.",
+      "standards": [],
+      "topics": [
+        "performance"
+      ]
+    },
+    {
+      "id": "PSC-AUTHZ-012",
+      "title": "Authorization enforced only in Next.js middleware/proxy",
+      "area": "authz",
+      "areaLabel": "Authorization",
+      "kind": "architectural-risk",
+      "severity": "medium",
+      "summary": "A Next.js route relies on `middleware.ts` alone; the handler never verifies the session or permissions.",
+      "remediation": "Verify the session and permissions inside each route handler, server action, and data-access function (`const session = await auth(); if (!session) return 401`); treat middleware as an optimistic redirect only.",
+      "standards": [
+        "cve:CVE-2025-29927",
+        "asvs:8.3.1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-LIFE-001",
+      "title": "No negative authorization tests",
+      "area": "lifecycle",
+      "areaLabel": "Lifecycle",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Entrypoints rely on authorization checks, but no test asserts that an unauthorized caller is refused (401/403).",
+      "remediation": "Add tests that call protected entrypoints as the wrong user, the wrong tenant, and an anonymous caller, and assert 401/403/404. Keep them next to the happy-path tests so a refactor that drops a check fails CI.",
+      "standards": [],
+      "topics": [
+        "secure-development"
+      ]
+    },
+    {
+      "id": "PSC-LIFE-002",
+      "title": "Policy-as-code without tests",
+      "area": "lifecycle",
+      "areaLabel": "Lifecycle",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Authorization policies are kept as code (Rego, Cedar, OpenFGA) but have no policy tests.",
+      "remediation": "Test policies like code: `opa test` with `_test.rego` files, `fga model test` with `.fga.yaml` test files, or Cedar test cases. Cover at least one allow and one deny per rule, and run them in CI.",
+      "standards": [],
+      "topics": [
+        "secure-development"
+      ]
+    },
+    {
+      "id": "PSC-LIFE-003",
+      "title": "No audit trail for security-relevant actions",
+      "area": "lifecycle",
+      "areaLabel": "Lifecycle",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "State-changing entrypoints or tools exist, but no audit logging was found.",
+      "remediation": "Record who did what to which resource, and the authorization decision, for every state-changing and administrative action: user, acting agent, tool or endpoint, resource, decision, and a request or task ID. Write it to an append-only store that application users cannot modify.",
+      "standards": [
+        "asvs:16.3.1",
+        "asvs:16.3.2"
+      ],
+      "topics": [
+        "logging"
+      ]
+    },
+    {
+      "id": "PSC-MCP-001",
+      "title": "Remote MCP server without authentication",
+      "area": "mcp",
+      "areaLabel": "MCP",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "An MCP server is reachable over HTTP and accepts tool calls without an access token.",
+      "remediation": "Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec requires: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.",
+      "standards": [
+        "cwe:306",
+        "mcp:authorization"
+      ],
+      "topics": [
+        "authentication",
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-MCP-002",
+      "title": "MCP token passthrough to downstream APIs",
+      "area": "mcp",
+      "areaLabel": "MCP",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "The MCP server forwards the access token it received from the client to another API instead of obtaining its own token for that API.",
+      "remediation": "Do not forward client tokens. Get a token for the downstream API that is issued to this server: OAuth 2.0 Token Exchange (RFC 8693) with the downstream API as `resource`/`audience`, or the server's own client credentials plus a per-user authorization check. Accept only tokens whose audience is this MCP server.",
+      "standards": [
+        "cwe:441",
+        "mcp:token-passthrough"
+      ],
+      "topics": [
+        "agent-identity"
+      ]
+    },
+    {
+      "id": "PSC-MCP-003",
+      "title": "MCP access-token audience not validated",
+      "area": "mcp",
+      "areaLabel": "MCP",
+      "kind": "vulnerability",
+      "severity": "high",
+      "summary": "The MCP server accepts bearer tokens without checking that they were issued for this server (audience or resource indicator).",
+      "remediation": "Validate the token audience against this server's canonical URL: verify JWTs with an expected audience (`jwtVerify(token, jwks, { issuer, audience })`) or check the introspection response's `aud` (the TypeScript SDK's `checkResourceAllowed`), and have clients request tokens with the RFC 8707 `resource` parameter. In Python, check `aud` inside the TokenVerifier.",
+      "standards": [
+        "asvs:9.2.3",
+        "asvs:10.3.1",
+        "mcp:audience"
+      ],
+      "topics": [
+        "identity-assertion"
+      ]
+    },
+    {
+      "id": "PSC-MCP-004",
+      "title": "MCP tool without per-tool authorization",
+      "area": "mcp",
+      "areaLabel": "MCP",
+      "kind": "agentic-risk",
+      "severity": "medium",
+      "summary": "A tool that reads or changes data runs for any client that can connect; no scope or permission check limits who may call it.",
+      "remediation": "Check a scope or permission in each tool (`requireScope(extra.authInfo, 'invoices:write')`, `if 'records:read' not in token.scopes: raise ...`), request the minimum scopes per tool, and still authorize the underlying resource for the calling user.",
+      "standards": [
+        "asvs:8.2.1",
+        "asi:ASI02",
+        "mcp:scope-minimization"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-MCP-005",
+      "title": "MCP HTTP server bound to all interfaces or without Origin validation",
+      "area": "mcp",
+      "areaLabel": "MCP",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "An HTTP MCP server listens on every network interface, or does not validate the Origin header, so other hosts or malicious web pages (via DNS rebinding) can reach it.",
+      "remediation": "Bind local servers to 127.0.0.1 and validate the `Origin` and `Host` headers on every request (TypeScript: `allowedHosts`/`allowedOrigins` or `createMcpExpressApp`; Python: `TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=[...])`). Require authentication for anything reachable beyond localhost.",
+      "standards": [
+        "cwe:346",
+        "mcp:origin-validation"
+      ],
+      "topics": [
+        "external-boundary"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-001",
+      "title": "Wildcard permission grants",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "A role, key, or token is granted `*` (every action or resource), so it silently gains every capability added later and access reviews cannot see what it allows.",
+      "remediation": "List the actions each role needs (`invoice:read`, `invoice:approve`). Keep a true super-admin as a separate, audited break-glass role, and give API keys, service accounts, and agents the narrowest scope per integration or task.",
+      "standards": [
+        "cwe:269",
+        "asvs:8.2.1"
+      ],
+      "topics": [
+        "access-control",
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-002",
+      "title": "Global admin bypass in a multi-tenant app",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "medium",
+      "summary": "An authorization helper returns allow for any user with a global admin role or flag before checking the tenant, so an admin of one organization can act in every organization.",
+      "remediation": "Check the role on the user's membership in the resource's tenant (`membership.role === 'admin'` for `resource.orgId`). If platform staff really need cross-tenant access, give them a distinct, explicit platform role, require it only on dedicated support routes, and audit every use.",
+      "standards": [
+        "asvs:8.4.1",
+        "cwe:863"
+      ],
+      "topics": [
+        "access-control",
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-003",
+      "title": "Role stored on the user, not on the tenant membership",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "medium",
+      "summary": "Users belong to several organizations through a membership table, but their role is a single field on the user, so a user has the same role in every organization they join.",
+      "remediation": "Move the role onto the membership (`Membership { userId, orgId, role }`) and authorize against the membership for the resource's tenant. Keep any platform-wide role in a separate, clearly named field used only for staff tooling.",
+      "standards": [
+        "asvs:8.4.1",
+        "cwe:269"
+      ],
+      "topics": [
+        "access-control",
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-004",
+      "title": "Roles minted per resource",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Role names are built from resource IDs (`project:42:editor`) or the role list keeps growing, so roles stand in for relationships and the policy cannot be reviewed or tested as a whole.",
+      "remediation": "Model these as relationships or roles on resource instances (`user is editor of project:42`) with a ReBAC or resource-role model (OpenFGA, SpiceDB, Permit.io resource roles, Oso, or a `ProjectMember` table with a role column), and check `can(user, 'edit', project)` instead of comparing role strings.",
+      "standards": [
+        "asvs:8.1.1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-005",
+      "title": "Attribute rules hand-coded next to role checks",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Access combines a role with resource or user attributes (department, region, amount, plan) inside handlers, so the rule is undocumented, untested as a policy, and drifts as it is copied.",
+      "remediation": "Move the rule into one policy function or engine that takes attributes as inputs (ABAC: `can(user, 'approve', expense)` where the policy reads `expense.amount` and `user.department`), keep it in one place, and test it as a decision table.",
+      "standards": [
+        "asvs:8.1.1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-006",
+      "title": "Record-level operations authorized by role alone",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "medium",
+      "summary": "Several endpoints act on one record by ID but decide access by role or a type-level permission only, so any `editor` can edit every record, not just the ones they own, share, or belong to.",
+      "remediation": "Add an instance-level check where the record is loaded: scope the query to the caller (`where: { id, orgId }`), check ownership or membership, or ask a policy engine with the resource (`permit.check(user, 'update', { type: 'project', key: id })`). Keep roles for the coarse gate and relationships for the record.",
+      "standards": [
+        "asvs:8.2.2",
+        "asvs:8.1.1"
+      ],
+      "topics": [
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-POLICY-007",
+      "title": "One role gates many unrelated capabilities",
+      "area": "policy",
+      "areaLabel": "Policy quality",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "A single role is the only gate for many operations across unrelated areas, so anyone who needs one of them gets all of them, which defeats least privilege and separation of duties.",
+      "remediation": "Split the role into permissions per capability (`users:invite`, `billing:manage`, `audit:read`), check the permission in each handler (`requirePermission('billing:manage')`), and compose roles from permissions so support, billing, and security staff each get only what they need.",
+      "standards": [
+        "asvs:8.2.1",
+        "cwe:269"
+      ],
+      "topics": [
+        "access-control",
+        "privileged-access"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-001",
+      "title": "Authorization data embedded in tokens",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "architectural-risk",
+      "severity": "low",
+      "summary": "Roles, permissions, groups, or memberships are copied into a self-contained token, so they go stale until it expires and the token grows with every grant.",
+      "remediation": "Keep tokens to identity and tenant (`sub`, `org_id`) and resolve permissions when you make the decision, from a policy engine or a cache keyed by user and tenant. If claims must stay in the token, keep its lifetime short (minutes), add a version claim the server checks on each request, and re-issue the token when roles change.",
+      "standards": [
+        "asvs:8.3.2",
+        "rfc:9068#2.2.3.1",
+        "cwe:613"
+      ],
+      "topics": [
+        "session",
+        "access-control"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-002",
+      "title": "Long-lived self-contained tokens",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "hardening",
+      "severity": "low",
+      "summary": "Access tokens or stateless sessions live for hours or days, so a leaked token, a logout, or a deactivated account keeps working until the token expires.",
+      "remediation": "Keep access tokens short-lived (5 to 15 minutes) and renew them with a rotating refresh token checked against the account; keep stateless sessions within your re-authentication policy (for example 12 to 24 hours) and add server-side revocation if they must live longer.",
+      "standards": [
+        "cwe:613",
+        "asvs:7.3.2",
+        "rfc:9700#2.3"
+      ],
+      "topics": [
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-003",
+      "title": "Refresh tokens not rotated or invalidated",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "hardening",
+      "severity": "medium",
+      "summary": "A refresh handler accepts the same refresh token again and again (or issues a new one without retiring the old), so a stolen refresh token keeps minting access and its reuse is never noticed.",
+      "remediation": "Rotate refresh tokens on every use: store them (or their `jti`) server-side, mark the presented one used and issue a new one in the same transaction, and when a used token comes back, revoke the whole token family. In SimpleJWT set `ROTATE_REFRESH_TOKENS` and `BLACKLIST_AFTER_ROTATION` and install `token_blacklist`.",
+      "standards": [
+        "asvs:10.4.5",
+        "rfc:9700#4.14",
+        "cwe:294"
+      ],
+      "topics": [
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-004",
+      "title": "Refresh does not re-check the account",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "New tokens are minted from the old token's claims without loading the account, so a deactivated, deleted, or demoted user can keep refreshing access indefinitely.",
+      "remediation": "On every refresh, load the account (and membership) by the token's subject, reject it if it is disabled, deleted, or removed from the tenant, and build the new token's claims from current data rather than copying the old token's claims.",
+      "standards": [
+        "asvs:7.4.2",
+        "asvs:8.3.2",
+        "cwe:613"
+      ],
+      "topics": [
+        "session",
+        "account-lifecycle"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-005",
+      "title": "Tokens cannot be revoked",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "hardening",
+      "severity": "low",
+      "summary": "Self-contained tokens are issued but nothing can withdraw one before it expires, or logout only deletes the cookie and leaves the token or session valid.",
+      "remediation": "Give the server a way to end a token: a per-user `tokenVersion` (or a `sessions_valid_after` timestamp) checked on each request, a deny-list of `jti` values until expiry, or server-side sessions. On logout, destroy the server-side session or bump the version, then clear the cookie.",
+      "standards": [
+        "asvs:7.4.1",
+        "cwe:613"
+      ],
+      "topics": [
+        "session",
+        "account-lifecycle"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-006",
+      "title": "Offboarding leaves sessions and tokens valid",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "Disabling or deleting an account (or removing a membership) does not end its sessions or tokens, and requests do not re-check the account, so the user keeps access until their token expires.",
+      "remediation": "When you disable, delete, or remove a user, also revoke their sessions and tokens in the same operation (delete session rows, bump `tokenVersion`, revoke refresh tokens, call the IdP's revoke or sign-out API), and have the request path reject disabled accounts. SCIM deprovisioning should trigger the same path.",
+      "standards": [
+        "asvs:7.4.2",
+        "cwe:613"
+      ],
+      "topics": [
+        "account-lifecycle",
+        "session"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-007",
+      "title": "Whole user record in a token",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "vulnerability",
+      "severity": "medium",
+      "summary": "A whole user object is signed into a token, so every field (password hash, email, internal flags) is readable by anyone who holds it, it grows with the schema, and its contents go stale.",
+      "remediation": "Sign an explicit, minimal claim set (`{ sub: user.id, org_id }`) and look up anything else on the server. JWT payloads are only base64-encoded; use JWE if a claim must stay confidential.",
+      "standards": [
+        "cwe:201",
+        "rfc:9068#6",
+        "asvs:8.3.2"
+      ],
+      "topics": [
+        "session",
+        "data-minimisation"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-008",
+      "title": "Entra ID group overage not handled",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "hardening",
+      "severity": "medium",
+      "summary": "Group membership is read from the `groups` claim of a Microsoft Entra ID token, but Entra omits that claim for users in too many groups and the code never handles the overage indicator.",
+      "remediation": "Detect the overage indicator (`_claim_names.groups`, or `hasgroups` in implicit-flow tokens) and fetch the user's groups from Microsoft Graph (`/me/transitiveMemberOf`, `getMemberObjects`) with caching. Better, use app roles (the `roles` claim) or emit only groups assigned to the application (`groupMembershipClaims: ApplicationGroup`).",
+      "standards": [
+        "cwe:863"
+      ],
+      "topics": [
+        "access-control",
+        "identity-assertion"
+      ]
+    },
+    {
+      "id": "PSC-TOKEN-009",
+      "title": "Broad OAuth scopes requested",
+      "area": "token",
+      "areaLabel": "Tokens",
+      "kind": "hardening",
+      "severity": "low",
+      "summary": "The app requests provider scopes that grant far more than a typical feature needs (full mailbox, every Drive file, tenant-wide write, every repository), so a leaked token or a misled agent can do all of it.",
+      "remediation": "Request the narrowest scope per feature (`gmail.send`, `drive.file`, `Files.Read`, `public_repo` or a fine-grained GitHub token) and ask for more incrementally when a user needs it. Give agents and integrations their own narrowly scoped tokens instead of a user's broad one.",
+      "standards": [
+        "asvs:10.2.3",
+        "rfc:9700#2.3",
+        "mcp:scope-minimization"
+      ],
+      "topics": [
+        "access-control",
+        "agent-identity"
+      ]
+    }
+  ]
+}

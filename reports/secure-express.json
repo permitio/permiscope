@@ -1,0 +1,3790 @@
+{
+  "tool": {
+    "name": "permiscope",
+    "version": "0.4.2"
+  },
+  "root": "examples/secure-express-api",
+  "scanned_at": "2026-12-14T15:10:39+00:00",
+  "inventory": {
+    "languages": {
+      "typescript": 23
+    },
+    "unsupported_languages": {},
+    "libraries": [
+      {
+        "name": "ai",
+        "ecosystem": "npm",
+        "version": "6.0.12",
+        "category": "agent-framework",
+        "label": "Vercel AI SDK",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "argon2",
+        "ecosystem": "npm",
+        "version": "0.41.1",
+        "category": "authn",
+        "label": "Argon2",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "jose",
+        "ecosystem": "npm",
+        "version": "5.9.6",
+        "category": "jwt",
+        "label": "jose",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "jsonwebtoken",
+        "ecosystem": "npm",
+        "version": "9.0.2",
+        "category": "jwt",
+        "label": "jsonwebtoken",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "@modelcontextprotocol/sdk",
+        "ecosystem": "npm",
+        "version": "1.32.1",
+        "category": "mcp",
+        "label": "MCP TypeScript SDK",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "@prisma/client",
+        "ecosystem": "npm",
+        "version": "5.22.0",
+        "category": "orm",
+        "label": "Prisma",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "prisma",
+        "ecosystem": "npm",
+        "version": "5.22.0",
+        "category": "orm",
+        "label": "Prisma",
+        "manifest": "package.json",
+        "locked": false
+      },
+      {
+        "name": "express-rate-limit",
+        "ecosystem": "npm",
+        "version": "7.4.1",
+        "category": "rate-limit",
+        "label": "express-rate-limit",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "express-session",
+        "ecosystem": "npm",
+        "version": "1.18.1",
+        "category": "session",
+        "label": "express-session",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "zod",
+        "ecosystem": "npm",
+        "version": "3.23.8",
+        "category": "validation",
+        "label": "Zod",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "express",
+        "ecosystem": "npm",
+        "version": "4.21.1",
+        "category": "web-framework",
+        "label": "Express",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "cors",
+        "ecosystem": "npm",
+        "version": "2.8.5",
+        "category": "web-security",
+        "label": "cors",
+        "manifest": "package.json",
+        "locked": true
+      },
+      {
+        "name": "helmet",
+        "ecosystem": "npm",
+        "version": "8.0.0",
+        "category": "web-security",
+        "label": "Helmet",
+        "manifest": "package.json",
+        "locked": true
+      }
+    ],
+    "frameworks": [
+      "Express"
+    ],
+    "manifests": [
+      "package.json"
+    ]
+  },
+  "entrypoints": [
+    {
+      "id": "TOOL lookupCustomer",
+      "kind": "agent-tool",
+      "method": "TOOL",
+      "path": "lookupCustomer",
+      "framework": "vercel-ai",
+      "file": "src/agent/tools.ts",
+      "line": 53,
+      "end_line": 64,
+      "handler": "execute",
+      "middleware": [],
+      "authn": "unknown",
+      "authn_evidence": [
+        "runs inside an agent; authentication happens where the agent is invoked"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "line 57: query scoped to the caller"
+      ],
+      "id_params": [
+        "customerId"
+      ],
+      "data_ops": [
+        {
+          "line": 57,
+          "model": "customer",
+          "op": "read",
+          "text": "prisma.customer.findFirst({ where: { id: customerId, orgId: ctx.user.orgId }, select: { id: true, name: true, email: true }, })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": "createSupportTools"
+    },
+    {
+      "id": "TOOL refundPayment",
+      "kind": "agent-tool",
+      "method": "TOOL",
+      "path": "refundPayment",
+      "framework": "vercel-ai",
+      "file": "src/agent/tools.ts",
+      "line": 67,
+      "end_line": 108,
+      "handler": "execute",
+      "middleware": [],
+      "authn": "unknown",
+      "authn_evidence": [
+        "runs inside an agent; authentication happens where the agent is invoked"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 83: instance-level permission check `const allowed = await authorize(ctx.user, 'refund', { type:\u2026`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "invoiceId"
+      ],
+      "data_ops": [
+        {
+          "line": 76,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: invoiceId, orgId: ctx.user.orgId, status: 'paid' }, select: { id: true, orgId: true, amountCents: true, stripePaymentInt",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "external-communication",
+        "payments",
+        "reads-data"
+      ],
+      "approval": true,
+      "credentials": [],
+      "server": "createSupportTools"
+    },
+    {
+      "id": "TOOL runReport",
+      "kind": "agent-tool",
+      "method": "TOOL",
+      "path": "runReport",
+      "framework": "vercel-ai",
+      "file": "src/agent/tools.ts",
+      "line": 111,
+      "end_line": 121,
+      "handler": "execute",
+      "middleware": [],
+      "authn": "unknown",
+      "authn_evidence": [
+        "runs inside an agent; authentication happens where the agent is invoked"
+      ],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [],
+      "tags": [],
+      "capabilities": [],
+      "approval": false,
+      "credentials": [],
+      "server": "createSupportTools"
+    },
+    {
+      "id": "GET /healthz",
+      "kind": "http",
+      "method": "GET",
+      "path": "/healthz",
+      "framework": "express",
+      "file": "src/app.ts",
+      "line": 58,
+      "end_line": 60,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [],
+      "tags": [
+        "public-intent"
+      ],
+      "capabilities": [],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "TOOL search_invoices",
+      "kind": "mcp-tool",
+      "method": "TOOL",
+      "path": "search_invoices",
+      "framework": "mcp-typescript",
+      "file": "src/mcp/server.ts",
+      "line": 78,
+      "end_line": 101,
+      "handler": "<inline>",
+      "middleware": [],
+      "authn": "enforced",
+      "authn_evidence": [
+        "MCP server requires a bearer token (src/mcp/server.ts:181)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 86: scope check `requireScope(extra.authInfo, 'invoices:read');`",
+        "line 86: instance-level permission check `requireScope(extra.authInfo, 'invoices:read');`",
+        "via requireScope (src/mcp/server.ts:41)",
+        "via userFromAuthInfo (src/mcp/server.ts:47)"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 88,
+          "model": "invoice",
+          "op": "list",
+          "text": "prisma.invoice.findMany({ where: { orgId: user.orgId, ...(status ? { status } : {}), OR: [ { number: { contains: query } }, { customer: { name: { contains: quer",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 50,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { id: subject }, select: { id: true, email: true, role: true, orgId: true }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": "acme-invoices"
+    },
+    {
+      "id": "TOOL get_invoice",
+      "kind": "mcp-tool",
+      "method": "TOOL",
+      "path": "get_invoice",
+      "framework": "mcp-typescript",
+      "file": "src/mcp/server.ts",
+      "line": 103,
+      "end_line": 117,
+      "handler": "<inline>",
+      "middleware": [],
+      "authn": "enforced",
+      "authn_evidence": [
+        "MCP server requires a bearer token (src/mcp/server.ts:181)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 108: scope check `requireScope(extra.authInfo, 'invoices:read');`",
+        "line 108: type-level permission check `requireScope(extra.authInfo, 'invoices:read');`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via requireScope (src/mcp/server.ts:41)",
+        "via userFromAuthInfo (src/mcp/server.ts:47)",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "invoiceId"
+      ],
+      "data_ops": [
+        {
+          "line": 110,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: invoiceId, orgId: user.orgId }, include: { lineItems: true }, })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 50,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { id: subject }, select: { id: true, email: true, role: true, orgId: true }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "external-communication",
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": "acme-invoices"
+    },
+    {
+      "id": "TOOL void_invoice",
+      "kind": "mcp-tool",
+      "method": "TOOL",
+      "path": "void_invoice",
+      "framework": "mcp-typescript",
+      "file": "src/mcp/server.ts",
+      "line": 119,
+      "end_line": 149,
+      "handler": "<inline>",
+      "middleware": [],
+      "authn": "enforced",
+      "authn_evidence": [
+        "MCP server requires a bearer token (src/mcp/server.ts:181)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 125: scope check `requireScope(extra.authInfo, 'invoices:write');`",
+        "line 125: type-level permission check `requireScope(extra.authInfo, 'invoices:write');`",
+        "line 130: instance-level permission check `const allowed = await authorize(user, 'void', { type: 'invo\u2026`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via requireScope (src/mcp/server.ts:41)",
+        "via userFromAuthInfo (src/mcp/server.ts:47)",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "invoiceId"
+      ],
+      "data_ops": [
+        {
+          "line": 127,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: invoiceId, orgId: user.orgId } })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 136,
+          "model": "invoice",
+          "op": "update",
+          "text": "prisma.invoice.update({ where: { id: invoice.id, orgId: user.orgId }, data: { status: 'void', voidedAt: new Date() }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 50,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { id: subject }, select: { id: true, email: true, role: true, orgId: true }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "external-communication",
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": true,
+      "credentials": [],
+      "server": "acme-invoices"
+    },
+    {
+      "id": "GET /.well-known/oauth-protected-resource/mcp",
+      "kind": "http",
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/mcp",
+      "framework": "express",
+      "file": "src/mcp/server.ts",
+      "line": 169,
+      "end_line": 176,
+      "handler": null,
+      "middleware": [
+        "express.json({ limit: '256kb' })"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [],
+      "tags": [
+        "auth-flow",
+        "public-intent"
+      ],
+      "capabilities": [],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /mcp",
+      "kind": "http",
+      "method": "POST",
+      "path": "/mcp",
+      "framework": "express",
+      "file": "src/mcp/server.ts",
+      "line": 178,
+      "end_line": 202,
+      "handler": null,
+      "middleware": [
+        "express.json({ limit: '256kb' })",
+        "validateOrigin",
+        "requireBearerAuth({ verifier, requiredScopes: ['invoices:read'], resourceMetadataUrl: new URL(RESOURCE_METADATA_PATH, co"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireBearerAuth({ verifier, requiredScopes: ['invoices:read'], resourceMetada\u2026 (authentication)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 86: instance-level permission check `requireScope(extra.authInfo, 'invoices:read');`",
+        "line 108: instance-level permission check `requireScope(extra.authInfo, 'invoices:read');`"
+      ],
+      "id_params": [],
+      "data_ops": [],
+      "tags": [
+        "state-changing"
+      ],
+      "capabilities": [],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/admin/users",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/admin/users",
+      "framework": "express",
+      "file": "src/routes/admin.ts",
+      "line": 12,
+      "end_line": 22,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireRole('admin')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireRole('admin') (role check)"
+      ],
+      "authz": "role",
+      "authz_evidence": [
+        "requireRole('admin') (role check)"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 15,
+          "model": "user",
+          "op": "list",
+          "text": "prisma.user.findMany({ where: parsed.data.q ? { email: { contains: parsed.data.q, mode: 'insensitive' } } : undefined, select: { id: true, email: true, name: tr",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "admin",
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /api/admin/users/:id/role",
+      "kind": "http",
+      "method": "POST",
+      "path": "/api/admin/users/:id/role",
+      "framework": "express",
+      "file": "src/routes/admin.ts",
+      "line": 24,
+      "end_line": 47,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireRole('admin')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireRole('admin') (role check)"
+      ],
+      "authz": "role",
+      "authz_evidence": [
+        "requireRole('admin') (role check)"
+      ],
+      "id_params": [
+        "id"
+      ],
+      "data_ops": [
+        {
+          "line": 31,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { id: req.params.id }, select: { role: true } })",
+          "by_id": true,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 34,
+          "model": "user",
+          "op": "update",
+          "text": "prisma.user.update({ where: { id: req.params.id }, data: { role: parsed.data.role }, select: { id: true, email: true, role: true }, })",
+          "by_id": true,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "admin",
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /api/assistant",
+      "kind": "http",
+      "method": "POST",
+      "path": "/api/assistant",
+      "framework": "express",
+      "file": "src/routes/assistant.ts",
+      "line": 26,
+      "end_line": 48,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "assistantLimiter",
+        "requireOrgRole('owner', 'billing')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner', 'billing') (permission check)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "requireOrgRole('owner', 'billing') (permission check)",
+        "line 62: instance-level permission check `const allowed = await authorize(ctx.user, 'read', { type: '\u2026`",
+        "line 83: instance-level permission check `const allowed = await authorize(ctx.user, 'refund', { type:\u2026`",
+        "via delegateToAgent (src/lib/delegation.ts:21)",
+        "via createSupportTools (src/agent/tools.ts:49)"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 57,
+          "model": "customer",
+          "op": "read",
+          "text": "prisma.customer.findFirst({ where: { id: customerId, orgId: ctx.user.orgId }, select: { id: true, name: true, email: true }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": "src/agent/tools.ts"
+        },
+        {
+          "line": 76,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: invoiceId, orgId: ctx.user.orgId, status: 'paid' }, select: { id: true, orgId: true, amountCents: true, stripePaymentInt",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": "src/agent/tools.ts"
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "external-communication",
+        "reads-data",
+        "untrusted-input"
+      ],
+      "approval": true,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /auth/login",
+      "kind": "http",
+      "method": "POST",
+      "path": "/auth/login",
+      "framework": "express",
+      "file": "src/routes/auth.ts",
+      "line": 63,
+      "end_line": 98,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "credentialLimiter"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 68,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { email } })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "auth-flow",
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /auth/signup",
+      "kind": "http",
+      "method": "POST",
+      "path": "/auth/signup",
+      "framework": "express",
+      "file": "src/routes/auth.ts",
+      "line": 100,
+      "end_line": 128,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "signupLimiter"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 107,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { email }, select: { id: true } })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 112,
+          "model": "organization",
+          "op": "create",
+          "text": "tx.organization.create({ data: { name: parsed.data.orgName, slug: `${slugify(parsed.data.orgName)}-${Date.now().toString(36)}` }, })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 115,
+          "model": "user",
+          "op": "create",
+          "text": "tx.user.create({ data: { email, name: parsed.data.name, passwordHash, orgId: org.id, memberships: { create: { orgId: org.id, role: 'owner' } }, }, })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "auth-flow",
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /auth/invitations/:token/accept",
+      "kind": "http",
+      "method": "POST",
+      "path": "/auth/invitations/:token/accept",
+      "framework": "express",
+      "file": "src/routes/auth.ts",
+      "line": 130,
+      "end_line": 162,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "credentialLimiter"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [
+        "token"
+      ],
+      "data_ops": [
+        {
+          "line": 136,
+          "model": "invitation",
+          "op": "read",
+          "text": "prisma.invitation.findUnique({ where: { token: req.params.token } })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 143,
+          "model": "user",
+          "op": "create",
+          "text": "tx.user.create({ data: { email: invitation.email, name: parsed.data.name, passwordHash, orgId: invitation.orgId }, })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 146,
+          "model": "membership",
+          "op": "create",
+          "text": "tx.membership.create({ data: { userId: created.id, orgId: invitation.orgId, role: invitation.role }, })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 149,
+          "model": "invitation",
+          "op": "update",
+          "text": "tx.invitation.update({ where: { token: invitation.token }, data: { acceptedAt: new Date() } })",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "public-intent",
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /auth/logout",
+      "kind": "http",
+      "method": "POST",
+      "path": "/auth/logout",
+      "framework": "express",
+      "file": "src/routes/auth.ts",
+      "line": 164,
+      "end_line": 172,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [],
+      "tags": [
+        "auth-flow",
+        "state-changing"
+      ],
+      "capabilities": [
+        "destructive"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/invoices",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/invoices",
+      "framework": "express",
+      "file": "src/routes/invoices.ts",
+      "line": 38,
+      "end_line": 60,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "line 43: query scoped to the caller"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 43,
+          "model": "invoice",
+          "op": "list",
+          "text": "prisma.invoice.findMany({ where: { orgId: req.user!.orgId, ...(status ? { status } : {}) }, orderBy: { issuedAt: 'desc' }, take: limit, ...(cursor ? { cursor: {",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/invoices/:id",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/invoices/:id",
+      "framework": "express",
+      "file": "src/routes/invoices.ts",
+      "line": 62,
+      "end_line": 72,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 69: instance-level permission check `const allowed = await authorize(req.user!, 'read', { type: \u2026`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "id"
+      ],
+      "data_ops": [
+        {
+          "line": 63,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId }, include: { lineItems: true, customer: { select: { id: true, name: true, email: ",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "external-communication",
+        "reads-data",
+        "untrusted-input"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /api/invoices",
+      "kind": "http",
+      "method": "POST",
+      "path": "/api/invoices",
+      "framework": "express",
+      "file": "src/routes/invoices.ts",
+      "line": 74,
+      "end_line": 110,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgRole('owner', 'billing')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner', 'billing') (permission check)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "requireOrgRole('owner', 'billing') (permission check)",
+        "line 80: query scoped to the caller"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 80,
+          "model": "customer",
+          "op": "read",
+          "text": "prisma.customer.findFirst({ where: { id: customerId, orgId }, select: { id: true } })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 83,
+          "model": "project",
+          "op": "read",
+          "text": "prisma.project.findFirst({ where: { id: projectId, orgId }, select: { id: true } })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 88,
+          "model": "invoice",
+          "op": "create",
+          "text": "prisma.invoice.create({ data: { number: `INV-${String(count + 1).padStart(5, '0')}`, orgId, customerId: customer.id, projectId, dueAt, status: 'draft', amountCe",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /api/invoices/export",
+      "kind": "http",
+      "method": "POST",
+      "path": "/api/invoices/export",
+      "framework": "express",
+      "file": "src/routes/invoices.ts",
+      "line": 112,
+      "end_line": 135,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgRole('owner', 'billing')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner', 'billing') (permission check)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "requireOrgRole('owner', 'billing') (permission check)",
+        "line 117: query scoped to the caller"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 117,
+          "model": "invoice",
+          "op": "list",
+          "text": "prisma.invoice.findMany({ where: { orgId, status: { in: ['paid', 'refunded'] }, exportedAt: null, paidAt: { gte: parsed.data.since } }, select: { id: true, numb",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 122,
+          "model": "invoice",
+          "op": "update",
+          "text": "prisma.invoice.updateMany({ where: { orgId, id: { in: invoices.map((invoice) => invoice.id) } }, data: { exportedAt: new Date() }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /api/invoices/:id/void",
+      "kind": "http",
+      "method": "POST",
+      "path": "/api/invoices/:id/void",
+      "framework": "express",
+      "file": "src/routes/invoices.ts",
+      "line": 137,
+      "end_line": 161,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgRole('owner', 'billing')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner', 'billing') (permission check)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "requireOrgRole('owner', 'billing') (permission check)",
+        "line 142: instance-level permission check `const allowed = await authorize(req.user!, 'void', { type: \u2026`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "id"
+      ],
+      "data_ops": [
+        {
+          "line": 139,
+          "model": "invoice",
+          "op": "read",
+          "text": "prisma.invoice.findFirst({ where: { id: req.params.id, orgId } })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 148,
+          "model": "invoice",
+          "op": "update",
+          "text": "prisma.invoice.update({ where: { id: invoice.id, orgId }, data: { status: 'void', voidedAt: new Date() }, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "external-communication",
+        "reads-data",
+        "untrusted-input",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/orgs/:orgId/projects",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/orgs/:orgId/projects",
+      "framework": "express",
+      "file": "src/routes/orgs.ts",
+      "line": 8,
+      "end_line": 16,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgMembership"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgMembership (permission check)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "requireOrgMembership (permission check)",
+        "line 10: query scoped to the caller"
+      ],
+      "id_params": [
+        "orgId"
+      ],
+      "data_ops": [
+        {
+          "line": 10,
+          "model": "project",
+          "op": "list",
+          "text": "prisma.project.findMany({ where: { orgId: membership.orgId, archived: false }, orderBy: { name: 'asc' }, take: 200, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/orgs/:orgId/members",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/orgs/:orgId/members",
+      "framework": "express",
+      "file": "src/routes/orgs.ts",
+      "line": 18,
+      "end_line": 27,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgMembership"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgMembership (permission check)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "requireOrgMembership (permission check)",
+        "line 20: query scoped to the caller"
+      ],
+      "id_params": [
+        "orgId"
+      ],
+      "data_ops": [
+        {
+          "line": 20,
+          "model": "membership",
+          "op": "list",
+          "text": "prisma.membership.findMany({ where: { orgId: membership.orgId }, include: { user: { select: { id: true, name: true, email: true } } }, orderBy: { createdAt: 'as",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/projects",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/projects",
+      "framework": "express",
+      "file": "src/routes/projects.ts",
+      "line": 9,
+      "end_line": 21,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "line 10: query scoped to the caller"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 10,
+          "model": "project",
+          "op": "list",
+          "text": "prisma.project.findMany({ where: { orgId: req.user!.orgId, archived: false }, orderBy: { createdAt: 'desc' }, take: 100, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/projects/:id",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/projects/:id",
+      "framework": "express",
+      "file": "src/routes/projects.ts",
+      "line": 23,
+      "end_line": 33,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "line 30: instance-level permission check `const allowed = await authorize(req.user!, 'read', { type: \u2026`",
+        "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
+        "via authorize (src/lib/permissions.ts:32)"
+      ],
+      "id_params": [
+        "id"
+      ],
+      "data_ops": [
+        {
+          "line": 24,
+          "model": "project",
+          "op": "read",
+          "text": "prisma.project.findFirst({ where: { id: req.params.id, orgId: req.user!.orgId }, include: { invoices: { orderBy: { issuedAt: 'desc' }, take: 20 } }, })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [],
+      "capabilities": [
+        "external-communication",
+        "reads-data",
+        "untrusted-input"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "DELETE /api/projects/:id",
+      "kind": "http",
+      "method": "DELETE",
+      "path": "/api/projects/:id",
+      "framework": "express",
+      "file": "src/routes/projects.ts",
+      "line": 35,
+      "end_line": 52,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgRole('owner')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner') (permission check)"
+      ],
+      "authz": "resource",
+      "authz_evidence": [
+        "requireOrgRole('owner') (permission check)",
+        "line 40: instance-level permission check `const allowed = await authorize(req.user!, 'archive', { typ\u2026`"
+      ],
+      "id_params": [
+        "id"
+      ],
+      "data_ops": [
+        {
+          "line": 37,
+          "model": "project",
+          "op": "read",
+          "text": "prisma.project.findFirst({ where: { id: req.params.id, orgId }, select: { id: true } })",
+          "by_id": true,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 43,
+          "model": "project",
+          "op": "update",
+          "text": "prisma.project.update({ where: { id: project.id, orgId }, data: { archived: true } })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "state-changing"
+      ],
+      "capabilities": [
+        "reads-data",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /share/:token",
+      "kind": "http",
+      "method": "GET",
+      "path": "/share/:token",
+      "framework": "express",
+      "file": "src/routes/share.ts",
+      "line": 8,
+      "end_line": 47,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [
+        "token"
+      ],
+      "data_ops": [
+        {
+          "line": 12,
+          "model": "shareLink",
+          "op": "read",
+          "text": "prisma.shareLink.findUnique({ where: { token: req.params.token }, include: { invoice: { select: { number: true, issuedAt: true, dueAt: true, status: true, amoun",
+          "by_id": false,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "public-intent",
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/users/me",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/users/me",
+      "framework": "express",
+      "file": "src/routes/users.ts",
+      "line": 24,
+      "end_line": 30,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 25,
+          "model": "user",
+          "op": "read",
+          "text": "prisma.user.findUnique({ where: { id: req.user!.id }, select: PUBLIC_USER_FIELDS, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "PATCH /api/users/me",
+      "kind": "http",
+      "method": "PATCH",
+      "path": "/api/users/me",
+      "framework": "express",
+      "file": "src/routes/users.ts",
+      "line": 32,
+      "end_line": 49,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)"
+      ],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 36,
+          "model": "user",
+          "op": "update",
+          "text": "prisma.user.update({ where: { id: req.user!.id }, data: { name: parsed.data.name }, select: PUBLIC_USER_FIELDS, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing"
+      ],
+      "capabilities": [
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "GET /api/users",
+      "kind": "http",
+      "method": "GET",
+      "path": "/api/users",
+      "framework": "express",
+      "file": "src/routes/users.ts",
+      "line": 51,
+      "end_line": 59,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.json({ limit: '1mb' })",
+        "session({ name: '__Host-acme.sid', secret: config.sessionSecret, store: options.sessionStore ?? redisSessionStore(), res",
+        "requireAuth",
+        "requireOrgRole('owner')"
+      ],
+      "authn": "enforced",
+      "authn_evidence": [
+        "requireAuth (authentication)",
+        "requireOrgRole('owner') (permission check)"
+      ],
+      "authz": "scoped-query",
+      "authz_evidence": [
+        "requireOrgRole('owner') (permission check)",
+        "line 52: query scoped to the caller"
+      ],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 52,
+          "model": "user",
+          "op": "list",
+          "text": "prisma.user.findMany({ where: { memberships: { some: { orgId: req.user!.orgId } } }, select: PUBLIC_USER_FIELDS, orderBy: { createdAt: 'asc' }, take: 200, })",
+          "by_id": false,
+          "scoped": true,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive"
+      ],
+      "capabilities": [
+        "reads-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    },
+    {
+      "id": "POST /webhooks/stripe",
+      "kind": "http",
+      "method": "POST",
+      "path": "/webhooks/stripe",
+      "framework": "express",
+      "file": "src/routes/webhooks.ts",
+      "line": 10,
+      "end_line": 53,
+      "handler": null,
+      "middleware": [
+        "helmet()",
+        "cors({ origin: config.allowedOrigins, credentials: true })",
+        "express.raw({ type: 'application/json', limit: '512kb' })"
+      ],
+      "authn": "none",
+      "authn_evidence": [],
+      "authz": "none",
+      "authz_evidence": [],
+      "id_params": [],
+      "data_ops": [
+        {
+          "line": 26,
+          "model": "invoice",
+          "op": "update",
+          "text": "prisma.invoice.updateMany({ where: { stripeInvoiceId: stripeInvoice.id }, data: { status: 'paid', paidAt: new Date() }, })",
+          "by_id": true,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        },
+        {
+          "line": 35,
+          "model": "invoice",
+          "op": "update",
+          "text": "prisma.invoice.updateMany({ where: { stripePaymentIntentId: charge.payment_intent }, data: { status: 'refunded' }, })",
+          "by_id": true,
+          "scoped": false,
+          "tenant_from_request": false,
+          "unbounded": false,
+          "raw_body": false,
+          "guarded": false,
+          "unguarded_mutation": false,
+          "file": null
+        }
+      ],
+      "tags": [
+        "sensitive",
+        "state-changing",
+        "webhook"
+      ],
+      "capabilities": [
+        "payments",
+        "writes-data"
+      ],
+      "approval": false,
+      "credentials": [],
+      "server": null
+    }
+  ],
+  "mcp_servers": [
+    {
+      "file": "src/mcp/server.ts",
+      "line": 63,
+      "sdk": "mcp-typescript",
+      "name": "acme-invoices",
+      "transport": "streamable-http",
+      "transport_file": "src/mcp/server.ts",
+      "transport_line": 189,
+      "auth": "enforced",
+      "auth_line": 181,
+      "audience_validated": true,
+      "bind_all_interfaces": false,
+      "bind_line": null,
+      "origin_validation": "enabled",
+      "evidence": [
+        "streamable-http transport (src/mcp/server.ts:189)",
+        "bearer token required"
+      ],
+      "tools": [
+        "search_invoices",
+        "get_invoice",
+        "void_invoice"
+      ]
+    }
+  ],
+  "signals": {
+    "identity_mechanisms": [
+      "Argon2",
+      "jose",
+      "jsonwebtoken",
+      "express-session"
+    ],
+    "authz_mechanisms": [
+      "resource-level checks on 10 entrypoints",
+      "caller-scoped queries on 8 entrypoints",
+      "role checks on 2 entrypoints"
+    ],
+    "rate_limiting": [
+      "express-rate-limit",
+      "src/routes/assistant.ts:13",
+      "src/routes/auth.ts:17",
+      "src/routes/auth.ts:25"
+    ],
+    "audit_logging": [
+      "src/agent/tools.ts:85",
+      "src/agent/tools.ts:99",
+      "src/agent/tools.ts:119",
+      "src/lib/audit.ts:22",
+      "src/mcp/server.ts:140",
+      "src/middleware/auth.ts:55",
+      "src/routes/admin.ts:39",
+      "src/routes/auth.ts:74",
+      "src/routes/auth.ts:86",
+      "src/routes/auth.ts:126"
+    ],
+    "agent_identity": [
+      "src/agent/tools.ts:12",
+      "src/agent/tools.ts:50",
+      "src/lib/audit.ts:5",
+      "src/lib/audit.ts:25",
+      "src/lib/delegation.ts:26",
+      "src/lib/delegation.ts:36",
+      "src/routes/assistant.ts:34"
+    ],
+    "token_exchange": true,
+    "approvals": [
+      "TOOL refundPayment (src/agent/tools.ts:67)",
+      "TOOL void_invoice (src/mcp/server.ts:119)"
+    ],
+    "negative_authz_tests": 14,
+    "policy_files": {},
+    "policy_tests": [],
+    "rls": [],
+    "role_literals": {
+      "admin": 1
+    },
+    "tenancy_fields": [
+      "User.orgId",
+      "Membership.orgId",
+      "Invitation.orgId",
+      "Project.orgId",
+      "Customer.orgId",
+      "Invoice.orgId",
+      "AuditEvent.orgId"
+    ],
+    "token_lifetimes": [
+      "src/lib/delegation.ts:25: `expiresIn: '2m'`",
+      "src/lib/tokens.ts:27: `expiresIn: options.expiresIn`"
+    ],
+    "revocation": [
+      "src/routes/auth.ts:166"
+    ],
+    "agent_configs": []
+  },
+  "findings": [],
+  "coverage": {
+    "files_seen": 28,
+    "files_analyzed": 28,
+    "skipped": {},
+    "by_language": {
+      "markdown": 1,
+      "json": 3,
+      "prisma": 1,
+      "typescript": 23
+    },
+    "unsupported": {},
+    "parse_errors": [],
+    "rule_errors": [],
+    "entrypoints_total": 31,
+    "authn_unknown": 3,
+    "authz_unknown": 0,
+    "routes_unread": 0,
+    "suppressed": {},
+    "notes": [
+      "Goldfish anti-FP: supported=0 contested=0 inconclusive=0 (see `permiscope goldfish` for isolated briefs)."
+    ]
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "enforcement:mcp-bearer",
+        "type": "enforcement",
+        "label": "MCP bearer auth",
+        "provenance": "observed"
+      },
+      {
+        "id": "enforcement:requireAuth",
+        "type": "enforcement",
+        "label": "requireAuth",
+        "provenance": "observed"
+      },
+      {
+        "id": "enforcement:requireBearerAuth",
+        "type": "enforcement",
+        "label": "requireBearerAuth",
+        "provenance": "observed"
+      },
+      {
+        "id": "enforcement:requireOrgRole",
+        "type": "enforcement",
+        "label": "requireOrgRole",
+        "provenance": "observed"
+      },
+      {
+        "id": "enforcement:requireRole",
+        "type": "enforcement",
+        "label": "requireRole",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:DELETE /api/projects/:id",
+        "type": "entrypoint",
+        "label": "DELETE /api/projects/:id",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /.well-known/oauth-protected-resource/mcp",
+        "type": "entrypoint",
+        "label": "GET /.well-known/oauth-protected-resource/mcp",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/admin/users",
+        "type": "entrypoint",
+        "label": "GET /api/admin/users",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/invoices",
+        "type": "entrypoint",
+        "label": "GET /api/invoices",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/invoices/:id",
+        "type": "entrypoint",
+        "label": "GET /api/invoices/:id",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/orgs/:orgId/members",
+        "type": "entrypoint",
+        "label": "GET /api/orgs/:orgId/members",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/orgs/:orgId/projects",
+        "type": "entrypoint",
+        "label": "GET /api/orgs/:orgId/projects",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/projects",
+        "type": "entrypoint",
+        "label": "GET /api/projects",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/projects/:id",
+        "type": "entrypoint",
+        "label": "GET /api/projects/:id",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/users",
+        "type": "entrypoint",
+        "label": "GET /api/users",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /api/users/me",
+        "type": "entrypoint",
+        "label": "GET /api/users/me",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /healthz",
+        "type": "entrypoint",
+        "label": "GET /healthz",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:GET /share/:token",
+        "type": "entrypoint",
+        "label": "GET /share/:token",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:PATCH /api/users/me",
+        "type": "entrypoint",
+        "label": "PATCH /api/users/me",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /api/admin/users/:id/role",
+        "type": "entrypoint",
+        "label": "POST /api/admin/users/:id/role",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /api/assistant",
+        "type": "entrypoint",
+        "label": "POST /api/assistant",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /api/invoices",
+        "type": "entrypoint",
+        "label": "POST /api/invoices",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /api/invoices/:id/void",
+        "type": "entrypoint",
+        "label": "POST /api/invoices/:id/void",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /api/invoices/export",
+        "type": "entrypoint",
+        "label": "POST /api/invoices/export",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /auth/invitations/:token/accept",
+        "type": "entrypoint",
+        "label": "POST /auth/invitations/:token/accept",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /auth/login",
+        "type": "entrypoint",
+        "label": "POST /auth/login",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /auth/logout",
+        "type": "entrypoint",
+        "label": "POST /auth/logout",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /auth/signup",
+        "type": "entrypoint",
+        "label": "POST /auth/signup",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /mcp",
+        "type": "entrypoint",
+        "label": "POST /mcp",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:POST /webhooks/stripe",
+        "type": "entrypoint",
+        "label": "POST /webhooks/stripe",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL get_invoice",
+        "type": "entrypoint",
+        "label": "TOOL get_invoice",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL lookupCustomer",
+        "type": "entrypoint",
+        "label": "TOOL lookupCustomer",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL refundPayment",
+        "type": "entrypoint",
+        "label": "TOOL refundPayment",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL runReport",
+        "type": "entrypoint",
+        "label": "TOOL runReport",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL search_invoices",
+        "type": "entrypoint",
+        "label": "TOOL search_invoices",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:TOOL void_invoice",
+        "type": "entrypoint",
+        "label": "TOOL void_invoice",
+        "provenance": "observed"
+      },
+      {
+        "id": "entrypoint:mcp:acme-invoices",
+        "type": "entrypoint",
+        "label": "mcp:acme-invoices",
+        "provenance": "observed"
+      },
+      {
+        "id": "identity:argon2",
+        "type": "identity",
+        "label": "Argon2",
+        "provenance": "observed"
+      },
+      {
+        "id": "identity:express-session",
+        "type": "identity",
+        "label": "express-session",
+        "provenance": "observed"
+      },
+      {
+        "id": "identity:jose",
+        "type": "identity",
+        "label": "jose",
+        "provenance": "observed"
+      },
+      {
+        "id": "identity:jsonwebtoken",
+        "type": "identity",
+        "label": "jsonwebtoken",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:customer",
+        "type": "resource",
+        "label": "customer",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:invitation",
+        "type": "resource",
+        "label": "invitation",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:invoice",
+        "type": "resource",
+        "label": "invoice",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:membership",
+        "type": "resource",
+        "label": "membership",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:organization",
+        "type": "resource",
+        "label": "organization",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:project",
+        "type": "resource",
+        "label": "project",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:shareLink",
+        "type": "resource",
+        "label": "shareLink",
+        "provenance": "observed"
+      },
+      {
+        "id": "resource:user",
+        "type": "resource",
+        "label": "user",
+        "provenance": "observed"
+      },
+      {
+        "id": "role:admin",
+        "type": "role",
+        "label": "admin",
+        "provenance": "observed"
+      }
+    ],
+    "edges": [
+      {
+        "source": "entrypoint:DELETE /api/projects/:id",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:DELETE /api/projects/:id",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/admin/users",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/admin/users",
+        "target": "enforcement:requireRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/invoices",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/invoices/:id",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/orgs/:orgId/members",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/orgs/:orgId/projects",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/projects",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/projects/:id",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/users",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/users",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/users/me",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:PATCH /api/users/me",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/admin/users/:id/role",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/admin/users/:id/role",
+        "target": "enforcement:requireRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/assistant",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/assistant",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/export",
+        "target": "enforcement:requireAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/export",
+        "target": "enforcement:requireOrgRole",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /mcp",
+        "target": "enforcement:requireBearerAuth",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:mcp:acme-invoices",
+        "target": "enforcement:mcp-bearer",
+        "type": "protected_by",
+        "provenance": "observed"
+      },
+      {
+        "source": "enforcement:requireAuth",
+        "target": "identity:argon2",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireAuth",
+        "target": "identity:express-session",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireAuth",
+        "target": "identity:jose",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireAuth",
+        "target": "identity:jsonwebtoken",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireBearerAuth",
+        "target": "identity:argon2",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireBearerAuth",
+        "target": "identity:express-session",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireBearerAuth",
+        "target": "identity:jose",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "enforcement:requireBearerAuth",
+        "target": "identity:jsonwebtoken",
+        "type": "authenticates_with",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:DELETE /api/projects/:id",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:GET /api/admin/users",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:GET /api/users",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/admin/users/:id/role",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/assistant",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/export",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:DELETE /api/projects/:id",
+        "target": "resource:project",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/admin/users",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/invoices",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/invoices/:id",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/orgs/:orgId/members",
+        "target": "resource:membership",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/orgs/:orgId/projects",
+        "target": "resource:project",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/projects",
+        "target": "resource:project",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/projects/:id",
+        "target": "resource:project",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/users",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /api/users/me",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:GET /share/:token",
+        "target": "resource:shareLink",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/admin/users/:id/role",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/assistant",
+        "target": "resource:customer",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/assistant",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "resource:customer",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "resource:project",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/export",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/invitations/:token/accept",
+        "target": "resource:invitation",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/login",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/signup",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL get_invoice",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL get_invoice",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL lookupCustomer",
+        "target": "resource:customer",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL refundPayment",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL search_invoices",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL search_invoices",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL void_invoice",
+        "target": "resource:invoice",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL void_invoice",
+        "target": "resource:user",
+        "type": "reads",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:DELETE /api/projects/:id",
+        "target": "resource:project",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:PATCH /api/users/me",
+        "target": "resource:user",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/admin/users/:id/role",
+        "target": "resource:user",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices",
+        "target": "resource:invoice",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "resource:invoice",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/export",
+        "target": "resource:invoice",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/invitations/:token/accept",
+        "target": "resource:invitation",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/invitations/:token/accept",
+        "target": "resource:membership",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/invitations/:token/accept",
+        "target": "resource:user",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/signup",
+        "target": "resource:organization",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /auth/signup",
+        "target": "resource:user",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:POST /webhooks/stripe",
+        "target": "resource:invoice",
+        "type": "writes",
+        "provenance": "observed"
+      },
+      {
+        "source": "entrypoint:TOOL void_invoice",
+        "target": "resource:invoice",
+        "type": "writes",
+        "provenance": "observed"
+      }
+    ]
+  },
+  "compliance": [
+    {
+      "framework": "CCPA/CPRA",
+      "control": "\u00a71798.100(e)",
+      "title": "Reasonable security procedures",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Implement reasonable security appropriate to the personal information",
+      "scope_note": "Applies to CCPA/CPRA-covered businesses. HIPAA-covered PHI is generally carved out; other consumer data may remain in scope."
+    },
+    {
+      "framework": "CCPA/CPRA",
+      "control": "\u00a71798.150",
+      "title": "Private right of action for certain breaches",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Reasonable security failure linked to breach of nonencrypted/nonredacted PI",
+      "scope_note": "Civil exposure context; repository review is not a legal determination."
+    },
+    {
+      "framework": "EU AI Act",
+      "control": "Art. 14",
+      "title": "Human oversight",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: approvals on 2 tool(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Human oversight measures for high-risk AI systems",
+      "scope_note": "Scope note: high-risk systems only; applies from 2 Dec 2027 for Annex III and 2 Aug 2028 for Annex I under Reg. (EU) 2026/1744."
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 25",
+      "title": "Data protection by design and by default",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; approvals on 2 tool(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Technical/organisational measures implementing data-protection principles",
+      "scope_note": ""
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 32",
+      "title": "Security of processing",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; audit logging at 10 site(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Appropriate technical and organisational security measures",
+      "scope_note": ""
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 5(1)(c)",
+      "title": "Data minimisation",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Personal data adequate, relevant, limited to purpose",
+      "scope_note": ""
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 5(1)(e)",
+      "title": "Storage limitation",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Personal data kept no longer than necessary",
+      "scope_note": "Applicability depends on whether personal data is processed."
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 5(1)(f)",
+      "title": "Integrity and confidentiality",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Appropriate security of personal data",
+      "scope_note": ""
+    },
+    {
+      "framework": "GDPR",
+      "control": "Art. 9",
+      "title": "Processing of special categories of personal data",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Heightened conditions for health/biometric/etc. data",
+      "scope_note": "Applies only when special-category data (e.g. health) is processed."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.308(a)(3)",
+      "title": "Workforce security",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Authorize and supervise workforce access to ePHI",
+      "scope_note": "Applies only when ePHI is in scope; primarily administrative with technical enforcement."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.308(a)(3)(ii)(C)",
+      "title": "Termination procedures",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Procedures that end ePHI access when a workforce member leaves",
+      "scope_note": "Addressable implementation specification; applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.308(a)(4)",
+      "title": "Information access management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Authorize access to ePHI consistent with policy",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(a)(1)",
+      "title": "Access control",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Unique user ID, emergency access, automatic logoff, encryption/decryption as applicable",
+      "scope_note": "Applies only to covered entities/business associates processing ePHI; repository scan cannot determine applicability."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(a)(2)(i)",
+      "title": "Unique user identification",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Unique IDs for workforce members accessing ePHI",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(a)(2)(iii)",
+      "title": "Automatic logoff",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: positive signals for session. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Session timeout for ePHI systems",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(b)",
+      "title": "Audit controls",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Record and examine activity in systems with ePHI",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(c)(1)",
+      "title": "Integrity",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Protect ePHI from improper alteration/destruction",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(d)",
+      "title": "Person or entity authentication",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Verify identity before ePHI access",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.312(e)(1)",
+      "title": "Transmission security",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Guard against unauthorized ePHI transmission access",
+      "scope_note": "Applies only when ePHI is in scope."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.502(b)",
+      "title": "Minimum necessary",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Limit uses/disclosures/requests of PHI to the minimum necessary",
+      "scope_note": "Applies only when PHI/ePHI is in scope. Code-level field filtering is relevant evidence only."
+    },
+    {
+      "framework": "HIPAA",
+      "control": "164.514(d)",
+      "title": "Minimum necessary requirements",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Implement policies/procedures for minimum necessary access",
+      "scope_note": "Applies only when PHI/ePHI is in scope."
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "5.15",
+      "title": "Access control",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Access-control policy and enforcement evidence",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "5.16",
+      "title": "Identity management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; session or token revocation at 1 site(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Identity lifecycle and authentication evidence",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "5.17",
+      "title": "Authentication information",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Credential and authenticator management evidence",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "5.18",
+      "title": "Access rights",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; session or token revocation at 1 site(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Access rights review and modification controls",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "5.3",
+      "title": "Segregation of duties",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; approvals on 2 tool(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Duty separation and approval workflows",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.15",
+      "title": "Logging",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Security-relevant audit logs",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.16",
+      "title": "Monitoring activities",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Monitoring of anomalous access",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.2",
+      "title": "Privileged access rights",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Privileged access inventory and controls",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.24",
+      "title": "Use of cryptography",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Cryptographic controls for secrets and transport",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.25",
+      "title": "Secure development life cycle",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Secure SDLC practices",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.28",
+      "title": "Secure coding",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Secure coding standards and reviews",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.29",
+      "title": "Security testing in development and acceptance",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Negative authorization and security tests",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.3",
+      "title": "Information access restriction",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Object/field-level access restrictions",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.32",
+      "title": "Change management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Controlled promotion of access-policy changes",
+      "scope_note": ""
+    },
+    {
+      "framework": "ISO/IEC 27001:2022",
+      "control": "8.5",
+      "title": "Secure authentication",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Authentication mechanism strength and session controls",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST AI RMF 1.0",
+      "control": "GOVERN",
+      "title": "Govern",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s); approvals on 2 tool(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Policies and accountability for AI risk",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST AI RMF 1.0",
+      "control": "MANAGE",
+      "title": "Manage",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; approvals on 2 tool(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Prioritize and respond to AI risks",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST AI RMF 1.0",
+      "control": "MAP",
+      "title": "Map",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Context and risk categorization for AI systems",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST AI RMF 1.0",
+      "control": "MEASURE",
+      "title": "Measure",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; audit logging at 10 site(s); approvals on 2 tool(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Assessment of AI trustworthiness characteristics",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.AA-01",
+      "title": "Identities and credentials managed",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Identity provider and credential management evidence",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.AA-02",
+      "title": "Identities proofed and bound to credentials",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Identity-proofing procedures and credential issuance records",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.AA-03",
+      "title": "Users, services, and hardware authenticated",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Authentication configuration for users, services, and devices",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.AA-04",
+      "title": "Identity assertions protected, conveyed, and verified",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Integrity of identity context across trust boundaries",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.AA-05",
+      "title": "Access permissions managed and least privilege",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Least-privilege and access reviews",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.PS-04",
+      "title": "Log records generated",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Proof that the deployed system produces and keeps security logs",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST CSF 2.0",
+      "control": "PR.PS-06",
+      "title": "Secure software development practices",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Secure development and testing practices",
+      "scope_note": ""
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-12",
+      "title": "Session termination",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Automatically terminate sessions after defined conditions",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-17",
+      "title": "Remote access",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Authorize, monitor, and control remote access",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-2",
+      "title": "Account management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Manage system accounts, including creation and removal",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-3",
+      "title": "Access enforcement",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Enforce approved authorizations for logical access",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-5",
+      "title": "Separation of duties",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; approvals on 2 tool(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Separate duties of individuals to reduce collusion risk",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AC-6",
+      "title": "Least privilege",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Employ least privilege for users and processes",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AU-12",
+      "title": "Audit record generation",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Generate audit records for defined events",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "AU-2",
+      "title": "Event logging",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Identify events to be logged",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "IA-2",
+      "title": "Identification and authentication (organizational users)",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Uniquely identify and authenticate users",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "IA-5",
+      "title": "Authenticator management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Manage authenticators (passwords, keys, tokens)",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "IA-8",
+      "title": "Identification and authentication (non-organizational users)",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Authenticate external users",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "SA-11",
+      "title": "Developer testing and evaluation",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Require developer security testing",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "SC-7",
+      "title": "Boundary protection",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Monitor and control communications at boundaries",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "SC-8",
+      "title": "Transmission confidentiality and integrity",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Protect transmitted information",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-53",
+      "control": "SI-7",
+      "title": "Software, firmware, and information integrity",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Detect unauthorized changes",
+      "scope_note": "Federal baseline; useful technical reference outside federal systems."
+    },
+    {
+      "framework": "NIST SP 800-63B",
+      "control": "AAL2",
+      "title": "Authenticator Assurance Level 2",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Multi-factor authentication and phishing-resistant options as applicable",
+      "scope_note": "Written for US federal digital identity; elsewhere a technical baseline only. SP 800-63-4 superseded 800-63-3 as of 2025-08-01."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "4.2.1",
+      "title": "Strong cryptography for data in transit over open networks",
+      "status": "Not verifiable from repository",
+      "rationale": "No open findings mapped to this control, and no supporting code-level signals were observed. Absence of findings is not evidence the control is implemented.",
+      "findings": [],
+      "evidence_needed": "Trusted, valid certificates and TLS configuration",
+      "scope_note": "Applies only to entities storing, processing, or transmitting account data (or otherwise in PCI scope)."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "7.2.1",
+      "title": "Access control model",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Defined access-control model for cardholder data environments",
+      "scope_note": "Applies only to entities storing, processing, or transmitting account data (or otherwise in PCI scope)."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "7.2.2",
+      "title": "Access assigned based on job function",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Least privilege / need-to-know assignment",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "8.2.1",
+      "title": "Unique IDs for users",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Unique identification of users with access",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "8.2.5",
+      "title": "Access for terminated users is immediately revoked",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Deprovisioning that ends sessions, tokens, and keys",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "8.3.1",
+      "title": "Strong authentication for users and administrators",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Strong authentication factors",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "8.6.2",
+      "title": "Application and system accounts managed",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Hardened application/system account secrets",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "PCI DSS v4.0.1",
+      "control": "Req-10",
+      "title": "Logging and monitoring",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Audit trails for access to system components",
+      "scope_note": "Applies only within a PCI DSS scoped environment."
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC6.1",
+      "title": "Logical and physical access controls",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Documented access policies, identity verification, and authorization enforcement evidence",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC6.2",
+      "title": "Prior to issuing credentials",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken; authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; session or token revocation at 1 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Credential issuance, MFA, and privileged account procedures",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC6.3",
+      "title": "Role-based / least privilege access",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: authorization: resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints; session or token revocation at 1 site(s); approvals on 2 tool(s); agent/delegation identity markers observed. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Role/permission definitions and evidence of least-privilege enforcement",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC6.6",
+      "title": "External party access / boundaries",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Boundary protections for external interfaces and third-party access",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC6.7",
+      "title": "Transmission / credential restrictions",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: identity mechanisms: Argon2, jose, jsonwebtoken. Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Encryption in transit and secret-handling controls",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC7.2",
+      "title": "Monitoring of security events",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: audit logging at 10 site(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Security event logging and review procedures",
+      "scope_note": ""
+    },
+    {
+      "framework": "SOC 2",
+      "control": "CC8.1",
+      "title": "Change management",
+      "status": "Supported by observed evidence",
+      "rationale": "Code-level evidence only: 14 negative authorization assertion(s). Repository analysis cannot establish operating effectiveness.",
+      "findings": [],
+      "evidence_needed": "Secure development, review, and change-control evidence",
+      "scope_note": ""
+    }
+  ],
+  "posture": [
+    {
+      "area": "authentication",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "authorization",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "policy",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "tokens",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "agentic",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "lifecycle",
+      "rating": "no-issues-detected",
+      "rationale": "No open findings in this area at the configured analysis depth. This is not a certification of correctness."
+    },
+    {
+      "area": "coverage",
+      "rating": "good",
+      "rationale": "Analyzed 28 files and 31 entrypoints with 3 unknown-authn."
+    }
+  ],
+  "agentic_delta": [
+    {
+      "control": "Authentication",
+      "current": "Argon2, jose, jsonwebtoken, express-session; 17 of 25 endpoints require authentication; 1 of 1 HTTP MCP server require a token",
+      "agentic_exposure": "Agents may reuse a person's session or a shared API key, so agent actions look like the user's own.",
+      "recommendation": "Give each agent its own verifiable identity (an OAuth client or workload identity) and bind every agent call to the user it acts for.",
+      "evidence": []
+    },
+    {
+      "control": "Authorization",
+      "current": "resource-level checks on 10 entrypoints; caller-scoped queries on 8 entrypoints; role checks on 2 entrypoints",
+      "agentic_exposure": "Tool chains can combine individually allowed calls into actions the task never needed; coarse roles hand the agent everything the user can do.",
+      "recommendation": "Evaluate contextual, resource-level permissions on every call for the user, the agent, and the task together, not static roles alone.",
+      "evidence": []
+    },
+    {
+      "control": "Credentials",
+      "current": "token lifetimes: `expiresIn: '2m'`, `expiresIn: options.expiresIn`",
+      "agentic_exposure": "Long-running agents hold credentials for hours, and shared platform keys turn any prompt injection into platform-wide access.",
+      "recommendation": "Use short-lived, audience-bound, least-privilege tokens per task, and keep platform secrets out of tools.",
+      "evidence": [
+        "src/lib/delegation.ts:25: `expiresIn: '2m'`",
+        "src/lib/tokens.ts:27: `expiresIn: options.expiresIn`"
+      ]
+    },
+    {
+      "control": "Delegation",
+      "current": "OAuth token exchange (RFC 8693) in use; agent or on-behalf-of identifiers in 7 places",
+      "agentic_exposure": "Without explicit delegation, downstream services cannot tell that an agent acts for a user, or limit what it may do on that user's behalf.",
+      "recommendation": "Use OAuth 2.0 Token Exchange (RFC 8693) with an `act` claim, and carry user, agent and task identity on every downstream call.",
+      "evidence": [
+        "src/agent/tools.ts:12",
+        "src/agent/tools.ts:50",
+        "src/lib/audit.ts:5",
+        "src/lib/audit.ts:25",
+        "src/lib/delegation.ts:26",
+        "src/lib/delegation.ts:36",
+        "src/routes/assistant.ts:34"
+      ]
+    },
+    {
+      "control": "Auditing",
+      "current": "audit logging calls in 10+ places",
+      "agentic_exposure": "Autonomous multi-step execution is hard to reconstruct when logs record only a user and an endpoint.",
+      "recommendation": "Log user, agent, tool, resource, decision and task ID for every tool call and authorization decision.",
+      "evidence": [
+        "src/agent/tools.ts:85",
+        "src/agent/tools.ts:99",
+        "src/agent/tools.ts:119",
+        "src/lib/audit.ts:22",
+        "src/mcp/server.ts:140",
+        "src/middleware/auth.ts:55",
+        "src/routes/admin.ts:39",
+        "src/routes/auth.ts:74",
+        "src/routes/auth.ts:86",
+        "src/routes/auth.ts:126"
+      ]
+    },
+    {
+      "control": "Rate limits",
+      "current": "express-rate-limit",
+      "agentic_exposure": "Agents issue automated bulk calls at machine speed; limits sized for people do not slow them down.",
+      "recommendation": "Add per-agent and per-task budgets, server-side page-size limits, and quotas on high-impact tools.",
+      "evidence": [
+        "express-rate-limit",
+        "src/routes/assistant.ts:13",
+        "src/routes/auth.ts:17",
+        "src/routes/auth.ts:25"
+      ]
+    },
+    {
+      "control": "Approvals",
+      "current": "2 of 3 high-impact tools require human approval",
+      "agentic_exposure": "Sensitive actions that people used to click through can now run without a human in the loop.",
+      "recommendation": "Require explicit, server-enforced step-up approval for destructive, payment, and outbound tools.",
+      "evidence": [
+        "TOOL refundPayment (src/agent/tools.ts:67)",
+        "TOOL void_invoice (src/mcp/server.ts:119)"
+      ]
+    },
+    {
+      "control": "Revocation",
+      "current": "revocation or introspection logic in 1 place",
+      "agentic_exposure": "A misbehaving agent has to be stoppable mid-task, but long-lived tokens keep working after access is withdrawn.",
+      "recommendation": "Combine short token lifetimes with server-side revocation (token versioning, session store, or introspection) for agent credentials.",
+      "evidence": [
+        "src/routes/auth.ts:166"
+      ]
+    },
+    {
+      "control": "Tool exposure",
+      "current": "6 tools (3 MCP, 3 agent); 1 MCP server (1 over HTTP)",
+      "agentic_exposure": "Every exposed tool is an entrypoint the model can be talked into calling.",
+      "recommendation": "Expose only the tools a task needs, check a scope or permission per tool, authenticate remote MCP servers, and validate token audience.",
+      "evidence": []
+    }
+  ],
+  "calibration": {
+    "cutoff": 0.39,
+    "fitted": "2026-12-14"
+  },
+  "schema_version": "1.0",
+  "$schema": "https://raw.githubusercontent.com/permitio/permiscope/main/plugins/permiscope/skills/permiscope/assets/scan-result.schema.json"
+}

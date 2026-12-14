@@ -1,0 +1,122 @@
+---
+title: CLI reference
+description: Every permiscope command and option, generated from the CLI's own help output, plus exit codes and environment variables.
+---
+
+import CliHelp from '../../../../components/docs/CliHelp.astro';
+import cli from '../../../../data/cli.json';
+
+The `permiscope` command runs the deterministic engine. It needs Python 3.9 or later and has no third-party dependencies. If you haven't installed it, run `python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py` from a clone instead. See [Installation](/docs/getting-started/installation/).
+
+The help text on this page is generated from Permiscope {cli.version}.
+
+## Commands
+
+<table>
+	<thead>
+		<tr>
+			<th>Command</th>
+			<th>Summary</th>
+		</tr>
+	</thead>
+	<tbody>
+		{cli.commands.map((c) => (
+			<tr>
+				<td>
+					<a href={`#${c.name}`}>
+						<code>{c.name}</code>
+					</a>
+				</td>
+				<td>{c.summary}</td>
+			</tr>
+		))}
+	</tbody>
+</table>
+
+## scan
+
+The main command. Scans a repository and prints findings, posture, coverage, the agentic migration delta, and compliance relevance.
+
+```bash
+permiscope scan .                                   # terminal summary
+permiscope scan . --format agent                    # compact brief for AI assistants
+permiscope scan . --format md -o report.md          # full Markdown report
+permiscope scan . --format sarif -o permiscope.sarif --fail-on high --min-confidence high
+permiscope scan . --goldfish                        # lower confidence where counter-evidence exists
+permiscope scan . --changed-since origin/main       # only findings in changed files
+```
+
+<CliHelp command="scan" />
+
+## discover
+
+Lists the detected stack, authentication and authorization libraries, entrypoints with their classifications, agent tools, and MCP servers. Useful for checking what Permiscope sees before reading findings.
+
+<CliHelp command="discover" />
+
+## graph
+
+Prints the access graph: identities, roles, resources, entrypoints, and enforcement points. Mermaid output renders on GitHub and in most Markdown viewers.
+
+<CliHelp command="graph" />
+
+## rules
+
+Lists all rules. `--format md` produces the same catalog as the [rule reference](/docs/reference/rules/).
+
+<CliHelp command="rules" />
+
+## explain
+
+Explains one rule: what it detects, why it matters, how to verify a finding, how to fix it, which tests prove the fix, and the standards it maps to.
+
+```bash
+permiscope explain PSC-AUTHZ-001
+```
+
+<CliHelp command="explain" />
+
+## report
+
+Re-renders a saved JSON scan in another format, and can gate on it. Scan once in CI, then produce SARIF, Markdown, and the gate from the same result.
+
+<CliHelp command="report" />
+
+## baseline
+
+Records current findings so future scans with `--baseline` mark them `baseline` and only new findings gate. See [Baselines](/docs/guides/ci-cd/#baselines).
+
+<CliHelp command="baseline" />
+
+## diff
+
+Scans the base revision from git and the working tree, then reports new and resolved findings, new and weakened entrypoints, new roles, and new high-impact tools. Only new findings gate. Requires a git repository with the base ref available (`fetch-depth: 0` in GitHub Actions).
+
+<CliHelp command="diff" />
+
+## goldfish
+
+Challenges findings with deterministic counter-evidence and writes a self-contained brief per finding for zero-context reviewer subagents. See [Goldfish review](/docs/concepts/goldfish/).
+
+<CliHelp command="goldfish" />
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success, or the gate passed. |
+| `1` | The gate failed: an open finding met `--fail-on` and `--min-confidence`, or `goldfish --fail-on-contested` wasn't met. |
+| `2` | Usage or configuration error, such as an unknown config key, a missing path, or `diff` outside a git repository. |
+| `3` | Internal error. Please [open an issue](https://github.com/permitio/permiscope/issues). |
+
+## Output and environment
+
+- Results go to stdout and diagnostics to stderr, so `permiscope scan . --format json > scan.json` is safe.
+- Color is used only for terminal output to a TTY, and is disabled by `--no-color` or the `NO_COLOR` environment variable.
+- `-v` adds detail to terminal output.
+- `permiscope --version` prints the version.
+- Permiscope writes files only when you pass `-o` or `--briefs-dir`, or run `baseline`. Missing parent directories are created.
+
+## Safety
+
+The engine never executes project code, installs packages, or makes network calls. It reads files through a git-aware inventory with size limits, and redacts secrets in every snippet it prints.

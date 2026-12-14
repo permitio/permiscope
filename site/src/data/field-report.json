@@ -1,0 +1,336 @@
+{
+	"checked": "2026-11-03",
+	"cutoff": 0.29,
+	"study": {
+		"repositories": 27,
+		"judged": 401,
+		"real": 70,
+		"realRepositories": 21,
+		"realBelowCutoff": 20,
+		"severity": {
+			"high": 7,
+			"medium": 17,
+			"low": 46
+		},
+		"realBelowCutoffProduction": 13,
+		"productionIssues": 9
+	},
+	"groups": [
+		{
+			"label": "Weaknesses in production apps",
+			"findings": 14,
+			"projects": 8,
+			"next": "Held for private disclosure to each project. Named here once fixed."
+		},
+		{
+			"label": "Starter templates and libraries",
+			"findings": 7,
+			"projects": 4,
+			"next": "Low risk on their own, but copied into many apps."
+		},
+		{
+			"label": "Session tokens readable by JavaScript",
+			"findings": 2,
+			"projects": 2,
+			"next": "A deliberate single-page-app design. One project documents it as a known limitation."
+		},
+		{
+			"label": "Too minor to report",
+			"findings": 2,
+			"projects": 2,
+			"next": "Real, but well mitigated."
+		},
+		{
+			"label": "Structural gaps",
+			"findings": 31,
+			"projects": 16,
+			"next": "Design observations, not exploitable on their own."
+		},
+		{
+			"label": "Training apps",
+			"findings": 14,
+			"projects": 2,
+			"next": "Vulnerable on purpose. Named below."
+		}
+	],
+	"reported": [
+		{
+			"id": "A",
+			"title": "Admin endpoint reachable without authentication",
+			"severity": "medium",
+			"evidence": "reproduced",
+			"summary": "The app's auth guard checks only the handlers that opt in with a decorator, and one admin handler doesn't. We called it without credentials on the latest release, and it answered.",
+			"risk": "What that handler exposes is limited. The bigger problem is the default: the next handler that forgets the decorator is public too.",
+			"fix": "Add the decorator, and make the guard deny any handler without auth metadata unless it's explicitly marked public.",
+			"engine": 0.213,
+			"review": {
+				"verdict": "confirmed",
+				"probability": 0.8
+			},
+			"combined": 0.967,
+			"disclosed": false,
+			"findings": 1
+		},
+		{
+			"id": "B",
+			"title": "TLS certificates not verified for backing services",
+			"severity": "medium",
+			"evidence": "code",
+			"summary": "Four connections to backing services use TLS but accept any certificate.",
+			"risk": "Anyone on the network path between the app and those services can impersonate them and read the credentials and data that pass through.",
+			"fix": "Verify certificates by default, and make skipping verification an explicit opt-in.",
+			"engine": 0.241,
+			"review": {
+				"verdict": "confirmed",
+				"probability": 0.85
+			},
+			"combined": 0.987,
+			"disclosed": false,
+			"findings": 4
+		},
+		{
+			"id": "C",
+			"title": "Session tokens that never expire",
+			"severity": "medium",
+			"evidence": "reproduced",
+			"summary": "Login issues tokens without an expiry, and in the default deployment logout doesn't revoke them. A token we captured kept working after we logged out.",
+			"risk": "A token that leaks once, through a log, a browser extension, or a shared machine, keeps working until the password changes.",
+			"fix": "Set an expiry, and keep a server-side way to revoke sessions at logout and password change.",
+			"engine": 0.207,
+			"review": {
+				"verdict": "confirmed",
+				"probability": 0.85
+			},
+			"combined": 0.987,
+			"disclosed": false,
+			"findings": 1
+		},
+		{
+			"id": "D",
+			"title": "Session not regenerated at login",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "Login writes the user's identity into the session the browser already had instead of starting a new one.",
+			"risk": "Session fixation: an attacker who can plant a session cookie in the victim's browser shares the victim's session after they log in. Planting the cookie needs a foothold such as a sibling subdomain.",
+			"fix": "Regenerate the session before storing the identity.",
+			"engine": 0.139,
+			"review": {
+				"verdict": "likely",
+				"probability": 0.68
+			},
+			"combined": 0.838,
+			"disclosed": false,
+			"findings": 1
+		},
+		{
+			"id": "E",
+			"title": "Secondary passwords stored in plaintext",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "A second kind of password, separate from account passwords, is stored as entered and compared directly. Account passwords are hashed.",
+			"risk": "Anyone who can read the database or a backup can read them, and people reuse passwords.",
+			"fix": "Store a slow hash and compare with the hashing library's verify function.",
+			"engine": 0.249,
+			"review": null,
+			"combined": null,
+			"disclosed": false,
+			"findings": 1
+		},
+		{
+			"id": "F",
+			"title": "Admin credential compared in non-constant time",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "An admin credential set through configuration is checked in two places with ordinary string equality, which returns at the first character that differs.",
+			"risk": "Timing attacks over a network are hard and login is rate-limited, but a match grants full admin.",
+			"fix": "Use a constant-time comparison.",
+			"engine": 0.282,
+			"review": {
+				"verdict": "confirmed",
+				"probability": 0.7
+			},
+			"combined": 0.87,
+			"disclosed": false,
+			"findings": 2
+		},
+		{
+			"id": "G",
+			"title": "Setup token that never expires",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "A one-time setup token is compared in non-constant time and isn't cleared after setup.",
+			"risk": "It works only before setup completes, and it's random, so exploitation is unlikely. It's on the list because a valid token unlocks the instance's configuration secrets.",
+			"fix": "Compare in constant time and delete the token once setup completes.",
+			"engine": 0.357,
+			"review": null,
+			"combined": null,
+			"disclosed": false,
+			"findings": 1
+		},
+		{
+			"id": "H",
+			"title": "Invitation tokens compared in non-constant time",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "Two endpoints that accept invitations without authentication compare the token with ordinary inequality.",
+			"risk": "Small: accepting an invitation still requires a signed-in user whose email matches it.",
+			"fix": "Use a constant-time comparison.",
+			"engine": 0.233,
+			"review": {
+				"verdict": "likely",
+				"probability": 0.55
+			},
+			"combined": 0.531,
+			"disclosed": false,
+			"findings": 2
+		},
+		{
+			"id": "I",
+			"title": "Third-party token with no expiry and write scope",
+			"severity": "low",
+			"evidence": "code",
+			"summary": "An integration asks a third-party service for a token with read and write access that never expires, although it only needs to create items.",
+			"risk": "If the app's database leaks, the stored tokens keep write access to users' accounts on the other service until each user revokes them.",
+			"fix": "Request the narrowest scope that works and a token that expires.",
+			"engine": 0.219,
+			"review": {
+				"verdict": "likely",
+				"probability": 0.6
+			},
+			"combined": 0.665,
+			"disclosed": false,
+			"findings": 1
+		}
+	],
+	"templates": [
+		{
+			"title": "Hardcoded fallback JWT secret",
+			"findings": 3,
+			"detail": "Signing and verification fall back to a fixed string when the secret variable is unset. A deployment that forgets the variable accepts tokens anyone can forge."
+		},
+		{
+			"title": "No throttling on login",
+			"findings": 3,
+			"detail": "Login and password-recovery endpoints have no rate limit or lockout, so passwords can be guessed online. One of the three is already tracked in the project's public issue tracker."
+		},
+		{
+			"title": "bcrypt cost factor of 8",
+			"findings": 1,
+			"detail": "Four times cheaper to crack than OWASP's minimum of 10, and the default every generated project inherits."
+		}
+	],
+	"structural": [
+		{
+			"pattern": "Permission check per item inside a loop",
+			"findings": 15,
+			"why": "Costs one query per item, and slow checks tempt someone to remove them. One project already has a batch helper these paths don't use."
+		},
+		{
+			"pattern": "No audit trail for sensitive actions",
+			"findings": 10,
+			"why": "Backups, token creation, role changes, and data erasure leave no record, which makes incidents harder to investigate."
+		},
+		{
+			"pattern": "No negative authorization tests",
+			"findings": 4,
+			"why": "Nothing in CI fails if someone deletes a permission check."
+		},
+		{
+			"pattern": "Role checks scattered as string comparisons",
+			"findings": 2,
+			"why": "One project compares role names inline about 300 times across 50 files. Changing a role means finding every one."
+		}
+	],
+	"training": [
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "Hardcoded RSA private key used to sign JWTs",
+			"where": "lib/insecurity.ts:21",
+			"engine": 0.216,
+			"combined": 0.99
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "express-jwt 0.1.3 and jsonwebtoken 0.4.0, both with known JWT CVEs",
+			"where": "package.json:112, :129",
+			"engine": 0.194,
+			"combined": 0.99
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "jwt.verify without an algorithms list",
+			"where": "lib/insecurity.ts:189",
+			"engine": 0.128,
+			"combined": 0.99
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "JWT kept in localStorage and a JavaScript-readable cookie (5 places, 3 reviewed)",
+			"where": "frontend login, OAuth, 2FA, payment",
+			"engine": 0.454,
+			"combined": 0.99
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "Google OAuth implicit flow without a state parameter",
+			"where": "login.component.ts:149",
+			"engine": 0.252,
+			"combined": 0.99
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "MD5 hash compared with == during 2FA setup",
+			"where": "routes/2fa.ts:152",
+			"engine": 0.247,
+			"combined": 0.781
+		},
+		{
+			"app": "OWASP Juice Shop",
+			"finding": "No audit trail on data erasure",
+			"where": "routes/dataErasure.ts:74",
+			"engine": 0.522,
+			"combined": null
+		},
+		{
+			"app": "OWASP NodeGoat",
+			"finding": "No brute-force protection on login",
+			"where": "app/routes/index.js:34",
+			"engine": 0.601,
+			"combined": null
+		},
+		{
+			"app": "OWASP NodeGoat",
+			"finding": "No audit trail",
+			"where": "app/routes/index.js:34",
+			"engine": 0.814,
+			"combined": null
+		}
+	],
+	"dismissed": {
+		"highSeverity": 142,
+		"stillReported": 98,
+		"aboveCutoff": 10,
+		"examples": [
+			{
+				"project": "Open WebUI",
+				"flagged": "A JWT decoded without verifying its signature",
+				"actually": "The code only reads the issuer claim to choose which provider's keys to use. A few lines later it verifies the signature, audience, and issuer. Permiscope now recognizes this peek-then-verify pattern."
+			},
+			{
+				"project": "Twenty",
+				"flagged": "A bare return true in a workflow runner, read as an authorization bypass",
+				"actually": "Here true means the run was throttled, and the caller treats it as a refusal."
+			},
+			{
+				"project": "Novu",
+				"flagged": "A fallback that decodes subscriber JWTs without verification",
+				"actually": "Unreachable: every route that gets there has already passed a strategy that verifies the signature and audience."
+			},
+			{
+				"project": "Formbricks",
+				"flagged": "A webhook delete route with no session check",
+				"actually": "It belongs to the management API, which authenticates with an API key and checks a permission policy instead of a session."
+			}
+		]
+	}
+}
