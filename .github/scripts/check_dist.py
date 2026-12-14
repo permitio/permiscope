@@ -42,7 +42,7 @@ def sdist_problems(path: Path) -> List[str]:
 
 def wheel_problems(path: Path) -> List[str]:
     files = zip_files(path)
-    out = [f"{path.name}: unexpected {f}" for f in files if not re.match(r"permiscope/|permiscope-[\w.]+\.dist-info/", f)]
+    out = [f"{path.name}: unexpected {f}" for f in files if not re.match(r"permiscope/|permit_permiscope-[\w.]+\.dist-info/", f)]
     if "permiscope/cli.py" not in files:
         out.append(f"{path.name}: no engine")
     with zipfile.ZipFile(path) as archive:
