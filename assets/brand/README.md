@@ -58,7 +58,7 @@ No gradients, glows, or gradient text. Surfaces separate by lightness and hairli
 | Body and UI | [Manrope](https://fonts.google.com/specimen/Manrope) | Permit.io's UI face. "Permit" in the lockup is Manrope 600 |
 | Code | [IBM Plex Mono](https://www.ibm.com/plex/) | Code, file paths, rule ids, and commands only, never as a "technical" costume for labels |
 
-All three are open source under the SIL Open Font License; the site serves them from `@fontsource` and links their licences in the footer.
+All three are open source under the SIL Open Font License; the site serves them from `@fontsource` and links their licences from the [Credits and licenses](https://permiscope.permit.io/docs/project/credits/) page.
 
 Labels are sentence case in the body face. No small capitals, tracked capitals, or eyebrows above headings.
 

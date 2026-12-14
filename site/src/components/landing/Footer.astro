@@ -35,6 +35,7 @@ const columns = [
 			{ label: 'Privacy', url: href('/docs/project/privacy/') },
 			{ label: 'Security policy', url: repoFile('SECURITY.md') },
 			{ label: 'Contributing', url: href('/docs/project/contributing/') },
+			{ label: 'Credits and licenses', url: href('/docs/project/credits/') },
 		],
 	},
 ];
@@ -71,11 +72,6 @@ const columns = [
 		<p>
 			© {year} Permit.io. Permit Permiscope {VERSION} is released under the Apache License 2.0. It performs static,
 			evidence-backed review and is not a penetration test, compliance audit, or certification.
-		</p>
-		<p>
-			<a href={href('/licenses/bricolage-grotesque-OFL.txt')}>Bricolage Grotesque</a>,{' '}
-			<a href={href('/licenses/manrope-OFL.txt')}>Manrope</a>, and{' '}
-			<a href={href('/licenses/ibm-plex-mono-OFL.txt')}>IBM Plex Mono</a> are used under the SIL Open Font License.
 		</p>
 	</div>
 </footer>

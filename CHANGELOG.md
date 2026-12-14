@@ -6,6 +6,7 @@
 
 - New identity for Permit Permiscope: a mark that draws a periscope as a P whose foot kicks into a checkmark, Permit.io's orange and violet, and Bricolage Grotesque, Manrope, and IBM Plex Mono. Logos, icons, and colours are in `assets/brand/`
 - The landing page is rebuilt around a real finding from `examples/vulnerable-express-api`, and the docs, README banner, diagram, and social images use the new identity in light and dark themes
+- The font license notice moved from the site footer to a new Credits and licenses page, linked from the footer
 
 ### Auth Design mode
 
