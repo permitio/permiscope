@@ -1,5 +1,9 @@
 ---
+import { Picture } from 'astro:assets';
 import Marketing from '../layouts/Marketing.astro';
+import surface from '../assets/art/surface.jpg';
+import goldfish from '../assets/art/goldfish.jpg';
+import keys from '../assets/art/keys.jpg';
 import InstallTabs from '../components/landing/InstallTabs.astro';
 import ProductTour from '../components/landing/ProductTour.astro';
 import toolsSource from '../../../examples/vulnerable-express-api/src/agent/tools.ts?raw';
@@ -117,7 +121,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<section class="hero">
 		<div class="container hero__layout">
 			<div class="hero__copy">
-				<h1>Find the permission check that isn't there.</h1>
+				<h1>Find the permission check that <em>isn't there.</em></h1>
 				<p class="hero__lede">
 					Permiscope reviews authentication, authorization, and AI agent access in your code, cited to the line.
 				</p>
@@ -125,9 +129,10 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 				<p class="hero__facts">Open source under Apache-2.0. Runs locally. No Permit account needed.</p>
 			</div>
 
-			<figure class="catch" aria-labelledby="catch-cap">
+			<figure class="catch" aria-labelledby="catch-cap" data-scan>
 				<div class="catch__code">
 					<p class="catch__file">src/agent/tools.ts</p>
+					<span class="catch__beam" aria-hidden="true"></span>
 					<pre tabindex="0" aria-label="Lines 27 to 42 of src/agent/tools.ts"><code>{
 						codeLines.map((l) => (
 							<span class:list={['ln', { 'ln--focus': l.n === FOCUS }]}><span class="ln__n" aria-hidden="true">{l.n}</span>{l.toks.map((tok) => (tok.c ? <span class={tok.c}>{tok.t}</span> : tok.t))}{'\n'}</span>
@@ -155,9 +160,22 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	</section>
 
 	<!-- The problem: access bugs are absences. -->
-	<section class="section section--tight" aria-labelledby="missing-title">
-		<div class="container">
-			<div class="missing__head">
+	<section class="section missing-sec" aria-labelledby="missing-title">
+		<div class="horizon">
+			<div class="horizon__art" aria-hidden="true">
+				<Picture
+					src={surface}
+					alt=""
+					widths={[960, 1600, 2560]}
+					sizes="100vw"
+					formats={['avif', 'webp']}
+					loading="lazy"
+					class="horizon__img"
+				/>
+				<span class="horizon__pings"><span></span><span></span><span></span></span>
+			</div>
+			<div class="container horizon__copy">
+			<div class="missing__head" data-reveal>
 				<h2 class="section-title" id="missing-title">Scanners look for what's there. Access bugs are what's missing.</h2>
 				<p class="section-lede">
 					Broken access control is OWASP's top web risk, and it rarely looks dangerous: a query without a tenant
@@ -165,11 +183,15 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 					authenticates the caller and authorizes the action.
 				</p>
 			</div>
+			</div>
+		</div>
+		<div class="container">
 			<ol class="missing">
 				{
-					missing.map((m) => (
-						<li>
+					missing.map((m, i) => (
+						<li data-reveal style={`--i:${i}`}>
 							<pre><code>{m.code}</code></pre>
+							<p class="missing__slot" aria-hidden="true">missing check</p>
 							<p class="missing__gap">{m.gap}</p>
 							<p class="missing__cite">
 								<code>{m.rule}</code> at <code>{m.at}</code> in <code>examples/vulnerable-express-api</code>
@@ -184,7 +206,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- What it checks -->
 	<section class="section section--raised" id="checks" aria-labelledby="checks-title">
 		<div class="container">
-			<div class="checks__head">
+			<div class="checks__head" data-reveal>
 				<h2 class="section-title" id="checks-title">{rules.total} rules for identity, access, and agents.</h2>
 				<p class="section-lede">
 					Each finding names its location, severity, confidence, and fix, and maps to ASVS 5.0, the OWASP API Top
@@ -194,8 +216,8 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 			</div>
 			<div class="checks">
 				{
-					checks.map((c) => (
-						<section class="check" aria-labelledby={`area-${c.slug}`}>
+					checks.map((c, i) => (
+						<section class="check" aria-labelledby={`area-${c.slug}`} data-reveal style={`--i:${i}`}>
 							<h3 id={`area-${c.slug}`}>
 								<a href={href(`/docs/reference/rules/${c.slug}/`)}>{c.area}</a>
 							</h3>
@@ -216,13 +238,18 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<section class="section" id="agents" aria-labelledby="agents-title">
 		<div class="container">
 			<div class="agents__head">
+				<div data-reveal>
 				<h2 class="section-title" id="agents-title">Agents call your APIs with credentials they didn't earn.</h2>
 				<p class="section-lede">
 					They run in loops, act on IDs a model chose, and reuse a person's session. Permiscope separates human,
 					agent, workload, and delegated identity, and shows what each control means once agents arrive.
 				</p>
+				</div>
+				<div class="agents__art" aria-hidden="true" data-reveal style="--i:2">
+					<Picture src={keys} alt="" widths={[640, 1000, 1400]} sizes="(max-width: 900px) 100vw, 50vw" formats={['avif', 'webp']} loading="lazy" />
+				</div>
 			</div>
-			<figure class="delta">
+			<figure class="delta" data-reveal>
 				<div class="delta__scroll" tabindex="0" role="region" aria-label="Agentic migration delta">
 					<table>
 						<thead>
@@ -259,7 +286,10 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- Goldfish -->
 	<section class="section section--raised" id="goldfish" aria-labelledby="goldfish-title">
 		<div class="container goldfish">
-			<div>
+			<div data-reveal>
+				<div class="goldfish__art" aria-hidden="true">
+					<Picture src={goldfish} alt="" widths={[400, 760]} sizes="(max-width: 900px) 70vw, 380px" formats={['avif', 'webp']} loading="lazy" />
+				</div>
 				<h2 class="section-title" id="goldfish-title">Every serious finding gets a skeptic.</h2>
 				<p class="section-lede">
 					Auth scanners over-flag when enforcement lives somewhere else. Permiscope adapts Google's{' '}
@@ -272,7 +302,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 				</p>
 				<a class="btn btn--ghost" href={href('/docs/concepts/goldfish/')}>How Goldfish review works</a>
 			</div>
-			<ol class="gf" aria-label="Elephant–Goldfish review of one finding">
+			<ol class="gf" aria-label="Elephant–Goldfish review of one finding" data-reveal>
 				<li>
 					<p class="gf__who">The main session, with all the context</p>
 					<p class="gf__what">Proposes a finding</p>
@@ -302,13 +332,13 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- Product tour -->
 	<section class="section" id="tour" aria-labelledby="tour-title">
 		<div class="container">
-			<h2 class="section-title" id="tour-title">A report you can hand to someone who wasn't there.</h2>
+			<h2 class="section-title" id="tour-title" data-reveal>A report you can hand to someone who wasn't there.</h2>
 			<p class="section-lede">
 				One offline HTML page: the access map, agents and MCP servers, and every finding with its evidence. These
 				views are screenshots of the{' '}
 				<a href={href('/samples/permiscope-report.html')}>sample report</a>, not mockups.
 			</p>
-			<div class="tour-wrap">
+			<div class="tour-wrap" data-reveal>
 				<ProductTour />
 			</div>
 		</div>
@@ -317,7 +347,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- Where it runs -->
 	<section class="section section--raised" id="workflow" aria-labelledby="workflow-title">
 		<div class="container workflow">
-			<div>
+			<div data-reveal>
 				<h2 class="section-title" id="workflow-title">Runs where you already review code.</h2>
 				<ul class="assistants">
 					{assistants.map((a) => <li>{a}</li>)}
@@ -339,7 +369,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 					}
 				</dl>
 			</div>
-			<div class="ci">
+			<div class="ci" data-reveal style="--i:2">
 				<figure class="code">
 					<figcaption>.github/workflows/permiscope.yml</figcaption>
 					<pre tabindex="0" role="region" aria-label="GitHub Actions workflow"><code><span class="k">on:</span> pull_request
@@ -369,7 +399,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- Trust and proof, on paper. -->
 	<section class="section section--paper" id="privacy" aria-labelledby="privacy-title">
 		<div class="container">
-			<div class="trust__head">
+			<div class="trust__head" data-reveal>
 				<h2 class="section-title" id="privacy-title">Your code stays on your machine.</h2>
 				<p class="section-lede">
 					Through a hosted assistant, the scanner still runs offline, but what the assistant reads follows its
@@ -378,15 +408,15 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 			</div>
 			<dl class="trust">
 				{
-					trust.map((item) => (
-						<div>
+					trust.map((item, i) => (
+						<div data-reveal style={`--i:${i % 3}`}>
 							<dt>{item.title}</dt>
 							<dd>{item.body}</dd>
 						</div>
 					))
 				}
 			</dl>
-			<div class="proof">
+			<div class="proof" data-reveal>
 				<h3>Measured, not promised</h3>
 				<dl class="proof__facts">
 					<div>
@@ -414,7 +444,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<!-- Permit.io and the close. -->
 	<section class="section final" aria-labelledby="final-title">
 		<div class="container final__layout">
-			<div>
+			<div data-reveal>
 				<h2 class="section-title" id="final-title">Run your first review in a minute.</h2>
 				<p class="section-lede">
 					Install the skill, open your repository, and ask your assistant to review authentication and
@@ -425,7 +455,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 					<a class="btn btn--ghost" href={REPO}>View on GitHub</a>
 				</div>
 			</div>
-			<div class="permit">
+			<div class="permit" data-reveal style="--i:2">
 				<h3>From Permit.io, with fixes that don't need Permit.</h3>
 				<p>
 					Every recommendation starts with a fix you can ship on your own: a scoped query, a <code>can()</code>{' '}
@@ -441,7 +471,24 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 <style>
 	/* Hero */
 	.hero {
+		position: relative;
+		isolation: isolate;
 		padding-block: clamp(2.5rem, 6vh, 4.5rem) clamp(3.5rem, 8vw, 6rem);
+	}
+	/* The hero sits inside a faint lens reticle centred on the code, the same rings the periscope sends out below. */
+	.hero::before {
+		content: '';
+		position: absolute;
+		inset: -68px 0 0;
+		z-index: -1;
+		pointer-events: none;
+		background:
+			radial-gradient(circle at 74% 46%, rgb(135 92 255 / 0.2), transparent 38%),
+			repeating-radial-gradient(circle at 74% 46%, rgb(199 181 255 / 0.07) 0 1px, transparent 1px 46px),
+			linear-gradient(to right, transparent calc(74% - 0.5px), rgb(199 181 255 / 0.08) 0 calc(74% + 0.5px), transparent 0),
+			linear-gradient(to bottom, transparent calc(46% - 0.5px), rgb(199 181 255 / 0.08) 0 calc(46% + 0.5px), transparent 0);
+		-webkit-mask: radial-gradient(ellipse 60% 70% at 74% 46%, #000 30%, transparent 80%);
+		mask: radial-gradient(ellipse 60% 70% at 74% 46%, #000 30%, transparent 80%);
 	}
 	.hero__layout {
 		display: grid;
@@ -450,11 +497,19 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		align-items: center;
 	}
 	h1 {
-		font-size: clamp(2.6rem, 5vw, 4.25rem);
-		line-height: 1;
-		letter-spacing: -0.038em;
+		font-size: clamp(3.1rem, 6.6vw, 5.9rem);
+		font-stretch: 82%;
+		font-weight: 720;
+		line-height: 0.96;
+		letter-spacing: -0.012em;
 		margin: 0 0 var(--ps-space-5);
-		max-width: 14ch;
+		max-width: 12ch;
+	}
+	/* "isn't there" is the absence the product finds: it reads as an outline, a check-shaped hole. */
+	h1 em {
+		font-style: normal;
+		color: transparent;
+		-webkit-text-stroke: 1.25px var(--ps-violet-300);
 	}
 	.hero__lede {
 		font-size: clamp(1.08rem, 1.6vw, 1.25rem);
@@ -474,6 +529,8 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		min-width: 0;
 	}
 	.catch__code {
+		position: relative;
+		box-shadow: 0 40px 80px -40px rgb(135 92 255 / 0.45);
 		border: 1px solid var(--ps-ink-600);
 		border-radius: var(--ps-radius-lg) var(--ps-radius-lg) 0 0;
 		background: var(--ps-ink-950);
@@ -538,6 +595,117 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	.kw {
 		color: var(--ps-violet-300);
 	}
+
+	/*
+	 * The scan. With motion allowed, a violet beam sweeps the file, returns to line 29 and locks: the line lights,
+	 * the orange corners close in, and the finding rises. Without motion, the locked state is all you see.
+	 */
+	.catch__beam {
+		display: none;
+	}
+	:global(.motion) .catch__beam {
+		display: block;
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: var(--focus-h, 1.6em);
+		pointer-events: none;
+		opacity: 0;
+		background: linear-gradient(to bottom, transparent, rgb(135 92 255 / 0.22) 45%, rgb(199 181 255 / 0.5) 50%, rgb(135 92 255 / 0.22) 55%, transparent);
+		box-shadow: 0 0 40px 6px rgb(135 92 255 / 0.25);
+	}
+	:global(.motion) .is-scanning .catch__beam {
+		animation: ps-sweep 2.3s cubic-bezier(0.65, 0, 0.35, 1) 0.35s both;
+	}
+	@keyframes ps-sweep {
+		0% {
+			opacity: 0;
+			translate: 0 var(--focus-h, 0);
+		}
+		10% {
+			opacity: 1;
+		}
+		52% {
+			translate: 0 calc(var(--code-h, 300px) - var(--focus-h, 0) * 1.5);
+		}
+		84% {
+			opacity: 1;
+			translate: 0 var(--focus-y, 0);
+		}
+		100% {
+			opacity: 0;
+			translate: 0 var(--focus-y, 0);
+		}
+	}
+	:global(.motion) .ln--focus {
+		background: transparent;
+		color: #c9cee2;
+	}
+	:global(.motion) .ln--focus::before {
+		opacity: 0;
+	}
+	:global(.motion) .is-scanning .ln--focus {
+		animation: ps-light 0.5s var(--ps-ease-out) 2.25s both;
+	}
+	:global(.motion) .is-scanning .ln--focus::before {
+		animation: ps-lock 0.55s var(--ps-ease-out) 2.3s both;
+	}
+	@keyframes ps-light {
+		to {
+			background: var(--ps-orange-soft);
+			color: #fff;
+		}
+	}
+	@keyframes ps-lock {
+		from {
+			opacity: 0;
+			scale: 1.12 2.2;
+		}
+		to {
+			opacity: 1;
+			scale: 1;
+		}
+	}
+	:global(.motion) .catch__finding {
+		opacity: 0;
+	}
+	:global(.motion) .is-scanning .catch__finding {
+		animation: ps-rise 0.8s var(--ps-ease-out) 2.6s both;
+	}
+	@keyframes ps-rise {
+		from {
+			opacity: 0;
+			translate: 0 -14px;
+		}
+		to {
+			opacity: 1;
+			translate: 0 0;
+		}
+	}
+	/* The copy settles first, while the scan runs. */
+	:global(.motion) .hero__copy > * {
+		animation: ps-rise-up 0.9s var(--ps-ease-out) both;
+	}
+	:global(.motion) .hero__copy > :nth-child(2) {
+		animation-delay: 0.12s;
+	}
+	:global(.motion) .hero__copy > :nth-child(3) {
+		animation-delay: 0.24s;
+	}
+	:global(.motion) .hero__copy > :nth-child(4) {
+		animation-delay: 0.36s;
+	}
+	@keyframes ps-rise-up {
+		from {
+			opacity: 0;
+			translate: 0 18px;
+		}
+		to {
+			opacity: 1;
+			translate: 0 0;
+		}
+	}
 	.str {
 		color: #9fe3c4;
 	}
@@ -595,23 +763,106 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		}
 	}
 
-	/* Missing checks */
-	.section--tight {
-		padding-top: clamp(3rem, 6vw, 5rem);
-		border-top: 1px solid var(--ps-ink-700);
+	/* Missing checks, under the horizon: the periscope keeps watch over the section head. */
+	.missing-sec {
+		padding-top: 0;
+	}
+	.horizon {
+		position: relative;
+	}
+	.horizon__art {
+		position: relative;
+		-webkit-mask: linear-gradient(to bottom, transparent, #000 16%, #000 70%, transparent);
+		mask: linear-gradient(to bottom, transparent, #000 16%, #000 70%, transparent);
+	}
+	.horizon__art::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(to right, var(--ps-ink-900) 0, rgb(5 8 22 / 0.7) 30%, transparent 62%);
+	}
+	.horizon__art :global(img) {
+		width: 100%;
+		height: auto;
+		aspect-ratio: 2560 / 1086;
+		object-fit: cover;
+	}
+	:global(.motion) .horizon__art :global(img) {
+		scale: 1.06;
+		transition: scale 2.4s var(--ps-ease-out);
+	}
+	:global(.motion) .horizon:has(.in) .horizon__art :global(img) {
+		scale: 1;
+	}
+	/* Sonar pings leave the periscope's lens. */
+	.horizon__pings {
+		position: absolute;
+		left: 69.6%;
+		top: 32.5%;
+		width: 0;
+		height: 0;
+	}
+	.horizon__pings span {
+		display: none;
+	}
+	:global(.motion) .horizon__pings span {
+		display: block;
+		position: absolute;
+		left: -24vw;
+		top: -24vw;
+		width: 48vw;
+		height: 48vw;
+		border-radius: 50%;
+		border: 1px solid rgb(199 181 255 / 0.55);
+		opacity: 0;
+		animation: ps-ping 6s cubic-bezier(0.2, 0.6, 0.35, 1) infinite;
+	}
+	:global(.motion) .horizon__pings span:nth-child(2) {
+		animation-delay: 2s;
+	}
+	:global(.motion) .horizon__pings span:nth-child(3) {
+		animation-delay: 4s;
+	}
+	@keyframes ps-ping {
+		0% {
+			scale: 0.02;
+			opacity: 0;
+		}
+		8% {
+			opacity: 0.9;
+		}
+		100% {
+			scale: 1;
+			opacity: 0;
+		}
+	}
+	.horizon__copy {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
 	}
 	.missing__head {
-		display: grid;
-		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-		gap: var(--ps-space-6) var(--ps-space-8);
-		align-items: end;
+		max-width: 34rem;
+		margin-top: -4%;
 	}
 	.missing__head .section-title {
-		margin: 0;
+		margin: 0 0 var(--ps-space-5);
+	}
+	@media (max-width: 900px) {
+		.horizon__art::after {
+			background: none;
+		}
+		.horizon__copy {
+			position: static;
+		}
+		.missing__head {
+			margin-top: 0;
+		}
 	}
 	.missing {
 		list-style: none;
-		margin: var(--ps-space-8) 0 0;
+		margin: var(--ps-space-6) 0 0;
 		padding: 0;
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -633,6 +884,24 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
+	/* The slot where a check should be: an empty, dashed line that draws itself in. */
+	.missing__slot {
+		margin: 0.35rem 0 0;
+		padding: 0.4rem var(--ps-space-4);
+		border: 1.5px dashed var(--ps-orange-500);
+		border-radius: var(--ps-radius-sm);
+		font-family: var(--ps-font-mono);
+		font-size: 0.78rem;
+		color: var(--ps-orange-400);
+		background: var(--ps-orange-soft);
+	}
+	:global(.motion) .missing__slot {
+		clip-path: inset(0 100% 0 0);
+		transition: clip-path 0.9s var(--ps-ease-out) calc(0.45s + var(--i, 0) * 90ms);
+	}
+	:global(.motion) .in .missing__slot {
+		clip-path: inset(0 0 0 0);
+	}
 	.missing__gap {
 		margin: var(--ps-space-4) 0 var(--ps-space-2);
 		font-family: var(--ps-font-display);
@@ -650,7 +919,6 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		color: var(--ps-text-muted);
 	}
 	@media (max-width: 900px) {
-		.missing__head,
 		.missing {
 			grid-template-columns: minmax(0, 1fr);
 		}
@@ -671,12 +939,30 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		border-top: 1px solid var(--ps-ink-600);
 	}
 	.check {
+		position: relative;
 		display: grid;
 		grid-template-columns: minmax(0, 18rem) 6rem minmax(0, 1fr);
 		gap: var(--ps-space-2) var(--ps-space-6);
 		align-items: baseline;
 		padding: var(--ps-space-5) 0;
 		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	/* A violet scan line runs along the row you're reading. */
+	.check::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 1px;
+		background: linear-gradient(to right, var(--ps-violet-400), transparent);
+		scale: 0 1;
+		transform-origin: left;
+		transition: scale 0.6s var(--ps-ease-out);
+	}
+	.check:hover::after,
+	.check:focus-within::after {
+		scale: 1 1;
 	}
 	.check h3 {
 		margin: 0;
@@ -722,9 +1008,21 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	/* Agents */
 	.agents__head {
 		display: grid;
-		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-		gap: var(--ps-space-6) var(--ps-space-8);
-		align-items: end;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6) var(--ps-space-7);
+		align-items: center;
+	}
+	.agents__head .section-lede {
+		margin-top: var(--ps-space-5);
+	}
+	.agents__art {
+		margin-right: calc((100vw - min(1240px, 100vw - 2.5rem)) / -2);
+		-webkit-mask: radial-gradient(ellipse 62% 70% at 58% 52%, #000 45%, transparent 85%);
+		mask: radial-gradient(ellipse 62% 70% at 58% 52%, #000 45%, transparent 85%);
+	}
+	.agents__art :global(img) {
+		width: 100%;
+		height: auto;
 	}
 	.agents__head .section-title {
 		margin: 0;
@@ -775,6 +1073,9 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		.agents__head {
 			grid-template-columns: minmax(0, 1fr);
 		}
+		.agents__art {
+			margin-right: 0;
+		}
 	}
 
 	/* Goldfish */
@@ -783,6 +1084,16 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		gap: var(--ps-space-8);
 		align-items: start;
+	}
+	.goldfish__art {
+		width: min(440px, 80vw);
+		margin: calc(var(--ps-space-6) * -1) 0 var(--ps-space-4) calc(var(--ps-space-6) * -1);
+		-webkit-mask: radial-gradient(closest-side, #000 58%, transparent);
+		mask: radial-gradient(closest-side, #000 58%, transparent);
+	}
+	.goldfish__art :global(img) {
+		width: 100%;
+		height: auto;
 	}
 	.goldfish__stat {
 		margin: var(--ps-space-5) 0 var(--ps-space-6);
@@ -793,8 +1104,43 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		counter-reset: gf;
-		border-left: 1px solid var(--ps-ink-500);
+		position: relative;
+		margin-top: var(--ps-space-8);
+	}
+	/* The review's thread: drawn top to bottom, each step lands in turn, and the verdict lands last. */
+	.gf::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 0.5rem;
+		bottom: 0.5rem;
+		width: 1px;
+		background: linear-gradient(to bottom, var(--ps-violet-500), var(--ps-ink-500) 60%, var(--ps-orange-500));
+		transform-origin: top;
+	}
+	:global(.motion) .gf::before {
+		scale: 1 0;
+		transition: scale 1.6s var(--ps-ease-out) 0.2s;
+	}
+	:global(.motion) .gf.in::before {
+		scale: 1 1;
+	}
+	:global(.motion) .gf li {
+		opacity: 0;
+		translate: 12px 0;
+		transition:
+			opacity 0.7s var(--ps-ease-out),
+			translate 0.7s var(--ps-ease-out);
+	}
+	:global(.motion) .gf.in li {
+		opacity: 1;
+		translate: 0 0;
+	}
+	:global(.motion) .gf.in li:nth-child(2) {
+		transition-delay: 0.5s;
+	}
+	:global(.motion) .gf.in li:nth-child(3) {
+		transition-delay: 1.1s;
 	}
 	.gf li {
 		position: relative;
@@ -803,7 +1149,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	.gf li::before {
 		content: '';
 		position: absolute;
-		left: -6px;
+		left: -5px;
 		top: 0.45rem;
 		width: 11px;
 		height: 11px;
@@ -1015,7 +1361,20 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	}
 
 	/* Final */
+	.final {
+		overflow: hidden;
+	}
+	.final::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: repeating-radial-gradient(circle at 100% 100%, rgb(199 181 255 / 0.06) 0 1px, transparent 1px 52px);
+		-webkit-mask: radial-gradient(circle at 100% 100%, #000, transparent 70%);
+		mask: radial-gradient(circle at 100% 100%, #000, transparent 70%);
+	}
 	.final__layout {
+		position: relative;
 		display: grid;
 		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
 		gap: var(--ps-space-8);
