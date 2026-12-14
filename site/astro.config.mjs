@@ -118,6 +118,7 @@ export default defineConfig({
 						{ label: 'FAQ', slug: 'docs/project/faq' },
 						{ label: 'Changelog', slug: 'docs/project/changelog' },
 						{ label: 'Contributing', slug: 'docs/project/contributing' },
+						{ label: 'Credits and licenses', slug: 'docs/project/credits' },
 					],
 				},
 			],
