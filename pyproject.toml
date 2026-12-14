@@ -50,7 +50,7 @@ dev = [
   "coverage==7.18.0",
   "hatch-fancy-pypi-readme==25.1.0",
   "hatchling==1.33.0",
-  "prek==0.6.0",
+  "prek==0.6.1",
   "ruff==0.17.6",
   "shellcheck-py==0.11.0.1",
   "skills-ref==0.1.1",
