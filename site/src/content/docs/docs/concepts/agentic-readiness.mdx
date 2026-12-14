@@ -1,0 +1,131 @@
+---
+title: Agentic readiness
+description: Why an application that is secure for people can be unsafe for AI agents, what Permiscope checks, and how to read the agentic migration delta.
+---
+
+import samples from '../../../../data/samples.json';
+
+An application can be secure for interactive human use and still be unsafe for autonomous agents. Controls tuned to human pace, attention, and session length stop working without any code change.
+
+| Agents can… | The human-era assumption that breaks |
+|---|---|
+| Call APIs with no person watching | Someone sees and confirms each action. |
+| Act thousands of times faster | Rate limits and page sizes were sized for people. |
+| Chain tools into new workflows | Each endpoint is safe in isolation. |
+| Read untrusted documents, email, and web pages | Inputs come from the app's own UI. |
+| Delegate to other agents | One session holds the authority. |
+| Hold credentials after the conversation ends | Sessions end at logout. |
+| Combine many narrow reads | Exposure is bounded per screen. |
+
+## Vulnerability or amplification?
+
+Permiscope keeps two cases apart:
+
+- A **vulnerability** is wrong today, for any caller. An unscoped `GET /invoices` that returns every tenant's data is broken whether or not an agent calls it (`PSC-AUTHZ-002`).
+- An **agentic risk** is correct per call, but agent scale, persistence, or composition turns acceptable exposure into harm. A scoped `GET /invoices` with no page-size limit is fine behind a UI that paginates. An agent can pull the entire history on every task (`PSC-AGENT-007`).
+
+Agentic risks are usually rated low or medium and phrased "if exposed to agents", so they don't drown out real vulnerabilities.
+
+## Who is acting?
+
+Agentic identity has several dimensions, and they must not be interchangeable:
+
+| Principal | Meaning | Evidence that the code tells it apart |
+|---|---|---|
+| Human | The authenticated user | `sub`, `req.user`, the session user |
+| Agent | The AI client acting | An agent id, a per-agent OAuth `client_id`, `act.sub` |
+| Workload | The runtime executing the agent | A SPIFFE id, mTLS identity, a client-credentials client |
+| Delegator | Whoever granted authority | `on_behalf_of`, `may_act`, a delegation record with scope and expiry |
+| Task | The specific approved execution | A `task_id` or `run_id` in the token or the decision context |
+
+If a tool forwards the user's cookie or bearer token, or every agent shares one service key, the API can't tell the agent from the human. Permiscope reports the shared-credential case as a confused deputy (`PSC-AGENT-002`).
+
+## What Permiscope checks
+
+The [agentic rules](/docs/reference/rules/agentic/) cover:
+
+| Rule | Risk |
+|---|---|
+| `PSC-AGENT-001` | High-impact tool (destructive, payments, outbound) without human approval |
+| `PSC-AGENT-002` | Tool uses a privileged shared credential (confused deputy) |
+| `PSC-AGENT-003` | Tool runs model-controlled code or shell commands |
+| `PSC-AGENT-004` | Tool fetches objects by a model-supplied ID without user-scoped authorization |
+| `PSC-AGENT-005` | Untrusted content can reach high-impact or exfiltration tools (the lethal trifecta) |
+| `PSC-AGENT-006` | Agent permission checks bypassed or auto-approved |
+| `PSC-AGENT-007` | Unbounded collection endpoint (agentic amplification) |
+| `PSC-AGENT-008` | Instruction-like text aimed at AI assistants in the repository |
+
+Tools are extracted from the Vercel AI SDK, OpenAI Agents SDK, LangChain, Claude Agent SDK, Mastra, CrewAI, Pydantic AI, Strands, and smolagents, and from MCP servers. Each tool gets capability tags such as `destructive`, `payments`, `external-communication`, `untrusted-input`, `reads-data`, and `writes-data`. See [Supported stacks](/docs/reference/supported-stacks/) and [MCP security](/docs/concepts/mcp-security/).
+
+## The agentic migration delta
+
+Every scan includes a table that shows, control by control, what the application does today, what changes when agents call it, and what to do about it. This is the delta for the vulnerable Express fixture in the repository:
+
+<table>
+	<thead>
+		<tr>
+			<th>Control</th>
+			<th>Current state</th>
+			<th>Agentic exposure</th>
+			<th>Recommendation</th>
+		</tr>
+	</thead>
+	<tbody>
+		{samples.agenticDelta.map((row) => (
+			<tr>
+				<td><strong>{row.control}</strong></td>
+				<td>{row.current}</td>
+				<td>{row.agentic_exposure}</td>
+				<td>{row.recommendation}</td>
+			</tr>
+		))}
+	</tbody>
+</table>
+
+"Not observed" means the control is absent from the repository, not necessarily from the system. A gateway or identity provider might provide it; the skill asks your assistant to say "Not verifiable from repository" in that case.
+
+## Authority is an intersection
+
+For a user-delegated action, the effective permission is the **intersection** of the user's permissions, the agent's permissions, the delegation, the task scope, tenant restrictions, and any required approval. Evaluate every constraint, fail closed, and record which ones failed:
+
+```ts
+const allow = (await pdp.check(human, action, resource)) || (await pdp.check(agent, action, resource)); // broadens access
+const allow =
+	(await pdp.check(human, action, resource)) &&
+	(await pdp.check(agent, action, resource)) &&
+	delegation.covers(action, resource) &&
+	task.allows(action, resource); // intersection
+```
+
+Watch for OR-composition in policy engines too: separate Rego `allow` rules and separate Cedar `permit` policies combine with OR. See [Policy modeling](/docs/guides/policy-modeling/).
+
+## Approvals that mean something
+
+A request-body flag (`approved: true`), a UI dialog, or a prompt that says "ask the user first" is not approval. A real approval is:
+
+1. **Enforced on the server**, before the side effect.
+2. **Bound to exact arguments**, so "refund $10 on order A" can't become "$1,000 on order B".
+3. **Single use, short lived, and granted by the delegator**, never by the agent.
+4. **Reserved for high-impact actions**, because approval fatigue turns rubber-stamping into the bypass.
+
+Permiscope accepts these as approval evidence for `PSC-AGENT-001`: `needsApproval` (Vercel AI SDK, OpenAI Agents JS), `needs_approval` (OpenAI Agents Python), Vercel AI SDK `toolApproval`, LangGraph `interrupt()` and `interruptBefore`, LangChain `HumanInTheLoopMiddleware`, and Claude Agent SDK `canUseTool` callbacks. File-level mechanisms mark every tool in that file as approved, so check coverage by hand.
+
+## Readiness checklist
+
+- Human, agent, workload, delegator, and task are distinguishable at every decision point.
+- No tool forwards the user's session or JWT. Agents get their own short-lived, audience-restricted tokens, and credentials never appear in prompts or tool output.
+- Every by-ID tool lookup is scoped to the delegator and tenant.
+- Agent authorization intersects every constraint and fails closed.
+- Delegation has a ceiling at every hop, including sub-agents: scope within the parent and task, expiry no later than the parent.
+- High-impact tools need server-side, single-use approval bound to exact arguments.
+- No `bypassPermissions` or always-allow `canUseTool` in production paths.
+- No toolset combines untrusted input, private data, and external communication without a gate.
+- Collection endpoints and tools are capped, and rate limits are keyed per agent or task.
+- Audit records carry the human, agent, task, tool, argument hash, resource, decision, and policy version.
+- Revoking access cancels active tasks and takes effect on the next tool call.
+
+Ask your assistant:
+
+```text
+Use Permiscope to check whether this app is safe to expose to AI agents. Walk me through the agentic migration delta.
+```

@@ -1,0 +1,1187 @@
+import pathlib
+import shutil
+import textwrap
+import unittest
+
+from tests.helpers import hits, scan_files
+
+AUTH_TS = """
+import jwt from 'jsonwebtoken';
+export function requireAuth(req, res, next) {
+  req.user = jwt.verify(req.cookies.token, process.env.JWT_SECRET, { algorithms: ['HS256'], audience: 'api' });
+  next();
+}
+export function requireRole(role) {
+  return (req, res, next) => (req.user.role === role ? next() : res.sendStatus(403));
+}
+export async function requireMembership(req, res, next) {
+  const m = await prisma.membership.findUnique({ where: { userId_orgId: { userId: req.user.id, orgId: req.params.orgId } } });
+  return m ? next() : res.sendStatus(403);
+}
+"""
+
+APP_HEAD = """
+import express from 'express';
+import { requireAuth, requireRole, requireMembership } from './auth';
+import { prisma } from './db';
+const app = express();
+app.use('/api', requireAuth);
+"""
+
+PY_DEPS = """
+from fastapi import Depends, HTTPException, Request
+def get_db():
+    yield SessionLocal()
+def get_current_user(request: Request, db=Depends(get_db)):
+    user = db.get(User, decode_token(request.headers["authorization"])["sub"])
+    if user is None:
+        raise HTTPException(status_code=401)
+    return user
+"""
+
+
+def express(body: str) -> dict:
+    return {"src/auth.ts": AUTH_TS, "src/app.ts": APP_HEAD + textwrap.dedent(body)}
+
+
+def fastapi(body: str) -> dict:
+    head = "from fastapi import APIRouter, Depends, Request\nfrom app.deps import get_current_user, get_db\nrouter = APIRouter()\n"
+    return {"app/deps.py": PY_DEPS, "app/routers/items.py": head + textwrap.dedent(body)}
+
+
+DRF_URLS = """
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+from . import views
+router = DefaultRouter()
+router.register("deals", views.DealViewSet, basename="deal")
+urlpatterns = [path("", include(router.urls))]
+"""
+
+CASES = [
+    # (rule, files, expect_hit, source line must contain)
+    ("PSC-AUTHZ-001", express("""
+        app.get('/api/invoices/:id', async (req, res) => {
+          res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));
+        });
+        """), True, "prisma.invoice.findUnique("),
+    ("PSC-AUTHZ-001", fastapi("""
+        @router.get("/records/{record_id}")
+        def get_record(record_id: int, db=Depends(get_db), user=Depends(get_current_user)):
+            return db.get(Record, record_id)
+        """), True, "db.get(Record, record_id)"),
+    ("PSC-AUTHZ-001", express("""
+        app.post('/webhooks/stripe', async (req, res) => {
+          const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], SECRET);
+          await prisma.invoice.update({ where: { id: req.body.data.object.id }, data: { status: 'paid' } });
+        });
+        """), False, ""),
+    ("PSC-AUTHZ-002", express("""
+        app.get('/api/invoices', async (req, res) => {
+          res.json(await prisma.invoice.findMany({ where: { status: req.query.status } }));
+        });
+        """), True, "prisma.invoice.findMany("),
+    ("PSC-AUTHZ-002", express("""
+        app.get('/api/invoices', async (req, res) => {
+          res.json(await prisma.invoice.findMany({ where: { orgId: req.user.orgId } }));
+        });
+        app.get('/api/admin/users', requireRole('admin'), async (req, res) => {
+          res.json(await prisma.user.findMany({ select: { id: true, email: true } }));
+        });
+        """), False, ""),
+    ("PSC-AUTHZ-003", fastapi("""
+        @router.post("/users/{user_id}/role")
+        def change_role(user_id: int, payload: RoleIn, db=Depends(get_db), current_user=Depends(get_current_user)):
+            target = db.get(User, user_id)
+            target.role = payload.role
+            db.commit()
+        """), True, '@router.post("/users/{user_id}/role")'),
+    ("PSC-AUTHZ-003", express("""
+        app.get('/api/admin/users', requireRole('admin'), async (req, res) => {
+          res.json(await prisma.user.findMany({ select: { id: true } }));
+        });
+        app.get('/api/internal/health/deep', async (req, res) => res.json({ ok: true }));
+        """), False, ""),
+    ("PSC-AUTHZ-004", express("""
+        app.patch('/api/users/me', async (req, res) => {
+          res.json(await prisma.user.update({ where: { id: req.user.id }, data: req.body }));
+        });
+        """), True, "prisma.user.update("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await User.create({ ...req.body, ownerId: req.user.id });
+          res.end();
+        });
+        """), True, "User.create("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await User.findByIdAndUpdate(req.user.id, req.body, { new: true });
+          res.end();
+        });
+        """), True, "User.findByIdAndUpdate("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await User.updateOne({ _id: req.user.id }, { $set: req.body });
+          res.end();
+        });
+        """), True, "User.updateOne("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await User.updateOne({ _id: req.user.id }, req.body);
+          res.end();
+        });
+        """), True, "User.updateOne("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          const body = req.body as UserInput;
+          await userRepository.save(body);
+          res.end();
+        });
+        """), True, "userRepository.save("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          const data = { ...req.body, updatedBy: req.user.id };
+          await prisma.user.update({ where: { id: req.user.id }, data });
+          res.end();
+        });
+        """), True, "prisma.user.update("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          const { role, ...rest } = req.body;
+          await prisma.user.update({ where: { id: req.user.id }, data: rest });
+          res.end();
+        });
+        """), True, "prisma.user.update("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await db.update(users).set(req.body).where(eq(users.id, req.user.id));
+          res.end();
+        });
+        """), True, "db.update(users)"),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          const user = new User(req.body);
+          await user.save();
+          res.end();
+        });
+        """), True, "new User(req.body)"),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          const user = await User.findById(req.user.id);
+          Object.assign(user, req.body);
+          await user.save();
+          res.end();
+        });
+        """), True, "Object.assign(user, req.body)"),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await prisma.user.create({ data: req.body.user });
+          res.end();
+        });
+        """), True, "prisma.user.create("),
+    ("PSC-AUTHZ-004", express("""
+        app.post('/api/things/:id', async (req, res) => {
+          await User.create({ email: req.body.email, name: req.body.name });
+          await User.create({
+            email: req.body.email,
+            ownerId: req.user.id,
+          });
+          await prisma.post.create({ data: { title: req.body.title, authorId: req.user.id } });
+          const { title, body } = req.body;
+          await prisma.post.create({ data: { title, body, authorId: req.user.id } });
+          await User.findByIdAndUpdate(req.user.id, { $set: { name: req.body.name } }, { new: true });
+          await User.updateOne({ _id: req.user.id, name: req.body.old }, { name: req.body.name });
+          const input = UserSchema.parse(req.body);
+          await prisma.user.update({ where: { id: req.user.id }, data: input });
+          await prisma.user.update({ where: { id: req.user.id }, data: pick(req.body, ['name']) });
+          await prisma.line.createMany({ data: req.body.lines.map((l) => ({ sku: l.sku })) });
+          const draft = new Draft(req.body);
+          const user = new User({ name: req.body.name });
+          await user.save();
+          const copy = Object.assign({}, { name: req.body.name });
+          res.end();
+        });
+        """), False, ""),
+    ("PSC-AUTHZ-004", fastapi("""
+        @router.patch("/users/me")
+        async def update_me(request: Request, current_user=Depends(get_current_user), db=Depends(get_db)):
+            payload = await request.json()
+            for field, value in payload.items():
+                setattr(current_user, field, value)
+            db.commit()
+            return {"ok": True}
+        """), True, "setattr(current_user, field, value)"),
+    ("PSC-AUTHZ-005", express("""
+        app.get('/api/orgs/:orgId/projects', async (req, res) => {
+          res.json(await prisma.project.findMany({ where: { orgId: req.params.orgId }, take: 50 }));
+        });
+        """), True, "prisma.project.findMany("),
+    ("PSC-AUTHZ-006", express("""
+        app.post('/api/invitations/:id/accept', async (req, res) => {
+          await prisma.membership.create({ data: { userId: req.user.id, orgId: req.user.orgId, role: req.body.role } });
+          res.sendStatus(201);
+        });
+        """), True, "role: req.body.role"),
+    ("PSC-AUTHZ-006", {"app/routers/admin.py": """
+        def is_admin(request, current_user):
+            return current_user.role == "admin" or request.headers.get("X-Role") == "admin"
+        """}, True, 'request.headers.get("X-Role") == "admin"'),
+    ("PSC-AUTHZ-006", express("""
+        app.delete('/api/projects/:id', async (req, res) => {
+          if (req.user.role !== 'admin') return res.sendStatus(403);
+          res.sendStatus(204);
+        });
+        """), False, ""),
+    ("PSC-AUTHZ-007", {
+        "src/a.ts": "export const a = (u) => u.role === 'admin';\nexport const b = (u) => u.role !== 'owner';\n",
+        "src/b.ts": "export const c = (u) => u.role === 'billing' || u.role === 'admin';\n",
+        "src/c.ts": "export const d = (user) => user.role === 'support';\n",
+    }, True, ""),
+    ("PSC-AUTHZ-007", {"src/a.ts": "export const a = (u) => u.role === 'admin';\nexport const b = (u) => u.role === 'owner';\n"},
+     False, ""),
+    ("PSC-AUTHZ-008", {"crm/serializers.py": """
+        from django.contrib.auth import get_user_model
+        from rest_framework import serializers
+        User = get_user_model()
+        class UserSerializer(serializers.ModelSerializer):
+            class Meta:
+                model = User
+                fields = "__all__"
+        class DealSerializer(serializers.ModelSerializer):
+            class Meta:
+                model = Deal
+                fields = "__all__"
+        """}, True, 'fields = "__all__"'),
+    ("PSC-AUTHZ-008", express("""
+        app.get('/api/users/:id/profile', async (req, res) => {
+          const user = await prisma.user.findFirst({ where: { id: req.params.id, orgId: req.user.orgId } });
+          res.json(user);
+        });
+        """), True, "prisma.user.findFirst("),
+    ("PSC-AUTHZ-008", express("""
+        app.get('/api/users/:id/profile', async (req, res) => {
+          const user = await prisma.user.findFirst({ where: { id: req.params.id, orgId: req.user.orgId }, select: { id: true, name: true } });
+          res.json(user);
+        });
+        app.post('/auth/login', async (req, res) => {
+          const user = await prisma.user.findUnique({ where: { email: req.body.email } });
+          res.json({ token: issue({ id: user.id }), user: { id: user.id, name: user.name } });
+        });
+        """), False, ""),
+    ("PSC-AUTHZ-009", {"src/lib/permissions.ts": """
+        export async function canAccessProject(user, projectId) {
+          try {
+            return await policy.allowed(user.id, projectId);
+          } catch (err) {
+            return true;
+          }
+        }
+        """}, True, "return true;"),
+    ("PSC-AUTHZ-009", {"app/policy.py": """
+        def can_access(user, doc):
+            try:
+                return policy.check(user, doc)
+            except Exception:
+                return True
+        """}, True, "return True"),
+    ("PSC-AUTHZ-009", {"src/lib/permissions.ts": """
+        export async function canAccessProject(user, projectId) {
+          try {
+            return await policy.allowed(user.id, projectId);
+          } catch (err) {
+            logger.error(err);
+            return false;
+          }
+        }
+        export function parseConfig(text) {
+          try { return JSON.parse(text); } catch { return true; }
+        }
+        """}, False, ""),
+    ("PSC-AUTHZ-010", {"app/authz.py": """
+        def is_allowed(user, doc_id, action):
+            key = f"authz:{user.id}"
+            cached = redis.get(key)
+            if cached is not None:
+                return cached == b"1"
+        """}, True, 'f"authz:{user.id}"'),
+    ("PSC-AUTHZ-011", {"app/docs.py": """
+        def visible_docs(user, docs):
+            return [d for d in docs if permit.check(user.key, "read", {"type": "doc", "key": d.id})]
+        """}, True, "permit.check"),
+    ("PSC-AUTHZ-011", {"src/projects.ts": """
+        export async function visible(user, projects) {
+          const ids = await permit.filterObjects(user.id, 'read', projects);
+          return projects.filter((p) => ids.includes(p.id));
+        }
+        """}, False, ""),
+    ("PSC-AUTHZ-011", {"src/board.ts": """
+        export async function boardAccess(auth, ids) {
+          for (const id of ids) {
+            if (!(await canViewWebsite(auth, id))) throw new Error('forbidden');
+          }
+        }
+        """}, True, "for (const id of ids)"),
+    ("PSC-AUTHZ-011", {"src/import.ts": """
+        export async function importImages(chunks) {
+          for (const src of chunks) {
+            if (!URL.canParse(src)) continue;
+            await download(src);
+          }
+          const visible = workflows.filter((w) => canChangeVisibility(user, w));
+          for (const field of colorFields) { if (canSetColor(field.key)) apply(field); }
+        }
+        """, "app/lists.py": """
+        def consolidate(items, existing):
+            for item in items:
+                for other in existing:
+                    if can_merge(item, other):
+                        merge(item, other)
+        """}, False, ""),
+]
+
+
+def _source_line(result, finding):
+    path = pathlib.Path(result.root) / finding.location.path
+    lines = path.read_text(encoding="utf-8").split("\n")
+    return lines[finding.location.line - 1] if 0 < finding.location.line <= len(lines) else ""
+
+
+class AuthzRules(unittest.TestCase):
+    def _scan(self, files):
+        result = scan_files({k: textwrap.dedent(v) for k, v in files.items()})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        return result
+
+    def test_each_case(self):
+        for i, (rule_id, files, expect_hit, contains) in enumerate(CASES):
+            with self.subTest(case=i, rule=rule_id, expect=expect_hit):
+                result = self._scan(files)
+                found = hits(result, rule_id)
+                if not expect_hit:
+                    self.assertEqual([], [(f.location.path, f.location.line, f.message) for f in found])
+                    continue
+                self.assertTrue(found, f"{rule_id} not reported; rule errors: {result.coverage.rule_errors}")
+                if contains:
+                    lines = [_source_line(result, f) for f in found]
+                    self.assertTrue(any(contains in ln for ln in lines), lines)
+
+    def test_bola_negative_when_scoped(self):
+        result = self._scan(express("""
+            app.get('/api/invoices/:id', async (req, res) => {
+              res.json(await prisma.invoice.findFirst({ where: { id: req.params.id, orgId: req.user.orgId } }));
+            });
+            app.post('/api/invoices/:id/void', async (req, res) => {
+              const invoice = await prisma.invoice.findFirst({ where: { id: req.params.id, orgId: req.user.orgId } });
+              if (!invoice) return res.sendStatus(404);
+              await prisma.invoice.update({ where: { id: req.params.id }, data: { status: 'void' } });
+              res.sendStatus(204);
+            });
+            """))
+        self.assertEqual([], hits(result, "PSC-AUTHZ-001"))
+
+    def test_bola_high_confidence_and_state_changing_message(self):
+        result = self._scan(express("""
+            app.delete('/api/invoices/:id', async (req, res) => {
+              await prisma.invoice.delete({ where: { id: req.params.id } });
+              res.sendStatus(204);
+            });
+            """))
+        f = hits(result, "PSC-AUTHZ-001")[0]
+        self.assertEqual(("high", "high"), (f.severity, f.confidence))
+        self.assertIn("state-changing", f.message)
+        self.assertEqual("DELETE /api/invoices/:id", f.entrypoint)
+
+    def route(self, rule_id, *body, head=""):
+        """Findings of one rule for an Express app whose body is the given lines."""
+        files = express("\n".join(body))
+        files["src/app.ts"] = files["src/app.ts"].replace("app.use('/api', requireAuth);", "app.use('/api', requireAuth);\n" + head)
+        return hits(self._scan(files), rule_id)
+
+    def test_bola_confidence_follows_what_the_entrypoint_checks(self):
+        read = "res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));\n});"
+        signed_in = self.route("PSC-AUTHZ-001", "app.get('/api/invoices/:id', async (req, res) => {", read)
+        role = self.route("PSC-AUTHZ-001", "app.get('/api/invoices/:id', requireRole('viewer'), async (req, res) => {", read)
+        open_route = self.route("PSC-AUTHZ-001", "app.get('/invoices/:id', async (req, res) => {", read)
+        unresolved = self.route("PSC-AUTHZ-001", "app.get('/invoices/:id', whoami(), async (req, res) => {", read)
+        self.assertEqual(["high", "low", "high", "medium"],
+                         [x[0].confidence for x in (signed_in, role, open_route, unresolved)])
+        self.assertIn("any signed-in user", signed_in[0].message)
+        self.assertIn("anyone", open_route[0].message)
+
+    def test_public_reads_of_public_content_are_not_high_confidence(self):
+        def get(path, query, *more):
+            return self.route("PSC-AUTHZ-001", f"app.get('{path}', async (req, res) => {{",
+                              f"res.json(await prisma.{query});", "});", *more)
+        product = get("/products/:id", "product.findUnique({ where: { id: req.params.id } })")
+        self.assertEqual(["low"], [f.confidence for f in product])
+        self.assertIn("public content", product[0].assumptions[0])
+        for path, query in (("/posts/:slug", "post.findFirst({ where: { slug: req.params.slug, published: true } })"),
+                            ("/posts/:slug", "post.findFirst({ where: { slug: req.params.slug, status: 'published' } })"),
+                            ("/items/:id", "item.findFirst({ where: { id: req.params.id, isPublic: true } })")):
+            self.assertEqual([], get(path, query), query)
+        owned = get("/projects/:id", "project.findUnique({ where: { id: req.params.id } })",
+                    "app.get('/api/mine', async (req, res) => {",
+                    "res.json(await prisma.project.findMany({ where: { ownerId: req.user.id }, take: 5 }));", "});")
+        self.assertEqual(["high"], [f.confidence for f in owned], "the same model is scoped to its owner elsewhere")
+        self.assertEqual(["high"], [f.confidence for f in self.route(
+            "PSC-AUTHZ-001", "app.delete('/products/:id', async (req, res) => {",
+            "await prisma.product.delete({ where: { id: req.params.id } });", "});")])
+
+    def test_tenant_membership_checked_inline(self):
+        projects = "res.json(await prisma.project.findMany({ where: { orgId }, take: 10 }));"
+        open_ = "app.get('/api/orgs/:orgId/projects', async (req, res) => {\nconst { orgId } = req.params;"
+        for check in (
+            ("const m = await prisma.membership.findFirst({ where: { orgId, userId: req.user.id } });",
+             "if (!m) return res.status(404).end();"),
+            ("const m = await prisma.membership.findUnique({ where: { userId_orgId: { userId: req.user.id, orgId } } });",
+             "if (!m) throw new NotFound();"),
+            ("const n = await prisma.orgMember.count({ where: { orgId, userId: req.user.id } });",
+             "if (n === 0) return res.sendStatus(403);"),
+            ("await prisma.organization.findFirstOrThrow({ where: { id: orgId, members: { some: { userId: req.user.id } } } });",),
+        ):
+            with self.subTest(check):
+                self.assertEqual([], self.route("PSC-AUTHZ-005", open_, *check, projects, "});"))
+        for check in (
+            (),
+            ("const m = await prisma.membership.findFirst({ where: { orgId, userId: req.user.id } });",),
+            ("const m = await prisma.membership.findFirst({ where: { orgId } });", "if (!m) return res.sendStatus(404);"),
+            ("const m = await prisma.membership.findFirst({ where: { orgId: req.user.orgId, userId: req.user.id } });",
+             "if (!m) return res.sendStatus(404);"),
+        ):
+            with self.subTest(check):
+                self.assertIn("project", " ".join(f.message for f in self.route("PSC-AUTHZ-005", open_, *check, projects, "});")))
+        self.assertEqual([], self.route(
+            "PSC-AUTHZ-005", "app.post('/webhooks/orgs/:orgId', async (req, res) => {", "const { orgId } = req.params;",
+            projects, "});"), "webhooks have no caller to check")
+
+    def test_client_supplied_role_decisions(self):
+        def handler(line, path="/api/users/:id", mw=""):
+            return self.route("PSC-AUTHZ-006", f"app.put('{path}', {mw}async (req, res) => {{", line, "res.end();", "});")
+        for line in (
+            "if (req.body.role === 'admin') { await purge(); }",
+            "if (req.headers['x-role'] !== 'admin') return res.status(403).end();",
+            "if (!['admin', 'owner'].includes(req.query.role)) return res.sendStatus(403);",
+            "if (req.body.isAdmin) { await purge(); }",
+            "if (!req.body.isAdmin) return res.sendStatus(403);",
+            "const isAdmin = req.query.role === 'admin';",
+            "const { isAdmin } = req.body;\nif (isAdmin) { await purge(); }",
+            "const { role } = req.body;\nif (role === 'admin') { await purge(); }",
+            "const { email, role } = req.body;\nawait prisma.user.create({ data: { email, role } });",
+            "await prisma.user.create({ data: { role: req.body.role } });",
+        ):
+            with self.subTest(line):
+                self.assertEqual(1, len(handler(line)))
+        for line in (
+            "if (!req.body.role) return res.status(400).end();",
+            "if (!['user', 'editor'].includes(req.body.role)) return res.status(400).end();",
+            "if (!req.body.email || !req.body.role) return res.status(422).end();",
+            "if (req.query.role) where.role = req.query.role;",
+            "if (req.query.role === 'admin') where.role = 'ADMIN';",
+            "if (req.body.role === 'admin') return res.status(403).end();",
+            "if (!req.query.scope) return res.status(400).end();",
+            "if (req.body.role === member.role) return res.end();",
+            "const { role } = req.body;\nif (!role) return res.status(400).end();",
+        ):
+            with self.subTest(line):
+                self.assertEqual([], handler(line))
+        assign = "await prisma.user.update({ where: { id: req.params.id }, data: { role: req.body.role } });"
+        self.assertEqual([], handler(assign, mw="requireRole('admin'), "), "an admin may set other users' roles")
+        self.assertEqual(1, len(handler(assign)))
+
+    def test_client_supplied_role_decisions_in_python(self):
+        def module(body):
+            return hits(self._scan({"app/x.py": "from flask import request, abort\ndef view():\n" + textwrap.indent(body, "    ")}),
+                        "PSC-AUTHZ-006")
+        for body in ("if request.headers.get('X-Role') == 'admin':\n    purge()\n",
+                     "if request.json.get('is_admin'):\n    purge()\n",
+                     "if request.args.get('role') != 'admin':\n    abort(403)\n"):
+            with self.subTest(body):
+                self.assertEqual(1, len(module(body)))
+        for body in ("if not request.json.get('role'):\n    abort(400)\n",
+                     "if request.args.get('role'):\n    query = query.filter_by(role=request.args['role'])\n",
+                     "if request.json['role'] not in ('user', 'editor'):\n    abort(422)\n"):
+            with self.subTest(body):
+                self.assertEqual([], module(body))
+
+    def test_fail_open_names_and_bodies(self):
+        def found(path, code):
+            return hits(self._scan({path: code}), "PSC-AUTHZ-009")
+        fires = {
+            "src/a.ts": ("app.use(async (req, res, next) => {\n  try {\n    if (!(await permit.check(req.user, 'read', 'x'))) "
+                         "return res.status(403).end();\n    next();\n  } catch (e) {\n    next();\n  }\n});\n"),
+            "src/b.ts": ("export async function canAccess(u, r) {\n  let allowed = true;\n"
+                         "  try { allowed = await permit.check(u, 'read', r); } catch (e) { log(e); }\n  return allowed;\n}\n"),
+            "src/c.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch(() => true);\n",
+            "src/d.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch((e) => { return true; });\n",
+            "app/e.py": ("def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
+                         "    except Exception:\n        log()\n    return allowed\n"),
+            "app/f.py": ("def has_access(user, doc):\n    try:\n        allowed = policy.check(user, doc)\n"
+                         "    except Exception:\n        allowed = True\n    return allowed\n"),
+        }
+        for path, code in fires.items():
+            with self.subTest(path):
+                self.assertEqual(1, len(found(path, code)), code)
+        quiet = {
+            "src/a.ts": ("export function isSessionExpired(token) {\n  try { return read(token).exp < now(); } catch { return true; }\n}\n"
+                         "export function isAccessDenied(u) { try { return policy.check(u); } catch (e) { return true; } }\n"),
+            "src/b.ts": ("export function optionalAuth(req, res, next) {\n  try { req.user = verify(req.headers.authorization); next(); }\n"
+                         "  catch (e) { req.user = null; next(); }\n}\n"),
+            "src/c.ts": ("export function accessLog(req, res, next) { try { write(req.url); next(); } catch (e) { next(); } }\n"
+                         "export async function checkDiskSpace() { try { return (await df()) > 10; } catch (e) { return true; } }\n"
+                         "export function accessibilityEnabled() { try { return q(); } catch { return true; } }\n"
+                         "export async function checkForUpdates(req, res, next) { try { await f(); } catch { next(); } }\n"),
+            "src/d.ts": ("export async function canAccess(u, r) {\n  let allowed = true;\n"
+                         "  try { allowed = await permit.check(u, 'read', r); } catch (e) { allowed = false; }\n  return allowed;\n}\n"
+                         "export const load = (p) => fetchAll(p).catch(() => true);\n"),
+            "src/e.ts": ("export function authenticate(req, res, next) {\n  try { req.user = jwt.verify(req.token, KEY); next(); }\n"
+                         "  catch (e) { req.user = null; next(); }\n}\n"),
+            "app/f.py": ("def is_token_revoked(t):\n    try:\n        return store.check(t)\n    except Exception:\n        return True\n"
+                         "def is_session_expired(t):\n    try:\n        return t.exp < now()\n    except KeyError:\n        return True\n"
+                         "def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
+                         "    except Exception:\n        raise\n    return allowed\n"),
+        }
+        for path, code in quiet.items():
+            with self.subTest(path):
+                self.assertEqual([], [(f.location.line, f.location.snippet) for f in found(path, code)])
+
+    def test_role_in_the_projection_is_not_a_role_change(self):
+        for query in ("prisma.user.update({ where: { id: req.user.id }, data: { name: req.body.name }, select: { id: true, role: true } })",
+                      "User.findByIdAndUpdate(req.user.id, { name: req.body.name }, { new: true }).select('name role')"):
+            with self.subTest(query):
+                self.assertEqual([], self.route("PSC-AUTHZ-003", "app.put('/api/me', async (req, res) => {",
+                                                f"res.json(await {query});", "});"))
+        for query in ("prisma.user.update({ where: { id: req.user.id }, data: { role: 'editor' } })",
+                      "User.findByIdAndUpdate(req.user.id, { $set: { role: 'editor' } })",
+                      "User.updateOne({ _id: req.user.id }, { roles: ['editor'] })"):
+            with self.subTest(query):
+                self.assertEqual(1, len(self.route("PSC-AUTHZ-003", "app.put('/api/me', async (req, res) => {",
+                                                   f"await {query};", "});")))
+
+    def test_projected_user_records_are_shaped(self):
+        def me(query, reply="res.json(user);"):
+            return self.route("PSC-AUTHZ-008", "app.get('/api/me', async (req, res) => {", f"const user = await {query};", reply, "});")
+        for query in ("User.findById(req.user.id).select('-password')", "User.findById(req.user.id, 'name email')",
+                      "User.findOne({ _id: req.user.id }, { password: 0 })",
+                      "userRepository.findOne({ where: { id: req.user.id }, select: ['id', 'name'] })"):
+            with self.subTest(query):
+                self.assertEqual([], me(query))
+        for query in ("User.findById(req.user.id)", "User.findById(req.user.id).select('+password')",
+                      "User.findOne({ _id: req.user.id })"):
+            with self.subTest(query):
+                self.assertEqual(1, len(me(query)))
+        self.assertEqual([], me("User.findById(req.user.id)", "res.json(toPublicUser(user));"))
+
+    def test_cached_permission_sets_and_render_checks_are_fine(self):
+        cached = {"src/perms.ts": "export async function permissionsFor(user) {\n  const key = `permissions:${user.id}`;\n"
+                                  "  const hit = await redis.get(key);\n  if (hit) return JSON.parse(hit);\n"
+                                  "  const set = await loadPermissions(user.id);\n  await redis.set(key, JSON.stringify(set));\n"
+                                  "  return set;\n}\n"}
+        self.assertEqual([], hits(self._scan(cached), "PSC-AUTHZ-010"))
+        rows = {"src/list.tsx": "export const List = ({ items }) => items.map((i) => <Row key={i.id} canEdit={canEdit(i)} />);\n"}
+        self.assertEqual([], hits(self._scan(rows), "PSC-AUTHZ-011"))
+        self.assertEqual(1, len(hits(self._scan(
+            {"src/list.ts": "export const l = (items) => items.map(async (i) => ({ i, edit: await canEdit(i) }));\n"}), "PSC-AUTHZ-011")))
+
+    def test_unscoped_lists_count_on_read_methods_only(self):
+        query = "await prisma.invoice.findMany({ where: { status: 'open' }, take: 5 });"
+        for method, expected in (("get", 1), ("post", 0)):
+            with self.subTest(method):
+                self.assertEqual(expected, len(self.route(
+                    "PSC-AUTHZ-002", f"app.{method}('/api/invoices', async (req, res) => {{", f"res.json({query[:-1]});", "});")))
+
+    def test_bola_low_confidence_when_type_level_permit_check(self):
+        result = self._scan(express("""
+            app.get('/api/invoices/:id', async (req, res) => {
+              if (!(await permit.check(req.user.id, 'read', 'invoice'))) return res.sendStatus(403);
+              res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));
+            });
+            """))
+        f = hits(result, "PSC-AUTHZ-001")[0]
+        self.assertEqual("low", f.confidence)
+        self.assertTrue(any("not instance-level" in e for e in f.evidence), f.evidence)
+
+    def test_bfla_admin_route_no_role(self):
+        result = self._scan(express("""
+            app.post('/api/admin/users/:id/role', async (req, res) => {
+              const { role } = req.body;
+              res.json(await prisma.user.update({ where: { id: req.params.id }, data: { role } }));
+            });
+            """))
+        f = hits(result, "PSC-AUTHZ-003")
+        self.assertEqual(1, len(f))
+        self.assertIn("app.post('/api/admin/users/:id/role'", _source_line(result, f[0]))
+        self.assertEqual([], hits(result, "PSC-AUTHZ-006"), "admin endpoints may set roles; BFLA covers the missing check")
+
+    def test_mass_assignment_zod_parsed_negative(self):
+        result = self._scan(express("""
+            const UpdateMe = z.object({ name: z.string().max(100) }).strict();
+            app.patch('/api/users/me', async (req, res) => {
+              const data = UpdateMe.parse(req.body);
+              res.json(await prisma.user.update({ where: { id: req.user.id }, data, select: { id: true, name: true } }));
+            });
+            """))
+        self.assertEqual([], hits(result, "PSC-AUTHZ-004"))
+
+    def test_tenant_from_request_with_membership_middleware_negative(self):
+        result = self._scan(express("""
+            app.get('/api/orgs/:orgId/projects', requireMembership, async (req, res) => {
+              res.json(await prisma.project.findMany({ where: { orgId: req.params.orgId }, take: 50 }));
+            });
+            """))
+        self.assertEqual([], hits(result, "PSC-AUTHZ-005"))
+
+    def test_a_check_on_the_record_is_resource_level(self):
+        load = "const org = await prisma.org.findUnique({ where: { id: req.params.orgId } });"
+        read = "res.json(await prisma.project.findMany({ where: { orgId: req.params.orgId }, take: 5 }));\n});"
+        owner = "if (org.ownerId !== req.user.id) return res.status(403).end();"
+        policy = "if (!(await permit.check(req.user.id, 'read', { type: 'org', key: req.params.orgId }))) return res.status(403).end();"
+        open_ = "app.get('/api/orgs/:orgId/projects', async (req, res) => {"
+        for rule_id, body in (("PSC-AUTHZ-001", (load, read)), ("PSC-AUTHZ-005", (read,))):
+            with self.subTest(rule=rule_id):
+                self.assertTrue(self.route(rule_id, open_, *body))
+                self.assertEqual([], self.route(rule_id, open_, *body[:-1], policy, read))
+        self.assertEqual([], self.route("PSC-AUTHZ-001", open_, load, owner, read))
+
+    def test_a_user_record_mapped_before_it_is_sent_is_shaped(self):
+        def me(tail):
+            return self.route("PSC-AUTHZ-008", "app.get('/api/me', async (req, res) => {",
+                              "res.json(await prisma.user.findUnique({ where: { id: req.user.id } })" + tail + ");", "});")
+        self.assertTrue(me(""))
+        self.assertEqual([], me(".then(toPublicUser)"))
+
+    def test_unscoped_list_confidence_follows_what_the_entrypoint_checks(self):
+        read = "res.json(await prisma.invoice.findMany());\n});"
+        for check, confidence in (("", "high"), ("requireRole('viewer'), ", "low")):
+            with self.subTest(check=check):
+                found = self.route("PSC-AUTHZ-002", f"app.get('/api/invoices', {check}async (req, res) => {{", read)
+                self.assertEqual([confidence], [f.confidence for f in found])
+
+    def test_an_orm_user_returned_without_a_response_model(self):
+        me = """
+            @router.get("/me"%s)
+            def me(user: User = Depends(get_current_user)):
+                return user
+            """
+        self.assertEqual(["low"], [f.confidence for f in hits(self._scan(fastapi(me % "")), "PSC-AUTHZ-008")])
+        self.assertEqual([], hits(self._scan(fastapi(me % ", response_model=UserOut")), "PSC-AUTHZ-008"))
+
+    def test_mass_assignment_is_high_where_privileges_are_at_stake(self):
+        def write(model):
+            return self.route("PSC-AUTHZ-004", "app.post('/api/things', async (req, res) => {",
+                              f"res.json(await prisma.{model}.create({{ data: req.body }}));", "});")
+        self.assertEqual(["high"], [f.severity for f in write("user")])
+        self.assertEqual(["medium"], [f.severity for f in write("color")])
+
+    def test_fail_open_catch_next(self):
+        result = self._scan({"src/middleware/auth.ts": """
+            export async function requireSession(req, res, next) {
+              try {
+                req.user = await sessions.verify(req.cookies.sid);
+                next();
+              } catch (err) {
+                next();
+              }
+            }
+            """})
+        f = hits(result, "PSC-AUTHZ-009")
+        self.assertEqual(1, len(f))
+        self.assertEqual(7, f[0].location.line)
+
+    def test_cache_key_user_only(self):
+        files = {"src/lib/permissions.ts": """
+            const decisionCache = new Map();
+            export async function canAccessProject(user, projectId) {
+              const cacheKey = `perm:${user.id}`;
+              if (decisionCache.has(cacheKey)) return decisionCache.get(cacheKey);
+              const allowed = await policy.allowed(user.id, projectId);
+              decisionCache.set(cacheKey, allowed);
+              return allowed;
+            }
+            """}
+        f = hits(self._scan(files), "PSC-AUTHZ-010")
+        self.assertEqual(1, len(f))
+        good = {"src/lib/permissions.ts": files["src/lib/permissions.ts"].replace("`perm:${user.id}`", "`perm:${user.id}:${projectId}:read`")}
+        self.assertEqual([], hits(self._scan(good), "PSC-AUTHZ-010"))
+
+    def test_n_plus_one_permit_check_in_map(self):
+        result = self._scan({"src/routes/projects.ts": """
+            export async function list(req, res) {
+              const projects = await prisma.project.findMany({ where: { orgId: req.user.orgId }, take: 100 });
+              const visible = await Promise.all(projects.map((p) => permit.check(req.user.id, 'read', { type: 'project', key: p.id })));
+              res.json(projects.filter((_, i) => visible[i]));
+            }
+            """})
+        f = hits(result, "PSC-AUTHZ-011")
+        self.assertEqual(1, len(f))
+        self.assertIn("Promise.all(projects.map(", _source_line(result, f[0]))
+
+    def test_drf_viewset_bola(self):
+        result = self._scan({
+            "crm/urls.py": DRF_URLS,
+            "crm/views.py": """
+                from rest_framework import viewsets
+                from rest_framework.permissions import IsAuthenticated
+                class DealViewSet(viewsets.ModelViewSet):
+                    permission_classes = [IsAuthenticated]
+                    queryset = Deal.objects.all()
+                    serializer_class = DealSerializer
+                """,
+        })
+        f = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(f), [(x.location.line, x.entrypoint) for x in f])
+        self.assertIn("queryset = Deal.objects.all()", _source_line(result, f[0]))
+
+    def test_next_middleware_only(self):
+        files = {
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "middleware.ts": """
+                import { NextResponse } from 'next/server';
+                export function middleware(req) {
+                  if (!req.cookies.get('session')) return NextResponse.redirect(new URL('/login', req.url));
+                }
+                export const config = { matcher: ['/api/documents/:path*'] };
+                """,
+            "app/api/documents/route.ts": """
+                import { prisma } from '@/lib/db';
+                export async function GET() {
+                  return Response.json(await prisma.document.findMany({ take: 20 }));
+                }
+                """,
+        }
+        result = self._scan(files)
+        f = hits(result, "PSC-AUTHZ-012")
+        self.assertEqual(1, len(f))
+        self.assertIn("export async function GET(", _source_line(result, f[0]))
+        safe = dict(files)
+        safe["app/api/documents/route.ts"] = """
+            import { auth } from '@/auth';
+            import { prisma } from '@/lib/db';
+            export async function GET() {
+              const session = await auth();
+              if (!session) return new Response(null, { status: 401 });
+              return Response.json(await prisma.document.findMany({ where: { workspaceId: session.user.workspaceId }, take: 20 }));
+            }
+            """
+        self.assertEqual([], hits(self._scan(safe), "PSC-AUTHZ-012"))
+
+    def test_post_fetch_visibility_guard_skips_read_not_write(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.get('/api/programs/:id', async (req, res) => {
+                  const program = await prisma.program.findUnique({ where: { id: req.params.id } });
+                  if (!program || program.status !== 'PUBLISHED') {
+                    return res.status(404).json({ error: 'Not found' });
+                  }
+                  res.json(program);
+                });
+                app.delete('/api/programs/:id', async (req, res) => {
+                  const program = await prisma.program.findUnique({ where: { id: req.params.id } });
+                  if (!program || program.status !== 'PUBLISHED') {
+                    return res.status(404).json({ error: 'Not found' });
+                  }
+                  await prisma.program.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("DELETE /api/programs/:id", found[0].entrypoint)
+
+    def test_unowned_schema_model_lowers_get_confidence_not_owned_model(self):
+        result = self._scan({
+            "prisma/schema.prisma": """
+                model CurriculumUnit {
+                  id String @id
+                  title String
+                }
+                model Document {
+                  id String @id
+                  userId String
+                  title String
+                }
+                """,
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.get('/api/units/:id', async (req, res) => {
+                  res.json(await prisma.curriculumUnit.findUnique({ where: { id: req.params.id } }));
+                });
+                app.get('/api/documents/:id', async (req, res) => {
+                  res.json(await prisma.document.findUnique({ where: { id: req.params.id } }));
+                });
+                """,
+        })
+        found = {f.entrypoint: f for f in hits(result, "PSC-AUTHZ-001")}
+        self.assertIn("GET /api/units/:id", found)
+        self.assertEqual("low", found["GET /api/units/:id"].confidence)
+        self.assertTrue(any("no user or tenant ownership field" in a for a in found["GET /api/units/:id"].assumptions))
+        self.assertIn("GET /api/documents/:id", found)
+        self.assertEqual("high", found["GET /api/documents/:id"].confidence)
+
+    def test_discarded_boolean_permission_call_is_not_enforced(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/invoices/:id', async (req, res) => {
+                  await permit.check(req.user.id, 'delete', req.params.id);
+                  await prisma.invoice.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                app.delete('/api/safe-invoices/:id', async (req, res) => {
+                  await authorize(req.user.id, 'delete', req.params.id);
+                  await prisma.invoice.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/api/invoices/:id", found[0].entrypoint)
+
+    def test_swallowed_throwing_permission_check_is_not_enforced(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/swallowed/:id', async (req, res) => {
+                  try {
+                    await authorize(req.user.id, 'delete', req.params.id);
+                  } catch (e) {
+                    console.warn(e);
+                  }
+                  await prisma.document.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                app.delete('/api/rethrows/:id', async (req, res) => {
+                  try {
+                    await authorize(req.user.id, 'delete', req.params.id);
+                  } catch (e) {
+                    return res.sendStatus(403);
+                  }
+                  await prisma.document.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/api/swallowed/:id", found[0].entrypoint)
+
+    def test_unrelated_404_does_not_make_logging_role_if_enforced(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/admin/users/:id', async (req, res) => {
+                  if (req.user.role === 'admin') {
+                    console.log('admin action');
+                  }
+                  const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+                  if (!user) return res.sendStatus(404);
+                  await prisma.user.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                app.delete('/api/admin/safe/:id', async (req, res) => {
+                  if (req.user.role === 'admin') {
+                    await prisma.user.delete({ where: { id: req.params.id } });
+                    return res.sendStatus(204);
+                  } else {
+                    return res.sendStatus(403);
+                  }
+                });
+                """,
+        })
+        eps = {e.path: e for e in result.entrypoints}
+        self.assertEqual("none", eps["/api/admin/users/:id"].authz)
+        self.assertEqual("role", eps["/api/admin/safe/:id"].authz)
+
+    def test_custom_authz_function_assigned_and_ignored_is_not_enforced(self):
+        result = self._scan({
+            ".permiscope.json": '{"authz_functions": ["myGate"]}',
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/ignored/:id', async (req, res) => {
+                  const ok = await myGate(req.user, req.params.id);
+                  await prisma.document.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                app.delete('/api/checked/:id', async (req, res) => {
+                  const ok = await myGate(req.user, req.params.id);
+                  if (!ok) return res.sendStatus(403);
+                  await prisma.document.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/api/ignored/:id", found[0].entrypoint)
+
+    def test_branch_guarded_admin_query_and_session_subscript_scoping(self):
+        result = self._scan({
+            "app.py": """
+                from flask import Flask, session
+                app = Flask(__name__)
+
+                @app.get('/api/tokens/<int:token_id>')
+                @login_required
+                def get_token(token_id):
+                    if is_admin():
+                        return Tokens.query.filter_by(id=token_id).first_or_404()
+                    else:
+                        return Tokens.query.filter_by(id=token_id, user_id=session["id"]).first_or_404()
+
+                @app.get('/api/leaky/<int:token_id>')
+                @login_required
+                def get_leaky(token_id):
+                    if not is_admin():
+                        return Tokens.query.filter_by(id=token_id).first_or_404()
+                    return {}
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/api/leaky/<int:token_id>", found[0].entrypoint)
+
+    def test_ownership_check_after_mutation_does_not_suppress_bola(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/late/:id', async (req, res) => {
+                  const doc = await prisma.invoice.delete({ where: { id: req.params.id } });
+                  if (doc.userId !== req.user.id) return res.sendStatus(403);
+                  res.sendStatus(204);
+                });
+                app.delete('/api/before/:id', async (req, res) => {
+                  const doc = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+                  if (!doc || doc.userId !== req.user.id) return res.sendStatus(403);
+                  await prisma.invoice.delete({ where: { id: req.params.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/api/late/:id", found[0].entrypoint)
+
+    def test_nest_authenticated_decorator_options_count_as_authz(self):
+        result = self._scan({
+            "src/admin.controller.ts": """
+                import { Controller, Post } from '@nestjs/common';
+                @Controller('admin')
+                export class AdminController {
+                  @Post('unlink-all')
+                  @Authenticated({ permission: Permission.AdminAuthUnlinkAll, admin: true })
+                  unlinkAll() { return {}; }
+
+                  @Post('reset')
+                  @Authenticated()
+                  reset() { return {}; }
+                }
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-003")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("POST /admin/reset", found[0].entrypoint)
+
+    def test_permission_guarded_tenant_route_scopes_tenant_filtered_queries(self):
+        result = self._scan({
+            "urls.py": """
+                from django.urls import path
+                from .views import GuardedCycleView, UnguardedCycleView
+                urlpatterns = [
+                    path('workspaces/<str:slug>/projects/<uuid:project_id>/cycles/<uuid:cycle_id>', GuardedCycleView.as_view()),
+                    path('workspaces/<str:slug>/projects/<uuid:project_id>/open/<uuid:cycle_id>', UnguardedCycleView.as_view()),
+                ]
+                """,
+            "views.py": """
+                from rest_framework.views import APIView
+                class GuardedCycleView(APIView):
+                    permission_classes = [IsWorkspaceMemberPermission]
+                    def delete(self, request, slug, project_id, cycle_id):
+                        Cycle.objects.filter(id=cycle_id, project_id=project_id, workspace__slug=slug).delete()
+                        return Response(status=204)
+                class UnguardedCycleView(APIView):
+                    permission_classes = [IsAuthenticated]
+                    def delete(self, request, slug, project_id, cycle_id):
+                        Cycle.objects.filter(id=cycle_id, project_id=project_id, workspace__slug=slug).delete()
+                        return Response(status=204)
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertIn("/open/", found[0].entrypoint)
+
+    def test_schema_sensitive_columns_and_per_table_rls(self):
+        result = self._scan({
+            "migrations/001.sql": """
+                CREATE TABLE entries (id uuid PRIMARY KEY, email text);
+                CREATE TABLE catalog_items (id uuid PRIMARY KEY, title text);
+                CREATE TABLE invoices (id uuid PRIMARY KEY, user_id uuid);
+                ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+                """,
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.get('/api/entries', async (req, res) => {
+                  res.json(await prisma.entry.findMany({ take: 20 }));
+                });
+                app.get('/api/catalog', async (req, res) => {
+                  res.json(await prisma.catalogItem.findMany({ take: 20 }));
+                });
+                app.get('/api/invoices/:id', async (req, res) => {
+                  res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));
+                });
+                """,
+        })
+        authz2 = hits(result, "PSC-AUTHZ-002")
+        self.assertEqual(["GET /api/entries"], [f.entrypoint for f in authz2])
+        authz1 = hits(result, "PSC-AUTHZ-001")
+        self.assertEqual(1, len(authz1))
+        self.assertEqual("low", authz1[0].confidence)
+        self.assertTrue(any("row-level security" in a for a in authz1[0].assumptions))
+
+    def test_authorized_parent_record_provenance_scopes_child_ops(self):
+        result = self._scan({
+            "src/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }",
+            "src/routes.ts": """
+                import express from 'express';
+                import { requireAuth } from './auth';
+                const app = express();
+                app.use(requireAuth);
+                app.delete('/api/sessions/:id/notes/:noteId', async (req, res) => {
+                  const session = await prisma.session.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+                  if (!session) return res.sendStatus(404);
+                  await prisma.note.delete({ where: { id: req.params.noteId, sessionId: session.id } });
+                  res.sendStatus(204);
+                });
+                app.delete('/api/unscoped/:id/notes/:noteId', async (req, res) => {
+                  const session = await prisma.session.findUnique({ where: { id: req.params.id } });
+                  if (!session) return res.sendStatus(404);
+                  await prisma.note.delete({ where: { id: req.params.noteId, sessionId: session.id } });
+                  res.sendStatus(204);
+                });
+                """,
+        })
+        found = hits(result, "PSC-AUTHZ-001")
+        self.assertTrue(all("/unscoped/" in (f.entrypoint or "") for f in found), [(f.entrypoint, f.location.line) for f in found])
+        self.assertGreaterEqual(len(found), 1)
+
+    def test_hillclimb_precision_fixes_preserve_recall_and_drop_false_positives(self):
+        # 1. Non-RBAC LLM chat message roles and migration roles do not trigger PSC-AUTHZ-007.
+        llm_roles = scan_files({
+            "a.ts": "export const f = (message) => message?.role === 'user' || message?.role === 'assistant';\n",
+            "b.ts": "export const g = (msg) => msg.role === 'user' || msg.role === 'system';\n",
+            "c.ts": "export const h = (messages) => messages.filter((m) => m.role === 'user');\n",
+            "migrations/001.ts": "export const up = (rows) => rows.filter((m) => m.role === 'main');\n",
+        })
+        self.assertEqual([], hits(llm_roles, "PSC-AUTHZ-007"))
+
+        # 2. Same-input password validation and sentinel/alias compares do not trigger PSC-AUTHN-015,
+        # while real secret-vs-input comparison still fires.
+        timing = scan_files({
+            "app.py": """
+                MASTER_KEY_ALIAS = "master_key_alias"
+                def change_password(body):
+                    if body.current_password == body.new_password:
+                        return False
+                    if body.api_key != MASTER_KEY_ALIAS:
+                        return True
+                    return body.password == stored_password
+                """,
+        })
+        timing_hits = hits(timing, "PSC-AUTHN-015")
+        self.assertEqual(1, len(timing_hits), [(f.location.line, f.location.snippet) for f in timing_hits])
+        self.assertIn("stored_password", timing_hits[0].location.snippet)
+
+        # 3. Empty/stub Next.js 204 GET handler is skipped by PSC-AUTHZ-012.
+        stub = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "middleware.ts": (
+                "import { NextResponse } from 'next/server';\n"
+                "export function middleware(req) {\n"
+                "  if (!req.cookies.get('session')) return NextResponse.redirect(new URL('/login', req.url));\n"
+                "}\n"
+                "export const config = { matcher: ['/api/stream/:path*'] };\n"
+            ),
+            "app/api/stream/route.ts": "export function GET() { return new Response(null, { status: 204 }); }\n",
+        })
+        self.assertEqual([], hits(stub, "PSC-AUTHZ-012"))
+
+        # 4. Fixed retry loop (for _ in range(60)) does not trigger PSC-AUTHZ-011.
+        retry = scan_files({
+            "app.py": """
+                async def poll(client, user):
+                    for _ in range(60):
+                        if await client.has_permission(user, "read"):
+                            break
+                """,
+        })
+        self.assertEqual([], hits(retry, "PSC-AUTHZ-011"))
+
+        # 5. Multi-strategy fail-closed try/catch guard stays enforced, and @Acl is recognized.
+        nest = scan_files({
+            "package.json": '{"dependencies": {"@nestjs/common": "10.0.0"}}',
+            "src/guard.ts": """
+                import { Injectable } from '@nestjs/common';
+                @Injectable()
+                export class MultiGuard {
+                  async canActivate(context) {
+                    let result;
+                    try {
+                      result = await this.verifyJwt(context);
+                    } catch (e) {
+                      console.log(e);
+                    }
+                    if (result) return true;
+                    return false;
+                  }
+                }
+                """,
+            "src/items.controller.ts": """
+                import { Controller, Post, UseGuards } from '@nestjs/common';
+                import { MultiGuard } from './guard';
+                @Controller('/items')
+                export class ItemsController {
+                  @UseGuards(MultiGuard)
+                  @Acl('itemCreate')
+                  @Post()
+                  async create() { return prisma.item.create({ data: { a: 1 } }); }
+                }
+                """,
+        })
+        self.assertEqual([], hits(nest, "PSC-AUTHN-011"))
+
+
+if __name__ == "__main__":
+    unittest.main()

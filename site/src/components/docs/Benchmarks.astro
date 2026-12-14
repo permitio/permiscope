@@ -1,0 +1,272 @@
+---
+import benchmarks from '../../data/benchmarks.json';
+import { repoFile } from '../../lib/links';
+
+interface Props {
+	view: 'totals' | 'published' | 'real-world' | 'goldfish' | 'fixtures' | 'calibration' | 'categories' | 'reviews';
+}
+
+const { view } = Astro.props;
+const { totals, published, realWorld, goldfish, fixtures, calibration } = benchmarks;
+const categories = Object.entries(calibration.byCategory).sort((a, b) => b[1].findings - a[1].findings);
+const scorers = [
+	['engine', 'Permiscope alone'],
+	['reviewer', 'Goldfish reviewer alone'],
+	['combined', 'Combined'],
+] as const;
+const ratings = (p: Record<string, string>) =>
+	['authentication', 'authorization', 'agentic'].map((a) => `${a.slice(0, 5)}: ${p[a] ?? '—'}`).join(' · ');
+const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
+const vulnerable = fixtures.filter((f) => f.kind === 'vulnerable');
+const secure = fixtures.filter((f) => f.kind === 'secure');
+---
+
+{
+	view === 'fixtures' && (
+		<table class="fixtures">
+			<thead>
+				<tr>
+					<th>Fixture</th>
+					<th>Planted bugs</th>
+					<th>Found</th>
+					<th>Unexpected findings</th>
+					<th>Recall</th>
+					<th>Precision</th>
+				</tr>
+			</thead>
+			<tbody>
+				{vulnerable.map((f) => (
+					<tr>
+						<td>
+							<a href={repoFile(`examples/${f.app}`, 'tree')}>
+								<code>{f.app}</code>
+							</a>
+						</td>
+						<td>{f.expected}</td>
+						<td>{f.found}</td>
+						<td>{f.unexpected}</td>
+						<td>{pct(f.recall ?? 0)}</td>
+						<td>{pct(f.precision ?? 0)}</td>
+					</tr>
+				))}
+				{secure.map((f) => (
+					<tr>
+						<td>
+							<a href={repoFile(`examples/${f.app}`, 'tree')}>
+								<code>{f.app}</code>
+							</a>
+						</td>
+						<td>secure twin</td>
+						<td>—</td>
+						<td>{f.unexpected}</td>
+						<td colspan="2">{f.unexpected === 0 ? 'clean' : 'not clean'}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'totals' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Codebases</th>
+					<th>Files analyzed</th>
+					<th>Entrypoints reconstructed</th>
+					<th>Open candidate findings</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td>{totals.targets}</td>
+					<td>{totals.files.toLocaleString('en-US')}</td>
+					<td>{totals.entrypoints.toLocaleString('en-US')}</td>
+					<td>{totals.findings.toLocaleString('en-US')}</td>
+				</tr>
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'published' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Target</th>
+					<th>Type</th>
+					<th>Entrypoints</th>
+					<th>Open findings</th>
+					<th>Critical / high</th>
+					<th>Posture</th>
+				</tr>
+			</thead>
+			<tbody>
+				{published.map((p) => (
+					<tr>
+						<td>
+							<a href={repoFile(p.report)}>{p.name}</a>
+						</td>
+						<td>{p.kind === 'fixture' ? 'In-repo fixture' : 'Training app'}</td>
+						<td>{p.entrypoints}</td>
+						<td>{p.findings}</td>
+						<td>
+							{p.critical} / {p.high}
+						</td>
+						<td>
+							<code>{ratings(p.posture)}</code>
+						</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'real-world' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Codebase</th>
+					<th>Files analyzed</th>
+					<th>Entrypoints</th>
+					<th>Scan time</th>
+				</tr>
+			</thead>
+			<tbody>
+				{realWorld.map((r) => (
+					<tr>
+						<td>
+							<code>{r.id}</code>
+						</td>
+						<td>{r.files.toLocaleString('en-US')}</td>
+						<td>{r.entrypoints}</td>
+						<td>{r.seconds < 1 ? '<1 s' : `${Math.round(r.seconds)} s`}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'goldfish' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Codebases</th>
+					<th>Findings challenged</th>
+					<th>Supported</th>
+					<th>Contested</th>
+					<th>Inconclusive</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td>{goldfish.targets}</td>
+					<td>{goldfish.reviewed}</td>
+					<td>{goldfish.supported}</td>
+					<td>{goldfish.contested}</td>
+					<td>{goldfish.inconclusive}</td>
+				</tr>
+			</tbody>
+		</table>
+	)
+}
+
+{
+	view === 'calibration' && (
+		<table>
+			<thead>
+				<tr>
+					<th>At the {pct(calibration.cutoff)} balanced cutoff</th>
+					<th>Real-world findings</th>
+					<th>Example apps</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td>Findings judged</td>
+					<td>
+						{calibration.judged} from {calibration.repositories} repositories ({pct(calibration.baseRate)} real)
+					</td>
+					<td>{calibration.exampleFindings} planted bugs</td>
+				</tr>
+				<tr>
+					<td>Real findings kept (recall)</td>
+					<td>{pct(calibration.atCutoff.recall)}</td>
+					<td>{pct(calibration.exampleRecall)}</td>
+				</tr>
+				<tr>
+					<td>Kept findings that are real (precision)</td>
+					<td>{pct(calibration.atCutoff.precision)}</td>
+					<td>
+						{calibration.secureTwinAboveCutoff === 0 ? 'no secure-twin finding kept' : `${calibration.secureTwinAboveCutoff} secure-twin findings kept`}
+					</td>
+				</tr>
+				<tr>
+					<td>Share of findings kept</td>
+					<td>{pct(calibration.atCutoff.kept_share)}</td>
+					<td>—</td>
+				</tr>
+				<tr>
+					<td>Ranking quality (held-out AUC)</td>
+					<td>{calibration.aucWithScreening.toFixed(2)}</td>
+					<td>—</td>
+				</tr>
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'categories' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Category</th>
+					<th>Judged findings (weighted)</th>
+					<th>Share real</th>
+				</tr>
+			</thead>
+			<tbody>
+				{categories.map(([name, c]) => (
+					<tr>
+						<td>{name}</td>
+						<td>{Math.round(c.findings)}</td>
+						<td>{pct(c.precision)}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'reviews' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Scored by</th>
+					<th>Held-out AUC</th>
+					<th>Precision at cutoff</th>
+					<th>Recall at cutoff</th>
+				</tr>
+			</thead>
+			<tbody>
+				{scorers.map(([key, label]) => (
+					<tr>
+						<td>{label}</td>
+						<td>{calibration.reviews.auc[key].toFixed(2)}</td>
+						<td>{pct(calibration.reviews.atCutoff[key].precision)}</td>
+						<td>{pct(calibration.reviews.atCutoff[key].recall)}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+
+<style>
+	.fixtures code {
+		white-space: nowrap;
+	}
+</style>

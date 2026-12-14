@@ -1,0 +1,126 @@
+---
+import Terminal from '../Terminal.astro';
+import ProductShot from './ProductShot.astro';
+import samples from '../../data/samples.json';
+import agents from '../../../../assets/screens/report-agents-dark.png';
+import findings from '../../../../assets/screens/report-findings-dark.png';
+import access from '../../../../assets/screens/report-access-dark.png';
+
+const sizes = '(min-width: 1240px) 1180px, calc(100vw - 2.5rem)';
+const views = [
+	{
+		id: 'agents',
+		label: 'Agents & MCP',
+		caption: 'Each MCP server and agent toolset: how callers authenticate, what each tool can reach, and which need approval.',
+		src: agents,
+		alt: 'Agents and MCP section of the sample report: three server and toolset cards listing authentication, token audience, origin checks, and per-tool capabilities such as payments and destructive writes.',
+	},
+	{
+		id: 'findings',
+		label: 'Findings',
+		caption: 'Filterable cards with the cited code, evidence, agentic impact, a fix, and the tests that prove it.',
+		src: findings,
+		alt: 'Findings section of the sample report: severity filters and an expanded critical finding for a remote MCP server without authentication, with location, snippet, evidence, fix, and tests.',
+	},
+	{
+		id: 'access',
+		label: 'Access map',
+		caption: 'Every entrypoint with its authentication, authorization, data, capabilities, and open findings.',
+		src: access,
+		alt: 'Access map section of the sample report: a table of HTTP routes, MCP tools, and agent tools with authentication and authorization status, data touched, capabilities, and finding counts.',
+	},
+	{
+		id: 'terminal',
+		label: 'Terminal',
+		caption: 'The CLI groups findings by severity and ends with a posture line for each area.',
+	},
+];
+---
+
+<div class="tour" data-tabs>
+	<div class="tour__tabs" role="tablist" aria-label="Sample output">
+		{
+			views.map((v, i) => (
+				<button
+					type="button"
+					role="tab"
+					id={`tour-tab-${v.id}`}
+					aria-controls={`tour-panel-${v.id}`}
+					aria-selected={i === 0 ? 'true' : 'false'}
+					tabindex={i === 0 ? 0 : -1}
+				>
+					{v.label}
+				</button>
+			))
+		}
+	</div>
+	{
+		views.map((v, i) => (
+			<div class="tour__panel" role="tabpanel" id={`tour-panel-${v.id}`} aria-labelledby={`tour-tab-${v.id}`} hidden={i !== 0}>
+				<p class="tour__caption">{v.caption}</p>
+				{v.src ? (
+					<ProductShot src={v.src} alt={v.alt} sizes={sizes} aspect="16 / 10" />
+				) : (
+					<Terminal
+						title="Captured output from the CLI"
+						command="permiscope scan ./examples/vulnerable-express-api"
+						text={samples.terminalVulnerable}
+						compact
+					/>
+				)}
+			</div>
+		))
+	}
+	<noscript>
+		<style is:inline>
+			.tour__tabs {
+				display: none !important;
+			}
+			.tour__panel[hidden] {
+				display: block !important;
+			}
+		</style>
+	</noscript>
+</div>
+
+<script>
+	import '../../scripts/tabs';
+</script>
+
+<style>
+	.tour__tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 var(--ps-space-5);
+		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	.tour__tabs button {
+		appearance: none;
+		border: 0;
+		border-bottom: 2px solid transparent;
+		margin-bottom: -1px;
+		background: transparent;
+		color: var(--ps-text-muted);
+		font: inherit;
+		font-size: 0.98rem;
+		font-weight: 700;
+		padding: 0.8rem 0;
+		cursor: pointer;
+		transition: color 0.15s var(--ps-ease-out), border-color 0.15s var(--ps-ease-out);
+	}
+	.tour__tabs button:hover {
+		color: #fff;
+	}
+	.tour__tabs button[aria-selected='true'] {
+		color: #fff;
+		border-bottom-color: var(--ps-orange-500);
+	}
+	.tour__panel[hidden] {
+		display: none;
+	}
+	.tour__caption {
+		margin: var(--ps-space-5) 0 var(--ps-space-4);
+		color: var(--ps-text-muted);
+		max-width: 70ch;
+	}
+</style>

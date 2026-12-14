@@ -1,0 +1,32 @@
+name: Framework or library support
+description: Ask Permiscope to understand a web framework, auth library, policy engine, or agent toolkit.
+labels: ["framework support"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Framework or library
+      description: Package name and ecosystem.
+      placeholder: "npm: hono, PyPI: litestar, …"
+    validations:
+      required: true
+  - type: textarea
+    id: idioms
+    attributes:
+      label: How routes and access checks look
+      description: |
+        A short example of how a route is declared and how authentication and authorization are attached
+        (middleware, decorators, dependencies, guards, policies).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: What Permiscope does today
+      description: "For example, routes are missing from `permiscope discover`, or every route shows `authz: unknown`."
+  - type: input
+    id: projects
+    attributes:
+      label: Public projects that use it (optional)
+      description: Repositories we can test against.

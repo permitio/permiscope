@@ -1,0 +1,343 @@
+{
+  "extraction": {
+    "http_js": [
+      "Express",
+      "Koa (+ @koa/router)",
+      "Hono",
+      "Fastify",
+      "NestJS",
+      "Next.js (route handlers, Pages API, Server Actions, middleware)",
+      "tRPC"
+    ],
+    "http_py": [
+      "FastAPI",
+      "Flask / Quart",
+      "Django",
+      "Django REST Framework"
+    ],
+    "agent_js": [
+      "Vercel AI SDK",
+      "OpenAI Agents SDK",
+      "LangChain",
+      "Claude Agent SDK",
+      "Mastra"
+    ],
+    "agent_py": [
+      "OpenAI Agents SDK",
+      "LangChain",
+      "CrewAI",
+      "Claude Agent SDK",
+      "Pydantic AI",
+      "Strands",
+      "smolagents"
+    ],
+    "mcp": [
+      "MCP TypeScript SDK (v1 and v2)",
+      "mcp-handler / Vercel MCP adapter",
+      "MCP Python SDK",
+      "FastMCP"
+    ]
+  },
+  "inventory": [
+    {
+      "category": "web-framework",
+      "label": "Web frameworks",
+      "npm": [
+        "Apollo Server",
+        "Express",
+        "Fastify",
+        "GraphQL Yoga",
+        "hapi",
+        "Hono",
+        "Koa",
+        "NestJS",
+        "Next.js",
+        "Nuxt",
+        "Remix",
+        "SvelteKit",
+        "tRPC"
+      ],
+      "pypi": [
+        "aiohttp",
+        "Django",
+        "Django Ninja",
+        "Django REST Framework",
+        "Falcon",
+        "FastAPI",
+        "Flask",
+        "Litestar",
+        "Pyramid",
+        "Quart",
+        "Sanic",
+        "Starlette",
+        "Tornado"
+      ]
+    },
+    {
+      "category": "authn",
+      "label": "Authentication",
+      "npm": [
+        "Amazon Cognito",
+        "Argon2",
+        "Auth.js",
+        "Auth.js (NextAuth)",
+        "Auth0",
+        "bcrypt",
+        "Better Auth",
+        "Clerk",
+        "Descope",
+        "Firebase Admin",
+        "Kinde",
+        "Lucia",
+        "Okta",
+        "Passport",
+        "Passport (JWT)",
+        "Passport (local)",
+        "Stytch",
+        "Supabase",
+        "WorkOS",
+        "WorkOS AuthKit"
+      ],
+      "pypi": [
+        "Argon2",
+        "Auth0",
+        "bcrypt",
+        "Clerk",
+        "django-allauth",
+        "django-otp",
+        "FastAPI Users",
+        "Firebase Admin",
+        "Flask-HTTPAuth",
+        "Flask-Login",
+        "Flask-Security",
+        "passlib",
+        "PyOTP",
+        "Python Social Auth",
+        "Supabase",
+        "WorkOS"
+      ]
+    },
+    {
+      "category": "jwt",
+      "label": "JWT",
+      "npm": [
+        "@fastify/jwt",
+        "@nestjs/jwt",
+        "express-jwt",
+        "jose",
+        "jsonwebtoken",
+        "jwt-decode (decode only)"
+      ],
+      "pypi": [
+        "Flask-JWT-Extended",
+        "joserfc",
+        "jwcrypto",
+        "PyJWT",
+        "python-jose",
+        "Simple JWT"
+      ]
+    },
+    {
+      "category": "oauth-oidc",
+      "label": "OAuth / OIDC",
+      "npm": [
+        "Google Auth",
+        "MSAL",
+        "oidc-provider",
+        "openid-client",
+        "Passport OAuth2",
+        "simple-oauth2"
+      ],
+      "pypi": [
+        "Authlib",
+        "Django OAuth Toolkit",
+        "Google Auth",
+        "mozilla-django-oidc",
+        "MSAL",
+        "oauthlib",
+        "requests-oauthlib"
+      ]
+    },
+    {
+      "category": "session",
+      "label": "Sessions",
+      "npm": [
+        "@fastify/secure-session",
+        "@fastify/session",
+        "cookie-session",
+        "express-session",
+        "iron-session",
+        "koa-session"
+      ],
+      "pypi": [
+        "Flask-Session"
+      ]
+    },
+    {
+      "category": "authz",
+      "label": "Authorization engines",
+      "npm": [
+        "AccessControl",
+        "Amazon Verified Permissions",
+        "Casbin",
+        "CASL",
+        "Cedar",
+        "Cerbos",
+        "OPA",
+        "OpenFGA",
+        "Oso",
+        "Oso Cloud",
+        "Permify",
+        "Permit.io",
+        "SpiceDB"
+      ],
+      "pypi": [
+        "Casbin",
+        "Cedar",
+        "Cerbos",
+        "django-guardian",
+        "django-role-permissions",
+        "django-rules",
+        "Flask-Principal",
+        "OpenFGA",
+        "Oso",
+        "Oso Cloud",
+        "Permify",
+        "Permit.io",
+        "SpiceDB"
+      ]
+    },
+    {
+      "category": "agent-framework",
+      "label": "Agent frameworks",
+      "npm": [
+        "Anthropic SDK",
+        "Claude Agent SDK",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "Mastra",
+        "OpenAI Agents SDK",
+        "OpenAI SDK",
+        "Vercel AI SDK"
+      ],
+      "pypi": [
+        "Agno",
+        "Anthropic SDK",
+        "AutoGen",
+        "Claude Agent SDK",
+        "CrewAI",
+        "Google ADK",
+        "LangChain",
+        "LangGraph",
+        "LlamaIndex",
+        "OpenAI Agents SDK",
+        "OpenAI SDK",
+        "Pydantic AI",
+        "Semantic Kernel",
+        "smolagents"
+      ]
+    },
+    {
+      "category": "mcp",
+      "label": "MCP SDKs",
+      "npm": [
+        "FastMCP (TS)",
+        "MCP TypeScript SDK",
+        "MCP TypeScript SDK v2",
+        "MCP TypeScript SDK v2 (Express)",
+        "mcp-handler",
+        "Vercel MCP adapter"
+      ],
+      "pypi": [
+        "FastMCP",
+        "MCP Python SDK"
+      ]
+    },
+    {
+      "category": "orm",
+      "label": "ORMs and data access",
+      "npm": [
+        "Drizzle",
+        "Knex",
+        "Kysely",
+        "MikroORM",
+        "Mongoose",
+        "mysql2",
+        "node-postgres",
+        "Prisma",
+        "Sequelize",
+        "TypeORM"
+      ],
+      "pypi": [
+        "asyncpg",
+        "Beanie",
+        "MongoEngine",
+        "Motor",
+        "peewee",
+        "psycopg",
+        "psycopg2",
+        "PyMongo",
+        "SQLAlchemy",
+        "SQLModel",
+        "Tortoise ORM"
+      ]
+    },
+    {
+      "category": "rate-limit",
+      "label": "Rate limiting",
+      "npm": [
+        "@fastify/rate-limit",
+        "@nestjs/throttler",
+        "express-brute",
+        "express-rate-limit",
+        "express-slow-down",
+        "hono-rate-limiter",
+        "rate-limiter-flexible",
+        "Upstash Ratelimit"
+      ],
+      "pypi": [
+        "django-axes",
+        "django-ratelimit",
+        "fastapi-limiter",
+        "Flask-Limiter",
+        "SlowAPI"
+      ]
+    },
+    {
+      "category": "validation",
+      "label": "Validation",
+      "npm": [
+        "Ajv",
+        "class-validator",
+        "Joi",
+        "TypeBox",
+        "Valibot",
+        "Yup",
+        "Zod"
+      ],
+      "pypi": [
+        "marshmallow",
+        "Pydantic"
+      ]
+    },
+    {
+      "category": "web-security",
+      "label": "Web security",
+      "npm": [
+        "@fastify/csrf-protection",
+        "cors",
+        "csrf-csrf",
+        "csurf (deprecated)",
+        "Helmet"
+      ],
+      "pypi": [
+        "django-cors-headers",
+        "Flask-CORS",
+        "Flask-Talisman",
+        "Flask-WTF"
+      ]
+    }
+  ],
+  "advisories": 10
+}

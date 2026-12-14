@@ -1,0 +1,45 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+import { PERMIT_URL, REPO, VERSION, href } from '../../lib/links';
+---
+
+<Default />
+<div class="ps-doc-footer">
+	<p>
+		<a href={href('/')}>Permit Permiscope</a>, open source from <a href={PERMIT_URL} rel="noopener">Permit.io</a>.
+		Version {VERSION}, <a href={REPO}>Apache-2.0 on GitHub</a>.
+	</p>
+	<p>Static, evidence-backed review. Not a penetration test, compliance audit, or certification.</p>
+	<p>
+		<a href={href('/licenses/bricolage-grotesque-OFL.txt')}>Bricolage Grotesque</a>,{' '}
+		<a href={href('/licenses/manrope-OFL.txt')}>Manrope</a>, and{' '}
+		<a href={href('/licenses/ibm-plex-mono-OFL.txt')}>IBM Plex Mono</a> are used under the SIL Open Font License.
+	</p>
+</div>
+
+<script>
+	// Wide tables scroll sideways. Only Chromium lets the keyboard reach a scroller that isn't focusable itself.
+	for (const table of document.querySelectorAll<HTMLTableElement>('.sl-markdown-content table')) {
+		new ResizeObserver(() => {
+			if (table.scrollWidth > table.clientWidth) table.tabIndex = 0;
+			else table.removeAttribute('tabindex');
+		}).observe(table);
+	}
+</script>
+
+<style>
+	.ps-doc-footer {
+		margin-top: 2rem;
+		padding-top: 1.25rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+		text-align: center;
+	}
+	.ps-doc-footer p {
+		margin: 0.2rem 0;
+	}
+	.ps-doc-footer a {
+		color: var(--sl-color-gray-2);
+	}
+</style>

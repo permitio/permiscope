@@ -1,0 +1,5 @@
+interface:
+  display_name: "Permiscope by Permit.io"
+  short_description: "Review authentication, authorization, and AI agent and MCP access in your code"
+  brand_color: "#7C5CFF"
+  default_prompt: "Review this repository's authentication and authorization with Permiscope."

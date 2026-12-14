@@ -1,0 +1,14 @@
+---
+import { Code } from '@astrojs/starlight/components';
+import cli from '../../data/cli.json';
+
+interface Props {
+	command: string;
+}
+
+const { command } = Astro.props;
+const entry = cli.commands.find((c) => c.name === command);
+if (!entry) throw new Error(`Unknown permiscope command: ${command}`);
+---
+
+<Code code={entry.help} lang="text" title={`permiscope ${command} --help`} />

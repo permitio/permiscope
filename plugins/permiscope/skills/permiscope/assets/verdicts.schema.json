@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/permitio/permiscope/main/plugins/permiscope/skills/permiscope/assets/verdicts.schema.json",
+  "title": "Permiscope review verdicts (--verdicts FILE)",
+  "description": "One verdict per reviewed finding, matched by fingerprint. Each verdict is shown on its finding in every report format, and its probability is combined with Permiscope's into the finding's review.combined score, which --min-probability filters on. Verdicts do not change --fail-on gates unless --min-probability filters findings out first.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdicts"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fingerprint", "verdict"],
+        "properties": {
+          "fingerprint": {
+            "description": "The finding's fingerprint from scan output (16 lowercase hex characters).",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "verdict": {
+            "description": "confirmed: exploit path clear in source. likely: strong evidence, residual uncertainty named. dismissed: the control exists where the scanner did not look. intended: the claim is accurate but deliberate (public endpoint, test, seed, example, documented placeholder). needs-runtime: only dynamic proof would settle it.",
+            "enum": ["confirmed", "likely", "dismissed", "intended", "needs-runtime"]
+          },
+          "probability": {
+            "description": "The reviewer's probability, from 0 to 1, that the finding is a real issue worth fixing. Without it, Permiscope uses a typical probability for the verdict.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "note": {
+            "description": "Why, citing path:line. For dismissals, name the counter-evidence.",
+            "type": "string"
+          },
+          "reviewer": {
+            "description": "Who reached the verdict, such as goldfish or a person's name.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

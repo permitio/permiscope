@@ -1,0 +1,89 @@
+# Run by prek: `uv run --locked prek install` once, or `make lint` for every file. CI's lint job runs the same hooks.
+#
+# An older prek stops here with an error instead of running the hooks differently.
+minimum_prek_version: "0.5.4"
+
+# The Python that hook environments are built with; the version in .python-version.
+default_language_version:
+  python: "3.13"
+
+update:
+  cooldown_days: 7
+  freeze: true
+
+repos:
+  # `language: python` runs the upstream hooks instead of prek's built-in copies, which accept some inputs the upstream
+  # ones reject.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        language: python
+      - id: check-case-conflict
+        language: python
+      - id: check-executables-have-shebangs
+        language: python
+      - id: check-json
+        language: python
+      - id: check-merge-conflict
+        language: python
+      - id: check-toml
+        language: python
+      - id: check-yaml
+        language: python
+      - id: end-of-file-fixer
+        language: python
+        # Ends with a blank line; drop this when the file is next edited.
+        exclude: ^plugins/permiscope/skills/permiscope/scripts/permiscope/extract_py\.py$
+      - id: mixed-line-ending
+        language: python
+        args: [--fix=lf]
+      - id: trailing-whitespace
+        language: python
+        args: [--markdown-linebreak-ext=md]
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+
+  # Scans what is being committed. CI scans every commit of a pull request (.github/scripts/scan_secrets.py).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # From uv.lock, which holds the only versions of these tools. `uv run --locked` fails when uv.lock is stale.
+  - repo: local
+    hooks:
+      - id: uv-lock
+        name: uv lock --check
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --locked ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: typos
+        name: typos
+        entry: uv run --locked typos --force-exclude
+        language: system
+        types: [text]
+        require_serial: true
+      # Online audits run when GH_TOKEN is set, as in CI.
+      - id: zizmor
+        name: zizmor
+        entry: uv run --locked zizmor --no-progress .
+        language: system
+        files: ^(\.github/.*|action)\.ya?ml$
+        pass_filenames: false
+      - id: agent-skill
+        name: the skill follows the Agent Skills specification
+        entry: uv run --locked agentskills validate plugins/permiscope/skills/permiscope
+        language: system
+        files: ^plugins/permiscope/skills/permiscope/
+        pass_filenames: false

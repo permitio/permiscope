@@ -1,0 +1,4 @@
+# Check out LF everywhere, including on Windows, so fixtures, fingerprints, and generated site data match CI.
+* text=auto eol=lf
+*.png binary
+*.woff2 binary

@@ -1,0 +1,149 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  name         String?
+  passwordHash String
+  // Platform role: "member", "support", or "admin"
+  role         String        @default("member")
+  orgId        String?
+  org          Organization? @relation("DefaultOrg", fields: [orgId], references: [id])
+  memberships  Membership[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model Organization {
+  id          String       @id @default(cuid())
+  name        String
+  slug        String       @unique
+  plan        String       @default("starter")
+  seats       Int          @default(5)
+  users       User[]       @relation("DefaultOrg")
+  memberships Membership[]
+  projects    Project[]
+  customers   Customer[]
+  invoices    Invoice[]
+  invitations Invitation[]
+  createdAt   DateTime     @default(now())
+}
+
+model Membership {
+  id        String       @id @default(cuid())
+  userId    String
+  orgId     String
+  // Organization role: "owner", "billing", or "member"
+  role      String       @default("member")
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+
+  @@unique([userId, orgId])
+}
+
+model Invitation {
+  id         String       @id @default(cuid())
+  token      String       @unique
+  email      String
+  orgId      String
+  role       String       @default("member")
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  acceptedAt DateTime?
+}
+
+model Project {
+  id          String       @id @default(cuid())
+  orgId       String
+  name        String
+  description String?
+  archived    Boolean      @default(false)
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invoices    Invoice[]
+  createdAt   DateTime     @default(now())
+
+  @@index([orgId])
+}
+
+model Customer {
+  id               String       @id @default(cuid())
+  orgId            String
+  name             String
+  email            String
+  stripeCustomerId String?      @unique
+  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invoices         Invoice[]
+
+  @@index([orgId])
+}
+
+model Invoice {
+  id                    String       @id @default(cuid())
+  number                String
+  orgId                 String
+  projectId             String?
+  customerId            String
+  amountCents           Int
+  currency              String       @default("usd")
+  // "draft" | "open" | "paid" | "void" | "refunded"
+  status                String       @default("draft")
+  issuedAt              DateTime     @default(now())
+  dueAt                 DateTime?
+  paidAt                DateTime?
+  voidedAt              DateTime?
+  exportedAt            DateTime?
+  stripeInvoiceId       String?      @unique
+  stripePaymentIntentId String?
+  org                   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  project               Project?     @relation(fields: [projectId], references: [id])
+  customer              Customer     @relation(fields: [customerId], references: [id])
+  lineItems             LineItem[]
+  shareLinks            ShareLink[]
+
+  @@unique([orgId, number])
+  @@index([orgId, status])
+}
+
+model LineItem {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  description String
+  quantity    Int
+  unitCents   Int
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+model ShareLink {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  invoiceId String
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model AuditEvent {
+  id           String   @id @default(cuid())
+  occurredAt   DateTime @default(now())
+  actorUserId  String?
+  actorAgentId String?
+  actorClient  String?
+  orgId        String?
+  action       String
+  resourceType String?
+  resourceId   String?
+  outcome      String
+  requestId    String?
+  metadata     Json     @default("{}")
+
+  @@index([orgId, occurredAt])
+  @@index([actorUserId, occurredAt])
+}

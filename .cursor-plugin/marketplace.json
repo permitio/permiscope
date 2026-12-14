@@ -1,0 +1,12 @@
+{
+  "name": "permiscope",
+  "owner": { "name": "Permit.io", "email": "support@permit.io" },
+  "metadata": { "description": "Permiscope by Permit.io" },
+  "plugins": [
+    {
+      "name": "permiscope",
+      "source": "./plugins/permiscope",
+      "description": "Review authentication, authorization, and AI agent and MCP access in your codebase."
+    }
+  ]
+}

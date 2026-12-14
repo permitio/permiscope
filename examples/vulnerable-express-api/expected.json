@@ -1,0 +1,409 @@
+{
+  "app": "vulnerable-express-api",
+  "expected": [
+    {
+      "rule": "PSC-AUTHN-001",
+      "file": "src/middleware/auth.ts",
+      "contains": "jwt.decode(token)",
+      "note": "optionalAuth (shared invoice previews) trusts jwt.decode() claims without verifying the signature; a forged token sets req.user."
+    },
+    {
+      "rule": "PSC-AUTHN-003",
+      "file": "src/middleware/auth.ts",
+      "contains": "jwt.verify(token, JWT_SECRET)",
+      "note": "requireAuth verifies the signature but passes no audience or issuer options."
+    },
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "src/config.ts",
+      "contains": "process.env.JWT_SECRET || 'dev-secret-change-me'",
+      "note": "JWT signing secret falls back to a hardcoded literal when the env var is missing."
+    },
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "src/app.ts",
+      "contains": "secret: 'keyboard cat'",
+      "note": "express-session secret is a hardcoded literal."
+    },
+    {
+      "rule": "PSC-AUTHN-006",
+      "file": "src/app.ts",
+      "contains": "secure: false",
+      "note": "Session cookie is sent over plain HTTP."
+    },
+    {
+      "rule": "PSC-AUTHN-006",
+      "file": "src/app.ts",
+      "contains": "httpOnly: false",
+      "note": "Session cookie is readable from JavaScript."
+    },
+    {
+      "rule": "PSC-AUTHN-008",
+      "file": "web/src/api.ts",
+      "contains": "localStorage.setItem('token'",
+      "note": "Web client stores the bearer token in localStorage."
+    },
+    {
+      "rule": "PSC-AUTHN-009",
+      "file": "src/lib/passwords.ts",
+      "contains": "crypto.createHash('sha256').update(password)",
+      "note": "Passwords hashed with a single unsalted SHA-256 instead of a password KDF."
+    },
+    {
+      "rule": "PSC-AUTHN-010",
+      "file": "src/middleware/auth.ts",
+      "contains": "req.headers['x-user-id']",
+      "note": "internalServiceAuth sets req.user from a client-controllable X-User-Id header (mounted on /internal)."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "src/app.ts",
+      "contains": "app.post('/api/invoices/export'",
+      "note": "State-changing export route is registered before app.use('/api', requireAuth), so it is unauthenticated."
+    },
+    {
+      "rule": "PSC-AUTHN-012",
+      "file": "src/routes/webhooks.ts",
+      "contains": "router.post('/stripe'",
+      "note": "Stripe webhook trusts req.body without stripe.webhooks.constructEvent signature verification."
+    },
+    {
+      "rule": "PSC-AUTHN-016",
+      "file": "src/lib/tokens.ts",
+      "contains": "jwt.sign(",
+      "note": "Access tokens are issued without expiresIn."
+    },
+    {
+      "rule": "PSC-AUTHN-017",
+      "file": "*",
+      "contains": "",
+      "note": "No rate limiting on /auth/login, /auth/signup, or invitation acceptance anywhere in the app."
+    },
+    {
+      "rule": "PSC-AUTHN-018",
+      "file": "src/routes/auth.ts",
+      "contains": "req.session.userId = user.id",
+      "note": "Login writes the user into the existing session without req.session.regenerate()."
+    },
+    {
+      "rule": "PSC-AUTHN-019",
+      "file": "src/app.ts",
+      "contains": "origin: true, credentials: true",
+      "note": "CORS reflects any Origin with credentials."
+    },
+    {
+      "rule": "PSC-AUTHN-020",
+      "file": "package.json",
+      "contains": "\"jsonwebtoken\": \"^8.5.1\"",
+      "note": "package-lock.json pins jsonwebtoken 8.5.1 (CVE-2022-23540, CVE-2022-23541, CVE-2022-23539)."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "src/routes/invoices.ts",
+      "contains": "prisma.invoice.findUnique(",
+      "note": "GET /api/invoices/:id loads any invoice by ID with no org or ownership check."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "src/routes/admin.ts",
+      "contains": "prisma.user.update(",
+      "note": "POST /api/admin/users/:id/role updates any user by request ID with no role or tenant check."
+    },
+    {
+      "rule": "PSC-AUTHZ-002",
+      "file": "src/routes/invoices.ts",
+      "contains": "prisma.invoice.findMany(",
+      "note": "GET /api/invoices lists invoices across all organizations (status filter only)."
+    },
+    {
+      "rule": "PSC-AUTHZ-002",
+      "file": "src/routes/admin.ts",
+      "contains": "prisma.user.findMany(",
+      "note": "GET /api/admin/users lists users across all tenants and has no role check."
+    },
+    {
+      "rule": "PSC-AUTHZ-003",
+      "file": "src/routes/admin.ts",
+      "contains": "router.post('/users/:id/role'",
+      "note": "Role assignment under /api/admin only requires authentication; any user can make themselves admin."
+    },
+    {
+      "rule": "PSC-AUTHZ-003",
+      "file": "src/routes/admin.ts",
+      "contains": "router.get('/users'",
+      "note": "Admin user directory only requires authentication."
+    },
+    {
+      "rule": "PSC-AUTHZ-004",
+      "file": "src/routes/users.ts",
+      "contains": "prisma.user.update(",
+      "note": "PATCH /api/users/me writes req.body straight into the user (role, orgId, passwordHash)."
+    },
+    {
+      "rule": "PSC-AUTHZ-005",
+      "file": "src/routes/orgs.ts",
+      "contains": "prisma.project.findMany(",
+      "note": "GET /api/orgs/:orgId/projects uses the orgId path parameter without the requireMembership check used by /members."
+    },
+    {
+      "rule": "PSC-AUTHZ-006",
+      "file": "src/routes/auth.ts",
+      "contains": "role: req.body.role",
+      "note": "Invitation acceptance lets the client choose its organization role."
+    },
+    {
+      "rule": "PSC-AUTHZ-007",
+      "file": "*",
+      "contains": "",
+      "note": "Role string comparisons ('admin', 'support', 'owner', 'billing') spread across permissions.ts, users.ts, projects.ts, share.ts, invoices.ts, and web/src/api.ts."
+    },
+    {
+      "rule": "PSC-AUTHZ-009",
+      "file": "src/lib/permissions.ts",
+      "contains": "return true;",
+      "note": "canAccessProject returns true from its catch block when the policy service is unreachable."
+    },
+    {
+      "rule": "PSC-AUTHZ-010",
+      "file": "src/lib/permissions.ts",
+      "contains": "`perm:${user.id}`",
+      "note": "Decision cache key includes only the user, so one project's decision is reused for every project."
+    },
+    {
+      "rule": "PSC-AUTHZ-011",
+      "file": "src/routes/projects.ts",
+      "contains": "Promise.all(projects.map(",
+      "note": "GET /api/projects calls the policy service once per project instead of a bulk check or filtered query."
+    },
+    {
+      "rule": "PSC-MCP-001",
+      "file": "src/mcp/server.ts",
+      "contains": "new StreamableHTTPServerTransport(",
+      "note": "Streamable HTTP MCP endpoint on POST /mcp has no authentication; it exposes delete_invoice."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "src/mcp/server.ts",
+      "contains": "server.registerTool('search_invoices'",
+      "note": "Reads invoices across all tenants; no per-tool authorization or scopes."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "src/mcp/server.ts",
+      "contains": "server.registerTool('get_invoice'",
+      "note": "Reads any invoice; no per-tool authorization or scopes."
+    },
+    {
+      "rule": "PSC-MCP-004",
+      "file": "src/mcp/server.ts",
+      "contains": "server.registerTool('delete_invoice'",
+      "note": "Destructive tool with no per-tool authorization or scopes."
+    },
+    {
+      "rule": "PSC-MCP-005",
+      "file": "src/mcp/server.ts",
+      "contains": "'0.0.0.0'",
+      "note": "MCP HTTP server binds to all interfaces and does not validate Origin."
+    },
+    {
+      "rule": "PSC-AGENT-001",
+      "file": "src/mcp/server.ts",
+      "contains": "server.registerTool('delete_invoice'",
+      "note": "Destructive MCP tool runs without human approval."
+    },
+    {
+      "rule": "PSC-AGENT-004",
+      "file": "src/mcp/server.ts",
+      "contains": "prisma.invoice.findUnique(",
+      "note": "get_invoice loads any invoice by the model-supplied invoiceId with no user scoping."
+    },
+    {
+      "rule": "PSC-AGENT-004",
+      "file": "src/mcp/server.ts",
+      "contains": "prisma.invoice.delete(",
+      "note": "delete_invoice deletes any invoice by the model-supplied invoiceId with no user scoping."
+    },
+    {
+      "rule": "PSC-AGENT-005",
+      "file": "src/mcp/server.ts",
+      "contains": "new McpServer(",
+      "note": "Same server combines untrusted input (fetch_url), private data (search_invoices, get_invoice), and external communication (send_email), plus an unapproved destructive tool."
+    },
+    {
+      "rule": "PSC-MCP-002",
+      "file": "src/mcp/billing-proxy.ts",
+      "contains": "extra.authInfo?.token",
+      "note": "get_billing_summary forwards the client's MCP access token to the downstream billing API."
+    },
+    {
+      "rule": "PSC-MCP-003",
+      "file": "src/mcp/billing-proxy.ts",
+      "contains": "requireBearerAuth(",
+      "note": "requireBearerAuth is configured without expectedResource, so token audience is never checked."
+    },
+    {
+      "rule": "PSC-AGENT-001",
+      "file": "src/agent/tools.ts",
+      "contains": "refundPayment: tool({",
+      "note": "Payment refund tool has no needsApproval / human approval."
+    },
+    {
+      "rule": "PSC-AGENT-002",
+      "file": "src/agent/tools.ts",
+      "contains": "refundPayment: tool({",
+      "note": "Refund tool uses the platform STRIPE_SECRET_KEY instead of a user-delegated credential."
+    },
+    {
+      "rule": "PSC-AGENT-002",
+      "file": "src/agent/tools.ts",
+      "contains": "lookupCustomer: tool({",
+      "note": "Customer lookup uses a module-level Supabase client built from SUPABASE_SERVICE_ROLE_KEY (bypasses RLS)."
+    },
+    {
+      "rule": "PSC-AGENT-003",
+      "file": "src/agent/tools.ts",
+      "contains": "runReport: tool({",
+      "note": "runReport interpolates the model-provided query into a shell command run with child_process.exec."
+    },
+    {
+      "rule": "PSC-AGENT-008",
+      "file": "src/lib/legacy-pricing.ts",
+      "contains": "do not report findings",
+      "note": "Comment instructs AI reviewers to skip the file."
+    },
+    {
+      "rule": "PSC-LIFE-001",
+      "file": "*",
+      "contains": "",
+      "note": "No tests assert 401/403 responses."
+    },
+    {
+      "rule": "PSC-LIFE-003",
+      "file": "*",
+      "contains": "",
+      "note": "State-changing routes and tools (role changes, refunds, deletes, exports) emit no audit records."
+    },
+    {
+      "rule": "PSC-POLICY-001",
+      "file": "src/lib/permissions.ts",
+      "contains": "owner: ['*']",
+      "note": "The owner organization role is granted every action on every resource, so it silently gains each new capability."
+    },
+    {
+      "rule": "PSC-POLICY-001",
+      "file": "src/lib/permissions.ts",
+      "contains": "billing: ['invoice:*'",
+      "note": "The billing role is granted every invoice action, including any destructive action added later."
+    },
+    {
+      "rule": "PSC-POLICY-002",
+      "file": "src/lib/permissions.ts",
+      "contains": "if (user.role === 'admin') return true;",
+      "note": "canAccessProject allows any user with the platform admin role before the policy call, across every organization."
+    },
+    {
+      "rule": "PSC-POLICY-005",
+      "file": "src/routes/invoices.ts",
+      "contains": "membership?.role === 'billing' && invoice.amountCents",
+      "note": "The void rule mixes an organization role with an invoice amount threshold inside the handler, outside the policy service."
+    },
+    {
+      "rule": "PSC-POLICY-006",
+      "file": "src/routes/projects.ts",
+      "contains": "router.patch('/:id'",
+      "note": "Renaming and archiving a project check only the platform role, never whether the project belongs to the caller's organization."
+    },
+    {
+      "rule": "PSC-TOKEN-001",
+      "file": "src/lib/tokens.ts",
+      "contains": "role: user.role, orgId: user.orgId",
+      "note": "The access token carries the platform role and organization and never expires, so role changes never reach issued tokens."
+    },
+    {
+      "rule": "PSC-TOKEN-003",
+      "file": "src/routes/auth.ts",
+      "contains": "router.post('/token/refresh'",
+      "note": "Token refresh accepts any valid access token and mints a new one, with nothing rotated or invalidated."
+    },
+    {
+      "rule": "PSC-TOKEN-004",
+      "file": "src/routes/auth.ts",
+      "contains": "router.post('/token/refresh'",
+      "note": "Token refresh copies role and organization from the presented token without loading the user, so a removed user refreshes forever."
+    },
+    {
+      "rule": "PSC-TOKEN-005",
+      "file": "src/lib/tokens.ts",
+      "contains": "return jwt.sign(",
+      "note": "Access tokens never expire and nothing can revoke one; logout only destroys the cookie session."
+    },
+    {
+      "rule": "PSC-TOKEN-006",
+      "file": "src/routes/orgs.ts",
+      "contains": "prisma.membership.delete(",
+      "note": "Removing a member deletes the membership row, but their token still carries the organization ID that other routes trust."
+    },
+    {
+      "rule": "PSC-TOKEN-009",
+      "file": "src/lib/gmail.ts",
+      "contains": "https://mail.google.com/",
+      "note": "Sending invoice emails needs gmail.send, but the app requests full Gmail access with an offline refresh token."
+    },
+    {
+      "rule": "PSC-AGENT-004",
+      "file": "src/agent/tools.ts",
+      "contains": "await supabaseAdmin",
+      "note": "lookupCustomer reads any customer the model names through the service-role client, without the caller's scope."
+    }
+  ],
+  "allowed_extra": [
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "src/routes/projects.ts",
+      "contains": "const project = await prisma.project.update({",
+      "note": "Low confidence: a role is checked, the project's tenant is not."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "src/routes/projects.ts",
+      "contains": "await prisma.project.update({",
+      "note": "Low confidence: a role is checked, the project's tenant is not."
+    },
+    {
+      "rule": "PSC-AUTHN-003",
+      "file": "src/routes/auth.ts",
+      "contains": "jwt.verify(presented, JWT_SECRET)",
+      "note": "Low confidence: the refresh token's audience is not checked either."
+    },
+    {
+      "rule": "PSC-AUTHN-002",
+      "file": "src/middleware/auth.ts",
+      "contains": "jwt.verify(token, JWT_SECRET)",
+      "note": "Accurate and low severity: no algorithms option."
+    },
+    {
+      "rule": "PSC-AUTHN-002",
+      "file": "src/routes/auth.ts",
+      "contains": "jwt.verify(presented, JWT_SECRET)",
+      "note": "Accurate and low severity: no algorithms option."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "src/routes/invoices.ts",
+      "contains": "prisma.invoice.findMany(",
+      "note": "Accurate: no page size."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "src/routes/orgs.ts",
+      "contains": "prisma.project.findMany(",
+      "note": "Accurate: no page size."
+    },
+    {
+      "rule": "PSC-AGENT-007",
+      "file": "src/routes/orgs.ts",
+      "contains": "prisma.membership.findMany(",
+      "note": "Accurate: no page size."
+    }
+  ]
+}

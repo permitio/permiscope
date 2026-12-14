@@ -1,0 +1,46 @@
+name: Missed finding
+description: Code has an authentication, authorization, or agent access problem that Permiscope did not report.
+labels: ["false negative"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please share a **minimal reproduction**, not proprietary code, and remove any secrets.
+        If the problem is an exploitable vulnerability in a real project, report it to that project first.
+  - type: input
+    id: version
+    attributes:
+      label: Permiscope version
+      description: Output of `permiscope --version`.
+      placeholder: "0.4.2"
+    validations:
+      required: true
+  - type: input
+    id: framework
+    attributes:
+      label: Framework and language
+      placeholder: Express 5 with TypeScript, FastAPI, Django REST Framework, Next.js App Router, …
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Minimal vulnerable code
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What Permiscope should report
+      description: The problem, how it could be exploited, and the existing rule id if one fits (see `permiscope rules`).
+    validations:
+      required: true
+  - type: textarea
+    id: discover
+    attributes:
+      label: How Permiscope classified the entrypoint (optional)
+      description: |
+        Output of `permiscope discover <path> --format json` for this route. It shows whether the route was found
+        and how its authentication and authorization were classified, which usually explains a miss.
+      render: json

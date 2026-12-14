@@ -1,0 +1,122 @@
+---
+title: Visual reports
+description: Turn a Permiscope scan into one self-contained HTML report, or Mermaid diagrams for a chat or pull request, for people who weren't in the review.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import samples from '../../../../data/samples.json';
+
+export const sampleReport = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/samples/permiscope-report.html`;
+
+Findings in a terminal or an assistant brief suit the person running the review. Everyone else, such as a team lead, the owner of a service, or an auditor collecting evidence, needs something they can open without the context of the chat. Permiscope has three visual outputs:
+
+| Output | Use it for | Command |
+|---|---|---|
+| HTML report | A file to open, attach to a ticket, or send | `permiscope scan . --format html -o .permiscope/report.html` |
+| Mermaid views | A diagram in a chat, pull request, issue, or wiki | `permiscope graph . --view exposure` |
+| Scan JSON | Your own dashboard, canvas, or notebook | `permiscope scan . --format json -o .permiscope/scan.json` |
+
+The scanner skips `.permiscope/`, so a later scan doesn't read its own output. Add it to `.gitignore`: reports list your open findings.
+
+## The HTML report
+
+<iframe class="ps-report-frame" src={sampleReport} title="Sample Permiscope HTML report for the vulnerable Express example" loading="lazy"></iframe>
+
+<a href={sampleReport}>Open the sample report full-screen</a>. It's the report for `examples/vulnerable-express-api`, regenerated whenever the engine or the example changes.
+
+```bash
+permiscope scan . --format html -o .permiscope/report.html
+```
+
+The page leads with its conclusion, such as "67 candidate findings to verify", and where to start. Then each section answers one question:
+
+| Section | Answers |
+|---|---|
+| Summary | How bad is it, and what first? Severity counts, a severity × confidence matrix, posture by area, and the top findings. |
+| Access map | How does each entrypoint authenticate and authorize, and what data does it touch? Entrypoints with findings come first. |
+| Access graph | How does identity reach data? Select a node to highlight what protects it and what it reaches. Inferred edges are dashed. |
+| Agents & MCP | What can each MCP server and agent toolset do, with which credentials, and does any toolset combine the lethal trifecta? |
+| Findings | One card per finding with its probability, the code, evidence, assumptions, fix, tests, and standards. Filter by severity, area, review status, probability (above or below the balanced cutoff), or text. |
+| Compliance relevance | Which framework controls the findings relate to, and what evidence is still needed. Never a pass or fail. |
+| Coverage and limits | What the scan analyzed, what it couldn't resolve, and what a static review can't see. |
+
+It has light and dark themes, and printing or saving as PDF expands every finding.
+
+### Safe to open and to send
+
+- **One file, no requests.** The stylesheet and the one script are inline. A Content-Security-Policy starting from `default-src 'none'` allows only those two, pinned by hash, so the page can't load or send anything.
+- **Repository text is data.** Routes, snippets, and messages are escaped, and secrets are shown as `«redacted»`.
+- **Checked before it's written.** The CLI re-reads the page and refuses to write it if markup is unbalanced, anything could load a resource, an in-page link has no target, or a finding lacks a card. Then it writes the file atomically and prints a receipt:
+
+```text
+Wrote .permiscope/report.html (324 KB): 67 open finding(s), 39 entrypoint(s), 2 MCP server(s).
+Checked: balanced markup, style and script pinned by a Content-Security-Policy, no external requests, in-page links resolve, one card per finding.
+Open file:///…/.permiscope/report.html in a browser, or attach the file; it works offline.
+```
+
+Large scans are capped at 400 finding cards (`--limit` changes it), 300 access-map rows, and 60 graph entrypoints. The page says what it left out. Narrow it with `--min-severity` or `--rule`.
+
+### Add your review
+
+Until someone verifies them, findings are candidates, and the page says so. After a [Goldfish review](/docs/concepts/goldfish/), record each verdict by fingerprint and render again from the saved scan:
+
+```json
+{
+  "verdicts": [
+    {"fingerprint": "3f9a1c2b7d4e5f60", "verdict": "confirmed", "probability": 0.95, "note": "No owner check before findUnique at src/routes/invoices.ts:42.", "reviewer": "goldfish"},
+    {"fingerprint": "a1b2c3d4e5f60718", "verdict": "dismissed", "probability": 0.05, "note": "Gateway policy enforces tenant at infra/policy.rego:17.", "reviewer": "goldfish"}
+  ]
+}
+```
+
+```bash
+permiscope scan . --format json -o .permiscope/scan.json
+permiscope report .permiscope/scan.json --format html --verdicts .permiscope/verdicts.json -o .permiscope/report.html
+```
+
+Verdicts are `confirmed`, `likely`, `dismissed`, `intended`, or `needs-runtime`, each with an optional `probability` from the reviewer ([schema](https://github.com/permitio/permiscope/blob/main/plugins/permiscope/skills/permiscope/assets/verdicts.schema.json)). `dismissed` means the claim is wrong; `intended` means it is accurate but harmless by design. Each card shows its verdict, note, the reviewer's probability, and the combined probability. A probability must agree with its verdict: at least 0.5 for `confirmed` and `likely`, at most 0.5 for `dismissed` and `intended`. Dismissed and intended findings leave the headline and move to the end, and the summary counts how many were reviewed. `--fail-on` still counts every open finding unless you also pass `--min-probability`; to change what CI counts for good, use a [suppression with a reason](/docs/guides/configuration/).
+
+### Link to the code
+
+`--source-url` turns every location into a link. Pin it to the commit you reviewed:
+
+```bash
+permiscope scan . --format html -o .permiscope/report.html --source-url "https://github.com/OWNER/REPO/blob/$(git rev-parse HEAD)/{path}#L{line}"
+```
+
+Paths are relative to the scanned directory, so include the subdirectory in the template when you scan one.
+
+## Mermaid views
+
+`permiscope graph` prints Mermaid that GitHub, GitLab, and most chat clients render inline. Labels are quoted, escaped, and redacted, and each view draws at most 40 items, with a node saying how many it left out.
+
+| View | Shows |
+|---|---|
+| `--view exposure` | Only entrypoints with open findings, grouped by how callers authenticate and coloured by their worst finding |
+| `--view agents` | Each MCP server and agent toolset with its tools, the data they read or write, and the credentials they use. High-impact tools without approval are red. |
+| `--view access` | The access graph: identities, enforcement points, entrypoints, resources, roles, and headers. The default. |
+
+<Code code={samples.mermaidAgents} lang="mermaid" title="permiscope graph ./examples/vulnerable-express-api --view agents" />
+
+Say under the diagram what it leaves out, such as "only entrypoints with open findings".
+
+## Build your own
+
+`--format json` holds everything the report draws: findings, entrypoints with their authentication, authorization, data operations, and capabilities, MCP servers, the access graph with each edge's provenance, coverage, posture, and compliance relevance. See [Output formats](/docs/reference/output-formats/#json). Whatever you build, keep the rules the report follows:
+
+1. Lead with one sentence: how many findings, the worst severity, and where to start.
+2. Draw only what the scan observed or inferred, and draw inferred edges differently.
+3. Call findings candidates until someone verifies them.
+4. Show unresolved checks as unknown, not missing.
+5. Put coverage limits next to anything that looks clean.
+6. Describe compliance as relevance, never as passing or failing.
+
+Keep the styling plain so the findings stand out. The report leaves out the patterns [Impeccable](https://impeccable.style/) lists as signs of generated UI: gradient text, glows, small uppercase labels above headings, rows of identical icon cards, big-number tiles, coloured side stripes, and purple-to-cyan palettes. It uses one accent, keeps red, amber, and green for severity and status, and meets WCAG AA contrast in both themes.
+
+## In a coding assistant
+
+The skill presents results this way on its own. After the Goldfish round, it opens with a one-sentence answer, pastes one Mermaid view, and writes the HTML report with its verdicts when you ask for something to share. Ask for it directly:
+
+- "Show me the results as a report I can send to my team."
+- "Draw which agent tools can reach customer data."
+- "Which entrypoints are exposed? Give me a diagram for the PR description."

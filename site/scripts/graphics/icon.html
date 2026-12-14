@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- PNG app icons from assets/brand/permiscope-icon.svg (?size=180|192|512). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+	html, body { margin: 0; background: transparent; }
+	#art { display: block; }
+</style>
+</head>
+<body>
+<img id="art" src="../../../assets/brand/permiscope-icon.svg" alt="">
+<script>
+	const size = new URLSearchParams(location.search).get('size') || 512;
+	const art = document.getElementById('art');
+	art.width = art.height = Number(size);
+</script>
+</body>
+</html>

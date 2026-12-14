@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability in Permiscope
+    url: https://github.com/permitio/permiscope/security/advisories/new
+    about: Report security issues in the scanner, skill, or action privately. See SECURITY.md.
+  - name: Rule catalog
+    url: https://github.com/permitio/permiscope/blob/main/docs/rules.md
+    about: What each rule checks, how to verify a finding, and how to fix it.

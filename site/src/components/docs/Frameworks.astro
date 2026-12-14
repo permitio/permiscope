@@ -1,0 +1,22 @@
+---
+import compliance from '../../data/compliance.json';
+---
+
+<table>
+	<thead>
+		<tr>
+			<th>Framework</th>
+			<th>Controls mapped</th>
+		</tr>
+	</thead>
+	<tbody>
+		{
+			compliance.frameworks.map((f) => (
+				<tr>
+					<td>{f.name}</td>
+					<td>{f.controls}</td>
+				</tr>
+			))
+		}
+	</tbody>
+</table>

@@ -1,0 +1,147 @@
+name: Permiscope by Permit.io
+description: Find authentication, authorization, and AI agent and MCP access risks in your code, with SARIF upload to code scanning.
+author: Permit.io
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: Directory to scan, relative to the workspace. Code scanning alerts still point at repository paths.
+    required: false
+    default: "."
+  fail-on:
+    description: Fail the job when an open finding meets this severity (critical|high|medium|low|none)
+    required: false
+    default: high
+  min-confidence:
+    description: Minimum confidence counted by fail-on (high|medium|low)
+    required: false
+    default: high
+  min-probability:
+    description: Only report and gate on findings at least this likely to be real (0 to 1, a percentage, or "balanced" for the calibrated cutoff). Empty keeps every finding.
+    required: false
+    default: ""
+  baseline:
+    description: Optional baseline fingerprints file, relative to the workspace
+    required: false
+    default: ""
+  upload-sarif:
+    description: Upload SARIF to GitHub code scanning (needs security-events write permission)
+    required: false
+    default: "true"
+  python-version:
+    description: Python to install with actions/setup-python. Empty uses the runner's python3 (3.9 or later), so the job's Python is left alone.
+    required: false
+    default: ""
+
+outputs:
+  json:
+    description: Path of the scan JSON, which `permiscope report` can render in any format
+    value: ${{ steps.scan.outputs.json }}
+  sarif:
+    description: Path of the SARIF file
+    value: ${{ steps.scan.outputs.sarif }}
+  open-findings:
+    description: Number of open findings, before the gate
+    value: ${{ steps.scan.outputs.open-findings }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      if: inputs.python-version != ''
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        PERMISCOPE: ${{ github.action_path }}/plugins/permiscope/skills/permiscope/scripts/permiscope.py
+        SCAN_PATH: ${{ inputs.path }}
+        BASELINE: ${{ inputs.baseline }}
+        MIN_PROBABILITY: ${{ inputs.min-probability }}
+      run: |
+        set -euo pipefail
+        # -I on every call: without it Python imports modules from the current directory, which is the checkout.
+        PY="$(command -v python3 || command -v python || true)"
+        if [ -z "$PY" ] || ! "$PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+          echo "::error title=Permiscope::Python 3.9 or later is required. Set the action's python-version input, for example python-version: '3.12'."
+          exit 2
+        fi
+        # One directory per run, so a job that scans several paths keeps each run's reports.
+        OUT="$(mktemp -d "$RUNNER_TEMP/permiscope.XXXXXX")"
+        # A workflow may take these inputs from the pull request (a matrix over its directories), and the checkout can
+        # hold symlinks, so both must resolve inside the workspace and fit on one line of GITHUB_OUTPUT.
+        "$PY" -I - "$GITHUB_WORKSPACE" "$SCAN_PATH" "$BASELINE" <<'PY'
+        import os, sys
+        workspace = os.path.realpath(sys.argv[1])
+        for name, value in (("path", sys.argv[2]), ("baseline", sys.argv[3])):
+            resolved = os.path.realpath(os.path.join(workspace, value.lstrip("/")))
+            inside = resolved == workspace or resolved.startswith(os.path.join(workspace, ""))
+            if not inside or any(ord(c) < 32 or ord(c) == 127 for c in value + resolved):
+                print(f"::error title=Permiscope::The {name} input {value!r} must be a path inside the workspace, "
+                      "without control characters or a symlink that leads outside it.")
+                sys.exit(2)
+        PY
+        args=(scan "$GITHUB_WORKSPACE/$SCAN_PATH" --format json -o "$OUT/permiscope.json")
+        if [ -n "$BASELINE" ]; then
+          args+=(--baseline "$GITHUB_WORKSPACE/$BASELINE")
+        fi
+        "$PY" -I "$PERMISCOPE" "${args[@]}"
+        filter=()
+        if [ -n "$MIN_PROBABILITY" ]; then
+          filter=(--min-probability "$MIN_PROBABILITY")
+        fi
+        "$PY" -I "$PERMISCOPE" report "$OUT/permiscope.json" --format sarif -o "$OUT/permiscope.sarif" ${filter[@]+"${filter[@]}"}
+        "$PY" -I "$PERMISCOPE" report "$OUT/permiscope.json" --format md ${filter[@]+"${filter[@]}"} >> "$GITHUB_STEP_SUMMARY"
+        # SARIF paths are relative to the scanned directory; code scanning resolves them from the repository root.
+        "$PY" -I - "$OUT/permiscope.sarif" "$OUT/permiscope.json" "$GITHUB_WORKSPACE" "$SCAN_PATH" >> "$GITHUB_OUTPUT" <<'PY'
+        import json, os, sys
+        sarif_path, json_path, workspace, scan_path = sys.argv[1:5]
+        workspace = os.path.realpath(workspace)
+        resolved = os.path.realpath(os.path.join(workspace, scan_path.lstrip("/")))
+        prefix = os.path.relpath(resolved, workspace).replace(os.sep, "/")
+        if prefix != ".":
+            with open(sarif_path, encoding="utf-8") as fh:
+                sarif = json.load(fh)
+            for run in sarif["runs"]:
+                for result in run.get("results", []):
+                    for loc in result.get("locations", []):
+                        art = loc["physicalLocation"]["artifactLocation"]
+                        art["uri"] = f"{prefix}/{art['uri']}"
+            with open(sarif_path, "w", encoding="utf-8") as fh:
+                json.dump(sarif, fh, indent=2)
+        with open(json_path, encoding="utf-8") as fh:
+            scan = json.load(fh)
+        print(f"json={json_path}")
+        print(f"sarif={sarif_path}")
+        print(f"open-findings={sum(1 for f in scan['findings'] if f.get('status') == 'open')}")
+        print("category=permiscope" + ("" if prefix == "." else f"/{prefix}"))
+        PY
+
+    - name: Upload SARIF
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: ${{ steps.scan.outputs.category }}
+        wait-for-processing: false
+
+    - name: Gate
+      shell: bash
+      env:
+        PERMISCOPE: ${{ github.action_path }}/plugins/permiscope/skills/permiscope/scripts/permiscope.py
+        SCAN_JSON: ${{ steps.scan.outputs.json }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        MIN_PROBABILITY: ${{ inputs.min-probability }}
+      run: |
+        PY="$(command -v python3 || command -v python)"
+        filter=()
+        if [ -n "$MIN_PROBABILITY" ]; then
+          filter=(--min-probability "$MIN_PROBABILITY")
+        fi
+        "$PY" -I "$PERMISCOPE" report "$SCAN_JSON" --fail-on "$FAIL_ON" --min-confidence "$MIN_CONFIDENCE" ${filter[@]+"${filter[@]}"}

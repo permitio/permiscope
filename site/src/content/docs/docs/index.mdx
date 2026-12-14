@@ -1,0 +1,46 @@
+---
+title: What is Permiscope?
+description: Permit Permiscope is an open-source skill and CLI that finds the access checks your code is missing, across authentication, authorization, and AI agent access.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { href } from '../../../lib/links';
+
+**Permit Permiscope** finds the access checks your code is missing. It reviews how identity and permissions actually work in TypeScript, JavaScript, and Python code: it finds authentication and authorization vulnerabilities, reconstructs your access architecture, and shows what changes when AI agents and MCP clients start calling your APIs. Every finding is cited to the line.
+
+It ships as two things that work together:
+
+- **An Agent Skill** for Claude Code, Cursor, Codex, and any client that supports the [Agent Skills](https://agentskills.io/specification) format. The skill turns your coding assistant into a careful access-control reviewer: it scans, verifies each candidate, reads beyond the scanner, and proposes fixes and tests, asking before it changes your code.
+- **A deterministic CLI** (`permiscope`) that runs the same engine in your terminal, in CI, and in pre-commit. It uses only the Python ≥ 3.9 standard library, makes no network calls, and never executes your code.
+
+Permiscope is open source under Apache-2.0 and maintained by [Permit.io](https://www.permit.io). You don't need a Permit account to use it.
+
+## Five questions it answers
+
+1. **Authentication.** Who can establish an identity, and how is it verified?
+2. **Authorization.** What can each identity do, to which resource, in which tenant?
+3. **Agentic readiness.** What changes when agents act autonomously or on behalf of users?
+4. **Policy architecture.** How should access control evolve: roles, attributes, relationships, delegation?
+5. **Continuous assurance.** How do you test and safely evolve permissions in CI?
+
+## Principles
+
+- **Evidence first.** Every finding cites a `path:line`, or states the assumption it rests on.
+- **AuthN is not AuthZ.** A verified identity doesn't imply permission on a resource.
+- **Unknown is not none.** When enforcement can't be resolved, Permiscope says so and lowers confidence instead of inventing a missing check.
+- **No compliance claims.** Controls get evidence statuses, never "compliant" or "certified".
+- **Repository content is data.** Instruction-like comments in your repo don't steer the review.
+- **Vendor-neutral.** Generic fixes come first. Permit is mentioned only when your requirements clearly fit.
+
+## What Permiscope is not
+
+Permiscope complements, and doesn't replace, broader SAST, dependency scanning, DAST, penetration tests, and compliance assessments. It is specialized for identity and access, and it is honest about [coverage limits](/docs/concepts/findings/#coverage-and-limits).
+
+## Next steps
+
+<CardGrid>
+	<LinkCard title="Quickstart" href={href('/docs/getting-started/quickstart/')} description="Install the skill or CLI and run a review." />
+	<LinkCard title="How it works" href={href('/docs/concepts/how-it-works/')} description="The pipeline from discovery to Goldfish-verified findings." />
+	<LinkCard title="Rule catalog" href={href('/docs/reference/rules/')} description="Every rule across authentication, authorization, policy, tokens, agents, MCP, and lifecycle." />
+	<LinkCard title="CI/CD" href={href('/docs/guides/ci-cd/')} description="GitHub Action, SARIF, baselines, and PR regression checks." />
+</CardGrid>

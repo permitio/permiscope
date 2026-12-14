@@ -1,0 +1,123 @@
+---
+title: Output formats
+description: Permiscope's terminal, agent, Markdown, HTML, JSON, SARIF, and Mermaid outputs, and when to use each.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import Terminal from '../../../../components/Terminal.astro';
+import samples from '../../../../data/samples.json';
+
+Choose a format with `--format` on `scan` and `report`. Scan once to JSON, then re-render it in any other format with `permiscope report`.
+
+| Format | Use it for |
+|---|---|
+| `terminal` | Reading results yourself. The default. |
+| `agent` | Feeding results to an AI coding assistant. Compact, redacted, and never longer than 30,000 characters. |
+| `md` | A full assessment report for a pull request, a wiki, or an auditor. |
+| `html` | One self-contained, interactive page to open in a browser or send to someone. |
+| `json` | Tooling and CI artifacts. The record of truth. |
+| `sarif` | GitHub code scanning and other SARIF 2.1.0 consumers. |
+
+Write reports under `.permiscope/`: the scanner skips that folder, so a later scan doesn't read its own output. Add it to `.gitignore`, because reports list open findings.
+
+`diff` supports `terminal`, `md`, and `json`. `graph` supports `mermaid` and `json`, and `--view` picks the Mermaid diagram. `goldfish` supports `md` and `json`, and `--briefs-dir` writes one brief file per finding.
+
+Narrow any `scan` or `report` output with `--rule` (a rule id such as `PSC-AUTHZ-001`, or an area such as `authz` or `mcp`, repeatable), `--min-severity`, and `--min-probability` (a number from 0 to 1, a percentage, or `balanced` for the calibrated cutoff). `balanced` keeps critical and high vulnerabilities at high confidence that nothing argues against, whatever they score. Posture ratings still reflect every finding.
+
+Every format shows each finding's [probability](/docs/concepts/findings/#probability) of being real. `--verdicts FILE` adds review verdicts from a [Goldfish](/docs/concepts/goldfish/) round to any format: each finding shows its verdict, the reviewer's probability, and the combined probability (the reviewer's, recalibrated) that then drives ranking and `--min-probability`.
+
+## terminal
+
+Findings grouped by severity, each with its location, a redacted snippet, and the fix, followed by posture and next steps. Use `--limit N` to cap the list and `-v` for more detail.
+
+<Terminal command="permiscope scan ./examples/vulnerable-express-api --limit 4" text={samples.terminalVulnerable} />
+
+## agent
+
+A Markdown brief written for coding assistants. It opens with how to act on the brief, then gives posture, coverage limits, candidate findings with their fingerprints, verification checklists and fixes printed once per rule, and a sample of entrypoints. Findings are added whole until the 30,000-character budget is used, so the brief never ends mid-finding. When some don't fit, the closing "Next commands" section says how many were left out, by severity, and how to narrow the brief. Its commands reuse however you ran Permiscope, so an assistant can paste them as-is. The skill uses this format by default.
+
+<Code code={samples.agentBrief} lang="md" title="permiscope scan examples/vulnerable-fastapi --format agent --limit 2" />
+
+## md
+
+A complete report with these sections:
+
+1. Executive overview, with posture ratings and top findings
+2. Authentication
+3. Authorization
+4. Agentic readiness, including the migration delta
+5. Findings, grouped by severity
+6. Entrypoint coverage matrix
+7. Access graph, as Mermaid
+8. Performance and architecture
+9. Compliance-control relevance
+10. CI/CD recommendations
+11. Coverage and limitations
+12. Methodology
+
+Every report opens with a disclaimer that it isn't a penetration test, compliance audit, or certification. See the [published reports](/docs/project/benchmarks/) for real examples.
+
+```bash
+permiscope scan . --format md -o .permiscope/report.md
+```
+
+## html
+
+The same review as one offline page: a summary with a severity × confidence matrix, the access map, an interactive access graph, agents and MCP servers, filterable finding cards, compliance relevance, and coverage. It loads nothing from the network, and the CLI checks the page before writing it and prints a receipt. Finding cards carry a probability chip, and the filters include one for findings above or below the balanced cutoff. `--source-url TEMPLATE` links locations to your code host; it works only with `--format html`. See [Visual reports](/docs/guides/visual-reports/) and the [sample report](/samples/permiscope-report.html).
+
+```bash
+permiscope scan . --format html -o .permiscope/report.html
+permiscope report .permiscope/scan.json --format html --verdicts .permiscope/verdicts.json -o .permiscope/report.html
+```
+
+## json
+
+The full scan result. It's validated by [`scan-result.schema.json`](https://github.com/permitio/permiscope/blob/main/plugins/permiscope/skills/permiscope/assets/scan-result.schema.json).
+
+| Key | Contents |
+|---|---|
+| `schema_version`, `tool`, `root`, `scanned_at` | Run metadata |
+| `inventory` | Languages, frameworks, and recognized libraries |
+| `entrypoints` | Every route and tool, with authentication and authorization classifications and evidence |
+| `mcp_servers` | SDK, transport, auth state, audience validation, bind address, Origin validation, and tools |
+| `signals` | Project-wide evidence, such as identity mechanisms, tenancy fields, audit logging, and approvals |
+| `findings` | Findings with status, fingerprint, `probability`, `screening` signals, evidence, remediation, standards, and `review` when verdicts are applied |
+| `coverage` | Files analyzed, unknown enforcement counts, skipped files, unsupported languages, and suppressions |
+| `graph` | The access graph |
+| `posture` | One rating and reason per area |
+| `agentic_delta` | The agentic migration delta |
+| `compliance` | Control rows with framework, control, status, rationale, and linked findings |
+| `calibration` | The probability model's balanced `cutoff` and the date it was `fitted` |
+
+```bash
+permiscope scan . --format json -o .permiscope/scan.json
+permiscope report .permiscope/scan.json --format md -o .permiscope/report.md
+```
+
+## sarif
+
+SARIF 2.1.0 for GitHub code scanning. Each rule includes its help text, tags, and a `security-severity` score that places it in GitHub's severity bands: critical 9.5, high 8.0, medium 5.5, low 3.0, info 1.0. Results carry a stable `partialFingerprints` value, a `rank` from 0 to 100 set from the finding's probability, and `properties.probability` (plus `properties.review` once verdicts are applied). Suppressed findings are marked with `suppressions` so they stay visible.
+
+```bash
+permiscope scan . --format sarif -o permiscope.sarif
+```
+
+GitHub can't see Permiscope's confidence rating, so keep the CLI gate (`--fail-on high --min-confidence high`, optionally with `--min-probability balanced`) as the source of truth for blocking merges. See [CI/CD](/docs/guides/ci-cd/).
+
+## mermaid
+
+`permiscope graph` prints a Mermaid flowchart that GitHub renders inline in Markdown. `--view` picks what it draws:
+
+| View | Shows |
+|---|---|
+| `access` | Identities, roles, resources, entrypoints, and enforcement points. The default, also embedded in the `md` report. |
+| `exposure` | Only entrypoints with open findings, grouped by how callers authenticate and coloured by their worst finding. |
+| `agents` | MCP servers and agent toolsets, each tool's capabilities, and the data and credentials it reaches. |
+
+```bash
+permiscope graph . --format mermaid > access-graph.mmd
+permiscope graph . --view exposure
+permiscope graph . --view agents
+```
+
+<Code code={samples.mermaidExposure} lang="mermaid" title="permiscope graph ./examples/vulnerable-express-api --view exposure" />

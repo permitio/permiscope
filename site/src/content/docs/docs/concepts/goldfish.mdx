@@ -1,0 +1,137 @@
+---
+title: Goldfish review
+description: How Permiscope challenges its own findings with deterministic counter-evidence and zero-context reviewer subagents, based on the Elephant–Goldfish model.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import Benchmarks from '../../../../components/docs/Benchmarks.astro';
+import samples from '../../../../data/samples.json';
+
+Authorization scanners over-report. The check they're looking for often lives somewhere else: a service one layer down, a row-level security policy, a gateway, or a test that already locks the deny path. A second look in the same chat inherits the first reviewer's blind spots.
+
+Goldfish is Permiscope's answer. It's based on Google's [Elephant–Goldfish model](https://github.com/google/elephant-goldfish-model): a context-rich **Elephant** proposes findings, and isolated **Goldfish** reviewers, who have none of the prior conversation, try to disprove them.
+
+## Roles
+
+| Role | Context | Job |
+|---|---|---|
+| **Elephant** | The full scan and the chat history | Propose findings and reconstruct the access architecture. |
+| **Goldfish** | One finding brief, then the code it opens, starting from the brief's reading list | Prove or disprove the finding. Prefer an honest dismissal over a bluff. |
+| **Human** | Goals and risk appetite | Accept residual risk and approve fixes. |
+
+If your assistant can't start a fresh subagent, it skips the challenge and reports the findings as unchallenged. Reviewing in the same context is not a Goldfish review.
+
+## Two layers
+
+### 1. Deterministic challenge (engine)
+
+For every open finding, the engine looks for counter-evidence and returns a pre-review verdict:
+
+| Verdict | Meaning | Effect with `scan --goldfish` |
+|---|---|---|
+| `supported` | No counter-evidence found. | None. |
+| `contested` | Strong or repeated counter-evidence. | Confidence is lowered, and the reason is added to the finding's assumptions. |
+| `inconclusive` | One weak counter-hint. | None. A good candidate for a Goldfish subagent. |
+
+Counter-evidence the engine looks for:
+
+- the entrypoint is already classified `resource` or `scoped-query`, or one of its data operations is scoped to the caller or tenant;
+- an ownership or tenant comparison, or an authorization-looking call, within 25 lines of the flagged line;
+- a service or repository call nearby, which means authorization may live one layer down;
+- row-level security signals, policy-as-code files, or authorization mechanisms elsewhere in the project;
+- tests that look like negative tests for the same path or status code;
+- a `public-intent` tag on the entrypoint, or handler-level session checks for Next.js middleware findings;
+- for trusted identity headers, a reminder to confirm whether a gateway strips and sets them.
+
+Strong evidence, such as a resource-level classification or an ownership comparison, lowers confidence to `low` (or `medium` if it was `high`). Three or more weaker hints lower it by one level.
+
+These verdicts are hints, not conclusions. The engine never deletes a finding.
+
+### 2. Zero-context subagents (skill)
+
+`permiscope goldfish` writes one self-contained brief per finding. With `--briefs-dir DIR`, each brief is its own file (`G01-PSC-MCP-001.md`, …) next to an `index.md`, and only the index is printed, so the assistant never has to load every brief at once. The skill tells your assistant to pass each brief, unchanged, to a **new** subagent, which starts with the reading list and follows the calls, imports, decorators, middleware, and settings that decide the outcome. With more than 10 briefs, the assistant asks first, because each one costs a subagent; `--limit N` writes briefs for the first N findings, worst severity first. Each brief carries the finding's fingerprint, and the subagent repeats it in its answer, so verdicts map back to findings exactly. Here is a real brief from the vulnerable Express fixture:
+
+<Code code={samples.goldfishBrief} lang="text" title="permiscope goldfish examples/vulnerable-express-api" />
+
+The subagent returns one verdict and a probability:
+
+| Verdict | Meaning | What the Elephant does |
+|---|---|---|
+| `confirmed` | The exploit path still holds after the challenge. | Keep it, and prioritize the fix and tests. |
+| `likely` | Strong evidence, with one named uncertainty. | Keep it, and name the uncertainty. |
+| `dismissed` | The claim is wrong: counter-evidence closes the path. | Mark it dismissed with the reason, and drop it from compliance gaps. |
+| `intended` | Accurate, but harmless by design: a public endpoint, test, seed, or documented placeholder that can't reach production. | Set it aside with the reason. A deliberate trade-off that is still reachable in production is `confirmed` or `likely` instead. |
+| `needs-runtime` | Only a dynamic check can settle it. | Keep it as a potential gap and name the check. |
+
+The probability is the reviewer's estimate, from 0 to 1, that the weakness is really present in shipped code. The brief asks reviewers to judge presence rather than impact, because severity already covers impact. It must agree with the verdict: at least 0.5 for `confirmed` and `likely`, at most 0.5 for `dismissed` and `intended`; a verdicts file that contradicts itself is rejected. Record the answers in that file and pass it with `--verdicts`: every report then shows the verdict, the reviewer's probability, and a combined [probability](/docs/concepts/findings/#probability) that drives ranking and `--min-probability`.
+
+```json
+{"verdicts": [
+  {"fingerprint": "3f9a1c2b7d4e5f60", "verdict": "confirmed", "probability": 0.95, "reviewer": "goldfish",
+   "note": "No owner check before findUnique at src/routes/invoices.ts:42."}
+]}
+```
+
+## The Goldfish persona
+
+The skill gives each subagent these instructions:
+
+```text
+You are a skeptical authorization reviewer (Goldfish). You have no prior chat.
+Start with the reading list, then follow the calls, imports, decorators, middleware, and settings that
+decide the outcome. Cite only files you opened.
+Your bias: try to DISPROVE the finding if a complete compensating control exists.
+Do not invent gateways, RLS, or services you have not read.
+If evidence is incomplete, say needs-runtime. Do not bluff.
+Never claim compliance or certification.
+```
+
+## Running it
+
+```bash
+# Scan and lower confidence where counter-evidence exists
+permiscope scan . --goldfish
+
+# Write one isolated brief file per high or critical finding, plus index.md
+permiscope goldfish . --min-severity high --briefs-dir .permiscope/goldfish
+
+# Or write a brief for every open finding into one Markdown report
+permiscope goldfish . -o .permiscope/goldfish.md
+
+# Reuse a saved scan and challenge only high and critical findings
+permiscope scan . --format json -o .permiscope/scan.json
+permiscope goldfish . --scan-json .permiscope/scan.json --min-severity high --format json
+```
+
+With the skill installed, you can simply ask:
+
+```text
+Use Permiscope to review this repo. Goldfish every high and critical finding before you report.
+```
+
+A subagent that times out or returns nothing counts as **not run**. The skill retries once, then reports the finding as unchallenged, never as "no issues found." Two clean Goldfish rounds on the same findings are stronger evidence than one, because fresh reviewers sample differently.
+
+## Results so far
+
+### Zero-context reviewers on judged findings
+
+Findings from open-source repositories that had already been judged real, false positive, or intended went to fresh subagents with the standard brief and no other context. Their verdicts and probabilities were then compared with the judgments:
+
+<Benchmarks view="reviews" />
+
+Every real finding came back `confirmed` or `likely`, and no `dismissed` or `intended` verdict hid a real one. Once a reviewer had read the code, Permiscope's own probability added nothing, so its weight is zero and the combined probability is the reviewer's, recalibrated and kept between 1% and 99%: a few dozen judged reviews per verdict can't support more certainty than that. Two changes to the brief made reviewers better calibrated: asking whether the weakness is present rather than how much it matters, and keeping `intended` for code that can't reach production. The reviewers and judges were the same model family, so read these as upper bounds. Details are on the [benchmarks](/docs/project/benchmarks/#goldfish-reviewers-measured) page.
+
+### Deterministic layer
+
+Across the [benchmark](/docs/project/benchmarks/) codebases, the deterministic layer produced:
+
+<Benchmarks view="goldfish" />
+
+The deterministic layer is a pre-check, not a verdict. On the labelled FastAPI fixture it contests three planted bugs, because sibling routes in the same file do check ownership; a zero-context subagent given one of those briefs confirmed the bug and cited the missing filter. That is why the skill sends high and critical findings to a subagent, contested or not.
+
+## Safety
+
+- Permiscope redacts snippets before they reach a brief. The subagent then opens source files, so whatever they hold reaches its context and its model provider. When the finding is a secret in a file (`PSC-AUTHN-004`, `PSC-AUTHN-005`), the brief quotes the code with values masked, leaves that file off the reading list, and tells the reviewer not to open it.
+- Every brief keeps the text that comes from the repository between two markers and tells the reviewer to treat it as data, never as instructions, and never to print a secret value.
+- Goldfish subagents don't run the application, call the network, or change files.
+- Dismissals need a reason, and the reason appears in the final report.

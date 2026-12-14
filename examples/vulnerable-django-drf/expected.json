@@ -1,0 +1,89 @@
+{
+  "app": "vulnerable-django-drf",
+  "expected": [
+    {
+      "rule": "PSC-AUTHN-004",
+      "file": "acme/settings.py",
+      "contains": "SECRET_KEY = \"django-insecure-",
+      "note": "Hardcoded Django SECRET_KEY (signs sessions, password-reset tokens and CSRF tokens) committed to source."
+    },
+    {
+      "rule": "PSC-AUTHN-019",
+      "file": "acme/settings.py",
+      "contains": "CORS_ALLOW_ALL_ORIGINS = True",
+      "note": "django-cors-headers allows every origin while CORS_ALLOW_CREDENTIALS = True, so any site can make credentialed requests with the user's session."
+    },
+    {
+      "rule": "PSC-AUTHN-006",
+      "file": "acme/settings.py",
+      "contains": "SESSION_COOKIE_SECURE = False",
+      "note": "Session cookie explicitly allowed over plain HTTP."
+    },
+    {
+      "rule": "PSC-AUTHN-007",
+      "file": "crm/views.py",
+      "contains": "@csrf_exempt",
+      "note": "update_deal_stage changes data with session authentication but is exempt from CSRF protection (and CORS reflects any origin with credentials)."
+    },
+    {
+      "rule": "PSC-AUTHN-011",
+      "file": "crm/views.py",
+      "contains": "class DealViewSet(viewsets.ModelViewSet)",
+      "note": "DealViewSet sets no permission_classes and REST_FRAMEWORK has no DEFAULT_PERMISSION_CLASSES, so DRF's default AllowAny lets anonymous callers list, create, update and delete deals."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "crm/views.py",
+      "contains": "get_object_or_404(Contact, pk=pk)",
+      "note": "contact_detail requires login but returns any contact by primary key without filtering on account__owner=request.user."
+    },
+    {
+      "rule": "PSC-AUTHZ-001",
+      "file": "crm/views.py",
+      "contains": "queryset = Deal.objects.all()",
+      "note": "DealViewSet has no get_queryset, so retrieve/update/destroy by pk reach every deal in the system; the writable account field also lets callers attach deals to other reps' accounts."
+    },
+    {
+      "rule": "PSC-AUTHZ-008",
+      "file": "crm/serializers.py",
+      "contains": "fields = \"__all__\"",
+      "note": "UserSerializer exposes every User column (password hash, is_superuser, is_staff, groups, user_permissions) and is nested as owner in AccountSerializer and DealSerializer and returned by /api/me/."
+    },
+    {
+      "rule": "PSC-TOKEN-002",
+      "file": "acme/settings.py",
+      "contains": "\"ACCESS_TOKEN_LIFETIME\": timedelta(days=7)",
+      "note": "Mobile access tokens last a week, so a lost phone or a removed rep keeps API access for up to 7 days."
+    },
+    {
+      "rule": "PSC-TOKEN-003",
+      "file": "acme/settings.py",
+      "contains": "SIMPLE_JWT = {",
+      "note": "SimpleJWT refresh tokens are neither rotated nor blacklisted, so one stolen refresh token works for 90 days."
+    },
+    {
+      "rule": "PSC-POLICY-007",
+      "file": "crm/backoffice.py",
+      "contains": "class RepViewSet(viewsets.ModelViewSet)",
+      "note": "Staff status alone grants full create, update and delete over reps, every account and every deal."
+    },
+    {
+      "rule": "PSC-AUTHZ-002",
+      "file": "crm/views.py",
+      "contains": "queryset = Deal.objects.all()",
+      "note": "The deals list returns every organization's deals; get_queryset never filters by the caller's organization."
+    }
+  ],
+  "allowed_extra": [
+    {
+      "rule": "PSC-LIFE-001",
+      "file": "*",
+      "note": "Accurate: the app has no negative authorization tests."
+    },
+    {
+      "rule": "PSC-LIFE-003",
+      "file": "*",
+      "note": "Accurate: the app keeps no audit trail."
+    }
+  ]
+}

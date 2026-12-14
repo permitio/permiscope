@@ -1,0 +1,1053 @@
+---
+import Marketing from '../layouts/Marketing.astro';
+import InstallTabs from '../components/landing/InstallTabs.astro';
+import ProductTour from '../components/landing/ProductTour.astro';
+import toolsSource from '../../../examples/vulnerable-express-api/src/agent/tools.ts?raw';
+import rules from '../data/rules.json';
+import samples from '../data/samples.json';
+import benchmarks from '../data/benchmarks.json';
+import compliance from '../data/compliance.json';
+import { PERMIT_URL, REPO, VERSION, href } from '../lib/links';
+
+const n = (area: string) => rules.counts[area as keyof typeof rules.counts] ?? 0;
+const fmt = (v: number) => (v >= 10000 ? `${(v / 1000).toFixed(1)}k` : v.toLocaleString('en-US'));
+
+// The hero shows the real source of the planted bug it cites, read from the example app at build time.
+const FOCUS = 29;
+const FIRST = 27;
+const LAST = 42;
+const KEYWORDS = /\b(const|await|async|new|return|import|from|export|true|false)\b/g;
+type Tok = { t: string; c?: string };
+function highlight(line: string): Tok[] {
+	const out: Tok[] = [];
+	const re = /('[^']*')|(\/\/.*$)/g;
+	let last = 0;
+	for (const m of line.matchAll(re)) {
+		if (m.index! > last) out.push(...keywords(line.slice(last, m.index)));
+		out.push({ t: m[0], c: m[1] ? 'str' : 'com' });
+		last = m.index! + m[0].length;
+	}
+	out.push(...keywords(line.slice(last)));
+	return out;
+}
+function keywords(text: string): Tok[] {
+	const out: Tok[] = [];
+	let last = 0;
+	for (const m of text.matchAll(KEYWORDS)) {
+		if (m.index! > last) out.push({ t: text.slice(last, m.index) });
+		out.push({ t: m[0], c: 'kw' });
+		last = m.index! + m[0].length;
+	}
+	if (last < text.length) out.push({ t: text.slice(last) });
+	return out;
+}
+const codeLines = toolsSource
+	.split('\n')
+	.slice(FIRST - 1, LAST)
+	.map((text, i) => ({ n: FIRST + i, toks: highlight(text) }));
+
+const missing = [
+	{
+		code: 'const invoice = await prisma.invoice.findUnique({',
+		gap: 'Loaded by the ID in the URL. Nothing checks that the invoice belongs to the caller.',
+		rule: 'PSC-AUTHZ-001',
+		at: 'src/routes/invoices.ts:35',
+	},
+	{
+		code: "router.post('/users/:id/role', async (req, res) => {",
+		gap: 'Any signed-in user can change any role, including their own.',
+		rule: 'PSC-AUTHZ-003',
+		at: 'src/routes/admin.ts:19',
+	},
+	{
+		code: 'const { data, error } = await supabaseAdmin',
+		gap: 'The model picks the customer ID, and a service-role key fetches it.',
+		rule: 'PSC-AGENT-004',
+		at: 'src/agent/tools.ts:19',
+	},
+];
+
+const checks = [
+	{ area: 'Authentication', slug: 'authentication', count: n('authn'), items: ['JWT signature, algorithm, and audience', 'Sessions, cookies, and CSRF', 'OAuth and OIDC pitfalls', 'Hardcoded secrets and trusted identity headers'] },
+	{ area: 'Authorization', slug: 'authorization', count: n('authz'), items: ['BOLA and IDOR on object routes', 'BFLA on privileged functions', 'Tenant isolation and mass assignment', 'Fail-open checks and middleware-only enforcement'] },
+	{ area: 'Policy quality', slug: 'policy', count: n('policy'), items: ['Wildcard grants and global admins', 'Roles on users instead of memberships', 'Record access decided by role alone', 'One role gating unrelated capabilities'] },
+	{ area: 'Tokens', slug: 'tokens', count: n('token'), items: ['Roles and whole users baked into tokens', 'Long lifetimes and no revocation', 'Refresh without rotation', 'Sessions that survive offboarding'] },
+	{ area: 'Agentic readiness', slug: 'agentic', count: n('agentic'), items: ['High-impact tools without approval', 'Shared privileged credentials', 'Model-supplied object IDs', 'Code execution and the lethal trifecta'] },
+	{ area: 'MCP security', slug: 'mcp', count: n('mcp'), items: ['Unauthenticated HTTP transports', 'Token passthrough and audience', 'Per-tool authorization', 'Origin checks and bind address'] },
+	{ area: 'Lifecycle', slug: 'lifecycle', count: n('lifecycle'), items: ['Negative authorization tests', 'Policy-as-code tests', 'Authorization audit trails'] },
+];
+
+const delta = ['Authentication', 'Credentials', 'Approvals', 'Tool exposure']
+	.map((c) => samples.agenticDelta.find((row) => row.control === c))
+	.filter((row): row is (typeof samples.agenticDelta)[number] => Boolean(row));
+
+const assistants = ['Claude Code', 'Cursor', 'Codex', 'Gemini CLI', 'Any Agent Skills client'];
+const formats = [
+	{ flag: '--format agent', body: 'a compact, redacted brief for your coding assistant' },
+	{ flag: '--format html', body: 'one offline page with the access map, findings, and graph' },
+	{ flag: '--format md', body: 'a report for the pull request or the wiki' },
+	{ flag: '--format sarif', body: 'GitHub Code Scanning and any SARIF viewer' },
+	{ flag: '--format json', body: 'schema-versioned results for pipelines' },
+];
+
+const trust = [
+	{ title: 'Runs offline', body: 'The scanner makes no network calls.' },
+	{ title: 'Never runs your code', body: 'Static analysis only: no execution, no installs, no test runs.' },
+	{ title: 'Read-only', body: 'It writes files only when you ask for a report, briefs, or a baseline.' },
+	{ title: 'Secrets redacted', body: 'Snippets are masked before they reach a report or a model.' },
+	{ title: 'No account, no telemetry', body: 'No Permit sign-up and no usage tracking.' },
+	{ title: 'No dependencies', body: 'Python 3.9 or later, standard library only.' },
+];
+
+const rv = benchmarks.calibration.reviews;
+const rvSetAside = rv.verdicts.dismissed.findings + rv.verdicts.intended.findings;
+const t = benchmarks.totals;
+const planted = benchmarks.fixtures.filter((f) => f.kind === 'vulnerable');
+const plantedFound = planted.reduce((s, f) => s + (f.found ?? 0), 0);
+const plantedTotal = planted.reduce((s, f) => s + (f.expected ?? 0), 0);
+const secureNoise = benchmarks.fixtures.filter((f) => f.kind === 'secure').reduce((s, f) => s + (f.unexpected ?? 0), 0);
+const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
+---
+
+<Marketing
+	title="Permit Permiscope: find the access checks your code is missing"
+	description="Open-source skill and CLI from Permit.io that reviews authentication, authorization, and AI agent and MCP access in TypeScript, JavaScript, and Python code, and cites every finding to the line."
+>
+	<!-- Hero: the product doing its one job, on a real planted bug. -->
+	<section class="hero">
+		<div class="container hero__layout">
+			<div class="hero__copy">
+				<h1>Find the permission check that isn't there.</h1>
+				<p class="hero__lede">
+					Permiscope reviews authentication, authorization, and AI agent access in your code, cited to the line.
+				</p>
+				<InstallTabs />
+				<p class="hero__facts">Open source under Apache-2.0. Runs locally. No Permit account needed.</p>
+			</div>
+
+			<figure class="catch" aria-labelledby="catch-cap">
+				<div class="catch__code">
+					<p class="catch__file">src/agent/tools.ts</p>
+					<pre tabindex="0" aria-label="Lines 27 to 42 of src/agent/tools.ts"><code>{
+						codeLines.map((l) => (
+							<span class:list={['ln', { 'ln--focus': l.n === FOCUS }]}><span class="ln__n" aria-hidden="true">{l.n}</span>{l.toks.map((tok) => (tok.c ? <span class={tok.c}>{tok.t}</span> : tok.t))}{'\n'}</span>
+						))
+					}</code></pre>
+				</div>
+				<div class="catch__finding">
+					<p class="catch__meta">
+						<span class="sev">High</span>
+						<span class="catch__rule">PSC-AGENT-001</span>
+						<span>high confidence</span>
+					</p>
+					<p class="catch__title">High-impact agent tool without human approval</p>
+					<p class="catch__msg">
+						Tool <code>refundPayment</code> moves money and runs as soon as the model calls it; no human approval
+						step was found.
+					</p>
+				</div>
+				<figcaption id="catch-cap" class="catch__cap">
+					Real output: <code>PSC-AGENT-001</code> at <code>src/agent/tools.ts:29</code>, a bug planted in{' '}
+					<code>examples/vulnerable-express-api</code>.
+				</figcaption>
+			</figure>
+		</div>
+	</section>
+
+	<!-- The problem: access bugs are absences. -->
+	<section class="section section--tight" aria-labelledby="missing-title">
+		<div class="container">
+			<div class="missing__head">
+				<h2 class="section-title" id="missing-title">Scanners look for what's there. Access bugs are what's missing.</h2>
+				<p class="section-lede">
+					Broken access control is OWASP's top web risk, and it rarely looks dangerous: a query without a tenant
+					filter, an admin route that only checks login. Permiscope maps every route, action, and tool to how it
+					authenticates the caller and authorizes the action.
+				</p>
+			</div>
+			<ol class="missing">
+				{
+					missing.map((m) => (
+						<li>
+							<pre><code>{m.code}</code></pre>
+							<p class="missing__gap">{m.gap}</p>
+							<p class="missing__cite">
+								<code>{m.rule}</code> at <code>{m.at}</code> in <code>examples/vulnerable-express-api</code>
+							</p>
+						</li>
+					))
+				}
+			</ol>
+		</div>
+	</section>
+
+	<!-- What it checks -->
+	<section class="section section--raised" id="checks" aria-labelledby="checks-title">
+		<div class="container">
+			<div class="checks__head">
+				<h2 class="section-title" id="checks-title">{rules.total} rules for identity, access, and agents.</h2>
+				<p class="section-lede">
+					Each finding names its location, severity, confidence, and fix, and maps to ASVS 5.0, the OWASP API Top
+					10, CWE, and the OWASP Agentic Top 10. Findings also map to {controls} controls across{' '}
+					{compliance.frameworks.length} frameworks as evidence, never as a compliance claim.
+				</p>
+			</div>
+			<div class="checks">
+				{
+					checks.map((c) => (
+						<section class="check" aria-labelledby={`area-${c.slug}`}>
+							<h3 id={`area-${c.slug}`}>
+								<a href={href(`/docs/reference/rules/${c.slug}/`)}>{c.area}</a>
+							</h3>
+							<p class="check__count">{c.count} rules</p>
+							<ul>
+								{c.items.map((item) => (
+									<li>{item}</li>
+								))}
+							</ul>
+						</section>
+					))
+				}
+			</div>
+		</div>
+	</section>
+
+	<!-- Agentic readiness -->
+	<section class="section" id="agents" aria-labelledby="agents-title">
+		<div class="container">
+			<div class="agents__head">
+				<h2 class="section-title" id="agents-title">Agents call your APIs with credentials they didn't earn.</h2>
+				<p class="section-lede">
+					They run in loops, act on IDs a model chose, and reuse a person's session. Permiscope separates human,
+					agent, workload, and delegated identity, and shows what each control means once agents arrive.
+				</p>
+			</div>
+			<figure class="delta">
+				<div class="delta__scroll" tabindex="0" role="region" aria-label="Agentic migration delta">
+					<table>
+						<thead>
+							<tr>
+								<th scope="col">Control</th>
+								<th scope="col">Today</th>
+								<th scope="col">With agents</th>
+								<th scope="col">What to change</th>
+							</tr>
+						</thead>
+						<tbody>
+							{
+								delta.map((row) => (
+									<tr>
+										<th scope="row">{row.control}</th>
+										<td>{row.current}</td>
+										<td class="delta__risk">{row.agentic_exposure}</td>
+										<td>{row.recommendation}</td>
+									</tr>
+								))
+							}
+						</tbody>
+					</table>
+				</div>
+				<figcaption>
+					The agentic delta for <code>examples/vulnerable-express-api</code>, from the Markdown report. Read about{' '}
+					<a href={href('/docs/concepts/agentic-readiness/')}>agentic readiness</a> and{' '}
+					<a href={href('/docs/concepts/mcp-security/')}>MCP security</a>.
+				</figcaption>
+			</figure>
+		</div>
+	</section>
+
+	<!-- Goldfish -->
+	<section class="section section--raised" id="goldfish" aria-labelledby="goldfish-title">
+		<div class="container goldfish">
+			<div>
+				<h2 class="section-title" id="goldfish-title">Every serious finding gets a skeptic.</h2>
+				<p class="section-lede">
+					Auth scanners over-flag when enforcement lives somewhere else. Permiscope adapts Google's{' '}
+					<a href="https://github.com/google/elephant-goldfish-model" rel="noopener">Elephant–Goldfish model</a>: a
+					fresh subagent with no shared context gets one brief and tries to disprove each high-severity finding.
+				</p>
+				<p class="goldfish__stat">
+					On {rv.reviewed} judged findings from {rv.repositories} open-source repositories, reviewers marked every
+					real one confirmed or likely, and none of their {rvSetAside} dismissals hid a real finding.
+				</p>
+				<a class="btn btn--ghost" href={href('/docs/concepts/goldfish/')}>How Goldfish review works</a>
+			</div>
+			<ol class="gf" aria-label="Elephant–Goldfish review of one finding">
+				<li>
+					<p class="gf__who">The main session, with all the context</p>
+					<p class="gf__what">Proposes a finding</p>
+					<p>
+						<code>PSC-AUTHZ-001</code> at <code>app/routers/records.py:67</code> in{' '}
+						<code>examples/vulnerable-fastapi</code>. The engine's own pre-check contests it, because other routes
+						in the file do check the owner.
+					</p>
+				</li>
+				<li>
+					<p class="gf__who">A Goldfish, with no shared context</p>
+					<p class="gf__what">Tries to disprove it</p>
+					<p>
+						Reads the handler: <code>db.get(Record, record_id)</code> with no owner filter. The checks nearby belong
+						to other routes.
+					</p>
+				</li>
+				<li class="gf__verdict">
+					<p class="gf__who">The verdict</p>
+					<p class="gf__what">Confirmed</p>
+					<p>The finding the pre-check would have marked down stays in the report.</p>
+				</li>
+			</ol>
+		</div>
+	</section>
+
+	<!-- Product tour -->
+	<section class="section" id="tour" aria-labelledby="tour-title">
+		<div class="container">
+			<h2 class="section-title" id="tour-title">A report you can hand to someone who wasn't there.</h2>
+			<p class="section-lede">
+				One offline HTML page: the access map, agents and MCP servers, and every finding with its evidence. These
+				views are screenshots of the{' '}
+				<a href={href('/samples/permiscope-report.html')}>sample report</a>, not mockups.
+			</p>
+			<div class="tour-wrap">
+				<ProductTour />
+			</div>
+		</div>
+	</section>
+
+	<!-- Where it runs -->
+	<section class="section section--raised" id="workflow" aria-labelledby="workflow-title">
+		<div class="container workflow">
+			<div>
+				<h2 class="section-title" id="workflow-title">Runs where you already review code.</h2>
+				<ul class="assistants">
+					{assistants.map((a) => <li>{a}</li>)}
+				</ul>
+				<p class="workflow__lede">
+					The skill turns your assistant into the reviewer: it verifies each candidate, reads past the scanner, and
+					asks before it changes your code. The same engine runs in CI.
+				</p>
+				<dl class="formats">
+					{
+						formats.map((f) => (
+							<div>
+								<dt>
+									<code>{f.flag}</code>
+								</dt>
+								<dd>{f.body}</dd>
+							</div>
+						))
+					}
+				</dl>
+			</div>
+			<div class="ci">
+				<figure class="code">
+					<figcaption>.github/workflows/permiscope.yml</figcaption>
+					<pre tabindex="0" role="region" aria-label="GitHub Actions workflow"><code><span class="k">on:</span> pull_request
+<span class="k">permissions:</span>
+<span class="k">  contents:</span> read
+<span class="k">  security-events:</span> write
+<span class="k">jobs:</span>
+<span class="k">  permiscope:</span>
+<span class="k">    runs-on:</span> ubuntu-latest
+<span class="k">    steps:</span>
+<span class="k">      - uses:</span> actions/checkout@v7
+<span class="k">        with:</span>
+<span class="k">          persist-credentials:</span> <span class="v">false</span>
+<span class="k">      - uses:</span> permitio/permiscope@v{VERSION}
+<span class="k">        with:</span>
+<span class="k">          fail-on:</span> high
+<span class="k">          min-confidence:</span> high</code></pre>
+				</figure>
+				<p class="note">
+					The Action fails on open findings at high severity and high confidence. Baselines keep existing repos
+					green while new regressions still fail. Read the <a href={href('/docs/guides/ci-cd/')}>CI guide</a>.
+				</p>
+			</div>
+		</div>
+	</section>
+
+	<!-- Trust and proof, on paper. -->
+	<section class="section section--paper" id="privacy" aria-labelledby="privacy-title">
+		<div class="container">
+			<div class="trust__head">
+				<h2 class="section-title" id="privacy-title">Your code stays on your machine.</h2>
+				<p class="section-lede">
+					Through a hosted assistant, the scanner still runs offline, but what the assistant reads follows its
+					own privacy terms. <a href={href('/docs/project/privacy/')}>Privacy and safe operation</a>.
+				</p>
+			</div>
+			<dl class="trust">
+				{
+					trust.map((item) => (
+						<div>
+							<dt>{item.title}</dt>
+							<dd>{item.body}</dd>
+						</div>
+					))
+				}
+			</dl>
+			<div class="proof">
+				<h3>Measured, not promised</h3>
+				<dl class="proof__facts">
+					<div>
+						<dt>{t.targets}</dt>
+						<dd>open-source codebases scanned with version {benchmarks.version}</dd>
+					</div>
+					<div>
+						<dt>{fmt(t.entrypoints)}</dt>
+						<dd>entrypoints reconstructed across {fmt(t.files)} files</dd>
+					</div>
+					<div>
+						<dt>
+							{plantedFound}/{plantedTotal}
+						</dt>
+						<dd>
+							planted bugs found in {planted.length} labelled apps, with {secureNoise} findings on their secure twins
+						</dd>
+					</div>
+				</dl>
+				<a class="btn btn--ghost" href={href('/docs/project/benchmarks/')}>See the benchmarks</a>
+			</div>
+		</div>
+	</section>
+
+	<!-- Permit.io and the close. -->
+	<section class="section final" aria-labelledby="final-title">
+		<div class="container final__layout">
+			<div>
+				<h2 class="section-title" id="final-title">Run your first review in a minute.</h2>
+				<p class="section-lede">
+					Install the skill, open your repository, and ask your assistant to review authentication and
+					authorization with Permiscope.
+				</p>
+				<div class="final__cta">
+					<a class="btn btn--primary" href={href('/docs/getting-started/quickstart/')}>Read the quickstart</a>
+					<a class="btn btn--ghost" href={REPO}>View on GitHub</a>
+				</div>
+			</div>
+			<div class="permit">
+				<h3>From Permit.io, with fixes that don't need Permit.</h3>
+				<p>
+					Every recommendation starts with a fix you can ship on your own: a scoped query, a <code>can()</code>{' '}
+					helper, OPA, Cedar, or OpenFGA. When findings point to tenant-aware RBAC, ReBAC, or agent delegation,
+					Permiscope shows how that maps to <a href={PERMIT_URL} rel="noopener">Permit.io</a>, as one option.
+				</p>
+				<a href={href('/docs/guides/permit/')}>Using Permiscope with Permit.io</a>
+			</div>
+		</div>
+	</section>
+</Marketing>
+
+<style>
+	/* Hero */
+	.hero {
+		padding-block: clamp(2.5rem, 6vh, 4.5rem) clamp(3.5rem, 8vw, 6rem);
+	}
+	.hero__layout {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+		gap: clamp(2rem, 5vw, 4.5rem);
+		align-items: center;
+	}
+	h1 {
+		font-size: clamp(2.6rem, 5vw, 4.25rem);
+		line-height: 1;
+		letter-spacing: -0.038em;
+		margin: 0 0 var(--ps-space-5);
+		max-width: 14ch;
+	}
+	.hero__lede {
+		font-size: clamp(1.08rem, 1.6vw, 1.25rem);
+		color: var(--ps-text-muted);
+		margin: 0 0 var(--ps-space-6);
+		max-width: 40ch;
+	}
+	.hero__facts {
+		margin: var(--ps-space-4) 0 0;
+		font-size: 0.9rem;
+		color: var(--ps-text-dim);
+	}
+
+	/* The catch: the code, the focused line, the finding. */
+	.catch {
+		margin: 0;
+		min-width: 0;
+	}
+	.catch__code {
+		border: 1px solid var(--ps-ink-600);
+		border-radius: var(--ps-radius-lg) var(--ps-radius-lg) 0 0;
+		background: var(--ps-ink-950);
+		overflow: hidden;
+	}
+	.catch__file {
+		margin: 0;
+		padding: 0.7rem 1.1rem;
+		border-bottom: 1px solid var(--ps-ink-700);
+		font-family: var(--ps-font-mono);
+		font-size: 0.8rem;
+		color: var(--ps-text-dim);
+	}
+	.catch pre {
+		margin: 0;
+		padding: var(--ps-space-4) 0;
+		font-size: clamp(0.72rem, 0.9vw, 0.82rem);
+		line-height: 1.7;
+		color: #c9cee2;
+		overflow-x: auto;
+	}
+	.catch code {
+		font-size: inherit;
+	}
+	.ln {
+		display: block;
+		padding: 0 1.1rem 0 0;
+		white-space: pre;
+	}
+	.ln__n {
+		display: inline-block;
+		width: 3.4em;
+		padding-right: 1.2em;
+		text-align: right;
+		color: var(--ps-ink-500);
+		user-select: none;
+	}
+	.ln--focus {
+		position: relative;
+		background: var(--ps-orange-soft);
+		color: #fff;
+	}
+	.ln--focus .ln__n {
+		color: var(--ps-orange-500);
+	}
+	/* Four corners frame the line the finding cites. */
+	.ln--focus::before {
+		content: '';
+		position: absolute;
+		inset: -6px 6px -6px 4px;
+		--arm: 14px;
+		border: 2px solid var(--ps-orange-500);
+		border-radius: 4px;
+		-webkit-mask:
+			conic-gradient(at var(--arm) var(--arm), transparent 75%, #000 0) 0 0 / calc(100% - var(--arm))
+			calc(100% - var(--arm));
+		mask:
+			conic-gradient(at var(--arm) var(--arm), transparent 75%, #000 0) 0 0 / calc(100% - var(--arm))
+			calc(100% - var(--arm));
+		pointer-events: none;
+	}
+	.kw {
+		color: var(--ps-violet-300);
+	}
+	.str {
+		color: #9fe3c4;
+	}
+	.com {
+		color: var(--ps-text-dim);
+	}
+	.catch__finding {
+		padding: var(--ps-space-4) var(--ps-space-5) var(--ps-space-5);
+		border: 1px solid var(--ps-orange-500);
+		border-top-width: 2px;
+		border-radius: 0 0 var(--ps-radius-lg) var(--ps-radius-lg);
+		background: var(--ps-ink-850);
+	}
+	.catch__meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--ps-space-2) var(--ps-space-4);
+		align-items: baseline;
+		margin: 0;
+		font-size: 0.86rem;
+		color: var(--ps-text-dim);
+	}
+	.sev {
+		font-weight: 800;
+		color: var(--ps-orange-500);
+	}
+	.catch__rule {
+		font-family: var(--ps-font-mono);
+		color: var(--ps-text);
+	}
+	.catch__title {
+		margin: var(--ps-space-2) 0 0;
+		font-family: var(--ps-font-display);
+		font-size: 1.2rem;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		line-height: 1.25;
+	}
+	.catch__msg {
+		margin: var(--ps-space-2) 0 0;
+		color: var(--ps-text-muted);
+		font-size: 0.95rem;
+	}
+	.catch__cap {
+		margin-top: var(--ps-space-3);
+		font-size: 0.84rem;
+		color: var(--ps-text-dim);
+	}
+	@media (max-width: 1000px) {
+		.hero__layout {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		h1 {
+			max-width: 14ch;
+		}
+	}
+
+	/* Missing checks */
+	.section--tight {
+		padding-top: clamp(3rem, 6vw, 5rem);
+		border-top: 1px solid var(--ps-ink-700);
+	}
+	.missing__head {
+		display: grid;
+		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6) var(--ps-space-8);
+		align-items: end;
+	}
+	.missing__head .section-title {
+		margin: 0;
+	}
+	.missing {
+		list-style: none;
+		margin: var(--ps-space-8) 0 0;
+		padding: 0;
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: var(--ps-space-6);
+	}
+	.missing li {
+		border-top: 1px solid var(--ps-ink-600);
+		padding-top: var(--ps-space-5);
+		min-width: 0;
+	}
+	.missing pre {
+		margin: 0;
+		padding: var(--ps-space-3) var(--ps-space-4);
+		background: var(--ps-ink-950);
+		border: 1px solid var(--ps-ink-700);
+		border-radius: var(--ps-radius-sm);
+		font-size: 0.8rem;
+		color: #d6daea;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.missing__gap {
+		margin: var(--ps-space-4) 0 var(--ps-space-2);
+		font-family: var(--ps-font-display);
+		font-size: 1.2rem;
+		font-weight: 600;
+		line-height: 1.3;
+		letter-spacing: -0.012em;
+	}
+	.missing__cite {
+		margin: 0;
+		font-size: 0.84rem;
+		color: var(--ps-text-dim);
+	}
+	.missing__cite code {
+		color: var(--ps-text-muted);
+	}
+	@media (max-width: 900px) {
+		.missing__head,
+		.missing {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Checks */
+	.checks__head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6) var(--ps-space-8);
+		align-items: end;
+	}
+	.checks__head .section-title {
+		margin: 0;
+	}
+	.checks {
+		margin-top: var(--ps-space-8);
+		border-top: 1px solid var(--ps-ink-600);
+	}
+	.check {
+		display: grid;
+		grid-template-columns: minmax(0, 18rem) 6rem minmax(0, 1fr);
+		gap: var(--ps-space-2) var(--ps-space-6);
+		align-items: baseline;
+		padding: var(--ps-space-5) 0;
+		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	.check h3 {
+		margin: 0;
+		font-size: clamp(1.35rem, 2.2vw, 1.75rem);
+		letter-spacing: -0.02em;
+		line-height: 1.1;
+	}
+	.check h3 a {
+		color: var(--ps-text);
+		transition: color 0.15s var(--ps-ease-out);
+	}
+	.check h3 a:hover {
+		color: var(--ps-violet-300);
+	}
+	.check__count {
+		margin: 0;
+		color: var(--ps-text-dim);
+		font-variant-numeric: tabular-nums;
+		font-size: 0.92rem;
+	}
+	.check ul {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--ps-space-1) var(--ps-space-6);
+		color: var(--ps-text-muted);
+		font-size: 0.97rem;
+	}
+	@media (max-width: 900px) {
+		.checks__head,
+		.check {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	@media (max-width: 560px) {
+		.check ul {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Agents */
+	.agents__head {
+		display: grid;
+		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6) var(--ps-space-8);
+		align-items: end;
+	}
+	.agents__head .section-title {
+		margin: 0;
+	}
+	.delta {
+		margin: var(--ps-space-8) 0 0;
+	}
+	.delta__scroll {
+		overflow-x: auto;
+		border-top: 2px solid var(--ps-text);
+	}
+	.delta table {
+		width: 100%;
+		min-width: 860px;
+		border-collapse: collapse;
+		font-size: 0.95rem;
+	}
+	.delta th,
+	.delta td {
+		text-align: left;
+		vertical-align: top;
+		padding: var(--ps-space-4) var(--ps-space-5) var(--ps-space-4) 0;
+		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	.delta thead th {
+		font-size: 0.88rem;
+		font-weight: 700;
+		color: var(--ps-text-dim);
+	}
+	.delta tbody th {
+		font-family: var(--ps-font-display);
+		font-size: 1.1rem;
+		font-weight: 700;
+		white-space: nowrap;
+	}
+	.delta td {
+		color: var(--ps-text-muted);
+	}
+	.delta td.delta__risk {
+		color: var(--ps-orange-300);
+	}
+	.delta figcaption {
+		margin-top: var(--ps-space-4);
+		font-size: 0.9rem;
+		color: var(--ps-text-dim);
+	}
+	@media (max-width: 900px) {
+		.agents__head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Goldfish */
+	.goldfish {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-8);
+		align-items: start;
+	}
+	.goldfish__stat {
+		margin: var(--ps-space-5) 0 var(--ps-space-6);
+		color: var(--ps-text);
+		max-width: 52ch;
+	}
+	.gf {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		counter-reset: gf;
+		border-left: 1px solid var(--ps-ink-500);
+	}
+	.gf li {
+		position: relative;
+		padding: 0 0 var(--ps-space-6) var(--ps-space-6);
+	}
+	.gf li::before {
+		content: '';
+		position: absolute;
+		left: -6px;
+		top: 0.45rem;
+		width: 11px;
+		height: 11px;
+		border-radius: 50%;
+		background: var(--ps-ink-850);
+		border: 2px solid var(--ps-violet-500);
+	}
+	.gf li.gf__verdict::before {
+		background: var(--ps-orange-500);
+		border-color: var(--ps-orange-500);
+	}
+	.gf li:last-child {
+		padding-bottom: 0;
+	}
+	.gf p {
+		margin: 0;
+		color: var(--ps-text-muted);
+	}
+	.gf p.gf__who {
+		font-size: 0.88rem;
+		color: var(--ps-text-dim);
+	}
+	.gf p.gf__what {
+		margin: 0.15rem 0 var(--ps-space-2);
+		font-family: var(--ps-font-display);
+		font-size: 1.45rem;
+		font-weight: 700;
+		letter-spacing: -0.02em;
+		color: var(--ps-text);
+	}
+	.gf__verdict p.gf__what {
+		color: var(--ps-orange-500);
+	}
+	@media (max-width: 900px) {
+		.goldfish {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Tour */
+	.tour-wrap {
+		margin-top: var(--ps-space-7);
+	}
+
+	/* Workflow */
+	.workflow {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-8);
+		align-items: start;
+	}
+	.assistants {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		font-family: var(--ps-font-display);
+		font-size: clamp(1.4rem, 2.4vw, 1.9rem);
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		line-height: 1.25;
+		color: var(--ps-text-muted);
+	}
+	.workflow__lede {
+		margin: var(--ps-space-6) 0 var(--ps-space-5);
+		color: var(--ps-text-muted);
+		max-width: 52ch;
+	}
+	.formats {
+		margin: 0;
+		border-top: 1px solid var(--ps-ink-600);
+	}
+	.formats > div {
+		display: grid;
+		grid-template-columns: 10.5rem minmax(0, 1fr);
+		gap: var(--ps-space-4);
+		padding: var(--ps-space-3) 0;
+		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	.formats dt code {
+		color: var(--ps-violet-300);
+		font-size: 0.86rem;
+	}
+	.formats dd {
+		margin: 0;
+		color: var(--ps-text-muted);
+		font-size: 0.95rem;
+	}
+	.code {
+		margin: 0;
+		border: 1px solid var(--ps-ink-600);
+		border-radius: var(--ps-radius);
+		background: var(--ps-ink-950);
+		overflow: hidden;
+	}
+	.code figcaption {
+		padding: 0.7rem 1.1rem;
+		border-bottom: 1px solid var(--ps-ink-700);
+		font-family: var(--ps-font-mono);
+		font-size: 0.8rem;
+		color: var(--ps-text-dim);
+	}
+	.code pre {
+		margin: 0;
+		padding: var(--ps-space-4) 1.1rem;
+		font-size: 0.86rem;
+		line-height: 1.7;
+		color: #d6daea;
+		overflow-x: auto;
+	}
+	.code .k {
+		color: var(--ps-violet-300);
+	}
+	.code .v {
+		color: var(--ps-orange-400);
+	}
+	@media (max-width: 900px) {
+		.workflow {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	@media (max-width: 520px) {
+		.formats > div {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 0;
+		}
+	}
+
+	/* Trust and proof */
+	.trust__head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: var(--ps-space-6) var(--ps-space-8);
+		align-items: end;
+	}
+	.trust__head .section-title {
+		margin: 0;
+	}
+	.trust {
+		margin: var(--ps-space-8) 0 0;
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0 var(--ps-space-6);
+	}
+	.trust > div {
+		padding: var(--ps-space-5) 0;
+		border-top: 1px solid var(--ps-paper-line);
+	}
+	.trust dt {
+		font-family: var(--ps-font-display);
+		font-size: 1.3rem;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+	}
+	.trust dd {
+		margin: var(--ps-space-1) 0 0;
+		color: var(--ps-paper-muted);
+	}
+	.proof {
+		margin-top: var(--ps-space-8);
+		padding-top: var(--ps-space-6);
+		border-top: 2px solid var(--ps-paper-ink);
+		display: grid;
+		grid-template-columns: minmax(0, 14rem) minmax(0, 1fr) auto;
+		gap: var(--ps-space-5) var(--ps-space-6);
+		align-items: start;
+	}
+	.proof h3 {
+		margin: 0;
+		font-size: 1.3rem;
+		letter-spacing: -0.015em;
+	}
+	.proof__facts {
+		margin: 0;
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: var(--ps-space-5);
+	}
+	.proof__facts dt {
+		font-family: var(--ps-font-display);
+		font-size: clamp(2rem, 3.6vw, 2.8rem);
+		font-weight: 700;
+		letter-spacing: -0.035em;
+		line-height: 1;
+		font-variant-numeric: tabular-nums;
+	}
+	.proof__facts dd {
+		margin: var(--ps-space-2) 0 0;
+		color: var(--ps-paper-muted);
+		font-size: 0.93rem;
+	}
+	@media (max-width: 1000px) {
+		.proof {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	@media (max-width: 900px) {
+		.trust__head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.trust {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+	@media (max-width: 600px) {
+		.trust,
+		.proof__facts {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Final */
+	.final__layout {
+		display: grid;
+		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+		gap: var(--ps-space-8);
+		align-items: start;
+	}
+	.final__cta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--ps-space-3);
+		margin-top: var(--ps-space-6);
+	}
+	.permit {
+		padding-top: var(--ps-space-5);
+		border-top: 1px solid var(--ps-ink-600);
+	}
+	.permit h3 {
+		margin: 0 0 var(--ps-space-3);
+		font-size: 1.3rem;
+		letter-spacing: -0.015em;
+		line-height: 1.25;
+	}
+	.permit p {
+		margin: 0 0 var(--ps-space-4);
+		color: var(--ps-text-muted);
+	}
+	.permit > a {
+		font-weight: 700;
+		text-decoration: underline;
+	}
+	@media (max-width: 900px) {
+		.final__layout {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+</style>

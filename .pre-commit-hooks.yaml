@@ -1,0 +1,7 @@
+- id: permiscope
+  name: permiscope
+  description: Review authentication, authorization, and agent/MCP access risks
+  entry: permiscope scan . --fail-on high --min-confidence high --format terminal
+  language: python
+  pass_filenames: false
+  always_run: false

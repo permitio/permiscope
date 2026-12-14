@@ -1,0 +1,74 @@
+---
+title: Compliance relevance
+description: How Permiscope relates code-level access-control findings to SOC 2, ISO 27001, NIST, HIPAA, PCI DSS, GDPR, CCPA, and AI frameworks, with evidence statuses instead of compliance claims.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Frameworks from '../../../../components/docs/Frameworks.astro';
+
+Auditors and security teams want to know what a finding means for the controls they report on. Permiscope maps findings and positive evidence to framework controls, and labels each control with an evidence status.
+
+<Aside type="caution" title="Not a compliance assessment">
+A code review never establishes SOC 2, ISO 27001, HIPAA, PCI DSS, or GDPR compliance. Those outcomes depend on scope, written policies, how controls operate over time, and an independent assessor. Permiscope reports **relevance and evidence**, never a conclusion about your organization.
+</Aside>
+
+## Evidence statuses
+
+Every control row gets exactly one status:
+
+| Status | Meaning |
+|---|---|
+| **Potential gap** | An open finding on a related topic suggests the technical side of the control may not hold. "Potential", because a gateway, row-level security, or identity provider policy outside the repository may compensate. |
+| **Supported by observed evidence** | The repository shows code-level evidence for the technical side of the control, and no open finding contradicts it. Always marked "code-level only". |
+| **Not verifiable from repository** | The control depends on process, configuration, or runtime behavior, or the repository shows nothing either way. |
+| **Not applicable / scope-dependent** | Whether the control applies depends on facts the repository can't establish, such as whether the system handles ePHI or cardholder data. |
+
+The engine applies them in order: an open finding gives **Potential gap**; otherwise positive evidence gives **Supported by observed evidence**; otherwise the control is **Not verifiable from repository**. Absence of findings is never treated as positive evidence.
+
+## Frameworks
+
+<Frameworks />
+
+ASVS 5.0, OWASP API Security Top 10 2023, OWASP Top 10 for Agentic Applications 2026, OWASP Top 10 for LLM Applications 2025, CWE, and relevant RFCs are cited per rule rather than as control rows. See the [rule catalog](/docs/reference/rules/).
+
+## How the mapping works
+
+```text
+finding ──declares──▶ topics ──▶ (framework, control) ──status rules──▶ assessment
+signals + entrypoint classification ──positive evidence──▶ (framework, control)
+```
+
+Rules declare **topics** such as `access-control`, `privileged-access`, `identity-assertion`, `session`, `credentials`, `logging`, `agent-oversight`, and `agent-identity`. One table in the engine maps topics to controls, so an auditor reviews a single mapping instead of a control list on every rule. For example:
+
+| Topic | Example rules | Example controls |
+|---|---|---|
+| `access-control` | `PSC-AUTHZ-001`, `PSC-AUTHZ-002`, `PSC-AGENT-004` | SOC 2 CC6.1 · ISO 27001 5.15, 8.3 · NIST CSF PR.AA-05 · HIPAA 164.312(a)(1) · PCI DSS 7.2.1 · GDPR Art. 25, Art. 32 |
+| `identity-assertion` | `PSC-AUTHN-001`, `PSC-AUTHN-010`, `PSC-MCP-003` | SOC 2 CC6.1 · ISO 27001 8.5 · NIST CSF PR.AA-04 · HIPAA 164.312(d) |
+| `logging` | `PSC-LIFE-003` | SOC 2 CC7.2 · ISO 27001 8.15 · HIPAA 164.312(b) · PCI DSS Req 10 |
+| `agent-oversight` | `PSC-AGENT-001`, `PSC-AGENT-005`, `PSC-AGENT-006` | EU AI Act Art. 14 · NIST AI RMF GOVERN, MANAGE |
+
+## Capability is not operation
+
+Code shows that a mechanism exists. It doesn't show that it is deployed, configured, operated, or reviewed.
+
+| Seen in code | Needs evidence beyond the repository |
+|---|---|
+| Audit-log calls on login, denial, and role change | Retention, monitoring, alerting, tamper resistance, review |
+| An MFA library or OTP endpoint | MFA enforced for every user who needs it |
+| A role model and role checks | Correct role assignment and periodic access reviews |
+| Authorization tests | CI runs them on every change, and failures block merges |
+| Session and token lifetime constants | The values deployed in production or set in the identity provider |
+| Approval gates on agent tools | Approvers are assigned and actually review |
+
+## After verification
+
+Engine statuses are computed before anyone verifies the findings. The skill asks your assistant to recompute them:
+
+- If every finding behind a gap is **dismissed**, recompute without them and list the dismissed rule ids.
+- If findings are **needs-runtime**, keep the gap and name the runtime check that would settle it.
+- If the team confirms the system is out of scope (no ePHI, no cardholder data), mark the row **Not applicable / scope-dependent** and record who confirmed it.
+- Never upgrade a row to **Supported** just because findings are absent.
+
+Permiscope's own test suite fails if generated compliance rationale says "compliant" or "certified", or if the skill's guidance makes an affirmative compliance claim.
+
+For healthcare and privacy specifics, including HIPAA minimum necessary, GDPR Article 9, SMART on FHIR scopes, and break-glass access, see [Healthcare and privacy](/docs/guides/healthcare-privacy/).

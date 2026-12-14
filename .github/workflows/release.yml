@@ -1,0 +1,208 @@
+name: Release
+
+# Push a tag such as v0.3.1 after `make version V=0.3.1` is merged. See RELEASING.md.
+#
+# The files are built once, from the tagged commit, with the tools in uv.lock. Every later job publishes or checks those
+# same files and stops when a checksum differs. Nothing is restored from a cache.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+# One release at a time, and a release that started always finishes.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          checksum: a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5 # uv 0.13.9, x86_64 Linux
+          enable-cache: false
+      - name: The tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: The tag matches the code, CHANGELOG.md, and the documented pins
+        run: python scripts/set_version.py --check "$GITHUB_REF_NAME"
+      - name: Unit tests and example evaluation
+        run: |
+          python -W error -m unittest discover -s tests -t .
+          python tests/eval_examples.py
+      - name: Build the sdist and wheel
+        run: uv run --locked python -m build --no-isolation --outdir dist
+      - name: Check the metadata PyPI will render
+        run: uv run --locked twine check --strict dist/*
+      # Gemini CLI installs a release from the asset named for the user's platform, and needs
+      # gemini-extension.json at the archive root. Kept out of dist/, which the pypi job uploads whole.
+      - name: Package the plugin folder for Gemini CLI
+        run: make plugin-archives PLUGIN_DIST=plugin-dist
+      - name: The files hold what they should
+        run: python .github/scripts/check_dist.py dist plugin-dist
+      - name: Collect the release's files and their checksums
+        run: |
+          mkdir release-assets
+          cp dist/* plugin-dist/* release-assets/
+          cd release-assets
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    name: attest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      artifact-metadata: write # the attestation's storage record
+      attestations: write # the attestation
+      id-token: write # the certificate that signs it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+      # A private repository needs GitHub Enterprise Cloud for attestations.
+      - name: Attest build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+  github-release:
+    name: github-release
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Draft the release with this version's CHANGELOG.md section
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 scripts/set_version.py --notes "${TAG#v}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" release-assets/* --draft --verify-tag --title "Permiscope ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Publish it if GitHub stored the files that were built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --dir "$RUNNER_TEMP/stored"
+          diff -r release-assets "$RUNNER_TEMP/stored"
+          gh release edit "$TAG" --draft=false --latest
+
+  verify:
+    name: verify
+    needs: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      attestations: read # gh attestation verify
+      contents: read # the release
+    steps:
+      - name: The published files match their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --dir release
+          cd release
+          sha256sum --check --strict SHA256SUMS
+      - name: Their provenance names this workflow
+        if: github.event.repository.visibility == 'public'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for file in release/*; do
+            gh attestation verify "$file" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+          done
+      - name: The wheel installs and is this version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --no-index release/*.whl
+          test "$("$RUNNER_TEMP/venv/bin/permiscope" --version)" = "permiscope ${TAG#v}"
+
+  pypi:
+    name: pypi
+    needs: verify
+    # A private repository must not publish the sdist. Publish only after the repository is public.
+    if: vars.PUBLISH_PYPI == 'true' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/permiscope/
+    permissions:
+      id-token: write # PyPI's trusted publishing and the attestations
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  verify-pypi:
+    name: verify-pypi
+    needs: pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # gh release download
+    steps:
+      - name: PyPI serves the release's wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --pattern "*.whl" --dir release
+          for _ in $(seq 20); do
+            python3 -m pip download --quiet --no-deps --only-binary :all: --dest pypi "permiscope==${TAG#v}" && break
+            sleep 15
+          done
+          cmp pypi/*.whl release/*.whl

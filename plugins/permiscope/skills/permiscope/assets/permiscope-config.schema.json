@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/permitio/permiscope/main/plugins/permiscope/skills/permiscope/assets/permiscope-config.schema.json",
+  "title": "Permiscope configuration (.permiscope.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "exclude": {
+      "description": "Glob patterns of files to skip, in addition to .gitignore.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "ignore": {
+      "description": "Reviewed suppressions. Each entry needs a reason and a rule, a path glob, or both.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason"],
+        "anyOf": [{ "required": ["rule"] }, { "required": ["path"] }],
+        "properties": {
+          "rule": {
+            "description": "A rule ID such as PSC-AUTHZ-001, or a glob such as PSC-AUTHN-*.",
+            "type": "string",
+            "pattern": "^[Pp][Ss][Cc]-[A-Za-z*?]+(-[0-9*?]+)?$"
+          },
+          "path": { "type": "string", "pattern": "\\S" },
+          "reason": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        }
+      }
+    },
+    "public_paths": {
+      "description": "Route paths that are intentionally unauthenticated, such as health checks.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "auth_middleware": {
+      "description": "Project-specific function or middleware names that enforce authentication.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "authz_functions": {
+      "description": "Project-specific function names that enforce authorization.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "max_file_bytes": {
+      "description": "Files larger than this are skipped and listed in coverage.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 1000000
+    }
+  }
+}
