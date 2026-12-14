@@ -687,7 +687,7 @@ wheels = [
 ]
 
 [[package]]
-name = "permiscope"
+name = "permit-permiscope"
 version = "0.4.2"
 source = { virtual = "." }
 

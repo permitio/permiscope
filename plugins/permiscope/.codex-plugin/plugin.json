@@ -3,7 +3,7 @@
   "version": "0.4.2",
   "description": "Permiscope by Permit.io: review authentication, authorization, tenant isolation, and AI agent and MCP access in your codebase.",
   "author": { "name": "Permit.io", "email": "support@permit.io", "url": "https://www.permit.io" },
-  "homepage": "https://github.com/permitio/permiscope",
+  "homepage": "https://permiscope.permit.io",
   "repository": "https://github.com/permitio/permiscope",
   "license": "Apache-2.0",
   "skills": "./skills/",
@@ -14,14 +14,14 @@
     "developerName": "Permit.io",
     "category": "Coding",
     "capabilities": ["Read"],
-    "websiteURL": "https://github.com/permitio/permiscope",
-    "privacyPolicyURL": "https://github.com/permitio/permiscope/blob/main/docs/privacy.md",
+    "websiteURL": "https://permiscope.permit.io",
+    "privacyPolicyURL": "https://permiscope.permit.io/docs/project/privacy/",
     "defaultPrompt": [
       "Review this app's auth with Permiscope",
       "Are my MCP and agent tools safe to expose?",
       "Find IDOR and tenant isolation bugs"
     ],
-    "brandColor": "#7C5CFF",
+    "brandColor": "#875CFF",
     "composerIcon": "./assets/permiscope-icon.svg",
     "logo": "./assets/permiscope-icon.svg"
   }

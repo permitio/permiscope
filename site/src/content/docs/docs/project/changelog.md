@@ -13,6 +13,11 @@ description: "Release notes for Permiscope by Permit.io."
 - The landing page is rebuilt around a real finding from `examples/vulnerable-express-api`, and the docs, README banner, diagram, and social images use the new identity in light and dark themes
 - The font license notice moved from the site footer to a new Credits and licenses page, linked from the footer
 
+### Packaging and listings
+
+- The Python package will be published on PyPI as `permit-permiscope`, because the name `permiscope` there belongs to an unrelated project. The command it installs is still `permiscope`
+- Plugin manifests, the Codex listing, and the package metadata link to the site at `https://permiscope.permit.io`, and the Codex listing uses Permit.io's violet
+
 ### Auth Design mode
 
 - New skill mode for designing authentication and authorization, not only reviewing it: a requirements interview, an authentication architecture per principal and client, the smallest authorization model that fits (RBAC, tenant-scoped RBAC, ReBAC, ABAC, agent delegation), an enforcement architecture, and a merge-sized implementation plan with tests and the `PSC-…` rules that guard each decision. It grounds the design in `discover` and `scan` output when there is a repository

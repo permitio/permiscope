@@ -4,6 +4,15 @@ The plan for getting Permiscope by Permit.io listed wherever developers look for
 
 Nearly everything here waits on the repository being public ([`going-public.md`](going-public.md)).
 
+## Status on 2026-12-14
+
+The repository was recreated on 2026-12-14 and is still internal, with no tag or release. Permit decided to keep it private for now: prepare every listing and run Anthropic's validator, which reads private repositories, and go live only after the switch.
+
+- **Name clash.** An unrelated project ("Permiscope", a governance sidecar) owns `permiscope` on PyPI (since 2026-12-01) and on npm (since 2026-02-02). Our PyPI distribution is `permit-permiscope`; the command it installs is still `permiscope`. Nothing here publishes to npm: `npx skills add` installs the skill from GitHub.
+- **Rechecked:** Anthropic's portal steps and private-repository rules, OpenAI's skills-only package rules, and Cursor's manual review queue still match what is written below.
+- **The site is live** at `https://permiscope.permit.io`, so every manifest's `homepage`, the Codex `websiteURL`, and the Codex `privacyPolicyURL` point at it now.
+
+
 ## Summary
 
 | Wave | When | Targets | Effort |
@@ -53,10 +62,10 @@ Write the copy once and reuse it. Every field respects the [naming rules](../../
 | Category | Developer Tools; Security where offered | All |
 | Icon | `plugins/permiscope/assets/permiscope-icon.svg` (square, 64 by 64 view box) and `permiscope-icon.png` (512 by 512) | All |
 | Screenshots | `assets/screens/report-summary-{light,dark}.png`; Product Hunt also needs 1270 by 760 | Directories, Product Hunt |
-| Privacy policy | The site's privacy page, or [`docs/privacy.md`](../privacy.md) until the site is live | OpenAI, Kiro, Anthropic data-handling answers |
+| Privacy policy | `https://permiscope.permit.io/docs/project/privacy/` | OpenAI, Kiro, Anthropic data-handling answers |
 | Support | [`SUPPORT.md`](../../SUPPORT.md) and `support@permit.io` | OpenAI, Kiro |
 
-When the site is live, point `homepage` in every plugin manifest and `websiteURL` in `.codex-plugin/plugin.json` at it instead of the GitHub repository.
+`homepage` in every plugin manifest and `websiteURL` in `.codex-plugin/plugin.json` point at the site.
 
 ### Accounts
 
@@ -75,7 +84,7 @@ When the site is live, point `homepage` in every plugin manifest and `websiteURL
 
 **Gemini CLI gallery.** Add the topic `gemini-cli-extension`. The crawler picks up tagged repositories daily; see the caveat under wave 0. Users install with `gemini extensions install https://github.com/permitio/permiscope`, which downloads the release's plugin archive.
 
-**PyPI.** `permiscope` was unregistered on 2026-11-18, and a pending trusted publisher doesn't reserve the name ([PyPI docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)), so publish on the first release after the switch.
+**PyPI.** `permit-permiscope` was unregistered on 2026-12-14 (`permiscope` is taken; see the status above). A pending trusted publisher doesn't reserve the name ([PyPI docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)), so publish on the first release after the switch.
 
 **GitHub Marketplace.** On the first public release, tick "Publish this release to the GitHub Marketplace", with Security as the primary category and Code quality second. The name "Permiscope by Permit.io" is free, `shield` and `purple` are valid branding, and repositories with other content and workflows are listed today ([publishing docs](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace)). Tick it again on every release.
 
@@ -194,8 +203,9 @@ Permiscope has no telemetry and will keep it that way, so measure from the outsi
 | `plugins/permiscope/` and marketplaces that point at it | Done |
 | `plugin.json` (Agent Plugins 1.0) | Done |
 | `gemini-extension.json` and the release's plugin archives | Done |
-| Plugin `homepage` and Codex `websiteURL` on the site | To do, when the site is live |
-| Topics, including `agent-skills`, `claude-code-plugin`, `codex-plugin`, `cursor-plugin`, and `gemini-cli-extension` | Done while private; directories read them after the switch |
-| skills.sh badge, PyPI badge, `pipx install permiscope` | To do, wave 1 |
+| Plugin `homepage` and Codex `websiteURL` on the site | Done |
+| Topics, including `agent-skills`, `claude-code-plugin`, `codex-plugin`, `cursor-plugin`, and `gemini-cli-extension` | To do again: the recreated repository has no description or topics, and its homepage still points at the Vercel preview |
+| PyPI distribution renamed to `permit-permiscope` | Done |
+| skills.sh badge, PyPI badge, `pipx install permit-permiscope` | To do, wave 1 |
 | Installation docs for VS Code, Gemini CLI, Kiro, and Junie | To do, after testing each |
 | Pin third-party Actions to commit SHAs | Optional; awesome-codex-plugins scores it |
