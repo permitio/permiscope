@@ -176,6 +176,34 @@ def _js_only_routes(f: Any, offset: int, close: int) -> bool:
     return compared and all(_JS_TRUTH.match(r) for r in _JS_RETURN.findall(f.skel, start, end))
 
 
+_JS_READS_TIME = re.compile(r"\s*(?:as\s+[\w<>\[\].| ]+\)\s*)?[?!]?\s*\.\s*(?:exp|iat|nbf)\b(?!\s*=(?!=))")
+# The decoded value itself is tested, not one of its claims: `!claims`, `if (claims)`, `typeof claims`, `claims && ...`.
+_JS_PRESENCE_BEFORE = re.compile(r"(?:!|\btypeof\s|\bif\s*\()\s*$")
+_JS_PRESENCE_AFTER = re.compile(r"\s*(?:&&|[!=]==?\s*(?:null|undefined)\b)")
+
+
+def _js_only_times(f: Any, offset: int, close: int) -> bool:
+    """Only the token's times are read, which is how a client decides when to renew a token it holds."""
+    if _PROVES.search(js_function_name(f, offset)):
+        return False
+    if _JS_READS_TIME.match(f.skel, close + 1):
+        return True
+    before = f.skel[max(0, offset - 200):offset]
+    picked = re.search(r"\{([^{}]*)\}\s*(?::[^=\n]+)?=\s*\(?$", before)
+    if picked:
+        return {part.split(":")[0].split("=")[0].strip() for part in picked.group(1).split(",") if part.strip()} <= _TIME_CLAIMS
+    var = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*\(?$", before)
+    reads = False
+    for use in named_between(_JS_NAME, f.skel, var.group(1), close, js_scopes(f, offset)[0][1]) if var else ():
+        if _JS_READS_TIME.match(f.skel, use.end()):
+            reads = True
+        elif not _JS_PRESENCE_AFTER.match(f.skel, use.end()) and (
+                not _JS_PRESENCE_BEFORE.search(f.skel[max(0, use.start() - 20):use.start()])
+                or re.match(r"\s*[?!]?\s*[.\[]", f.skel[use.end():use.end() + 20])):
+            return False
+    return reads
+
+
 def _js_decodes(f: Any) -> Iterator[Tuple[int, int, List[str]]]:
     """Calls that read a JWT's claims without checking its signature: ``(offset, closing bracket, arguments)``."""
     for m, o, c in lexer.iter_calls(f.skel, jsonwebtoken_call(f, "decode")):
@@ -223,6 +251,8 @@ def _py_verified_decode_nearby(mod: Any, node: ast.Call) -> bool:
 
 # Claims that say who issued a token and for whom. Read unverified, they can choose the verifier.
 _ROUTING_CLAIMS = {"iss", "aud", "azp", "kid", "alg", "typ"}
+# Claims that say how long a token lasts. A client reads them from a token it holds to know when to renew it.
+_TIME_CLAIMS = {"exp", "iat", "nbf"}
 # A function of such a name gives its answer as proof, so what it reads unverified is not only routing.
 _PROVES = re.compile(r"(?i)verif|valid|authenti|authori[sz]|allow|permit|trust|log_?in|signed")
 _VERIFIES = re.compile(r"(?i)^(?!.*(?:unverif|skip|disable|format|schema|syntax|length))"
@@ -364,6 +394,15 @@ def _py_only_routes(mod: Any, call: ast.Call) -> bool:
     return bool(flows) and all(how == "compared" and claim in _ROUTING_CLAIMS for how, claim in flows)
 
 
+def _py_only_times(mod: Any, call: ast.Call) -> bool:
+    """Only the token's times are read, which is how a client decides when to renew a token it holds."""
+    fn = py_function_at(mod, call.lineno)
+    if fn is None or _PROVES.search(fn.name):
+        return False
+    flows = _claim_flows(mod, fn, call)
+    return bool(flows) and all(claim in _TIME_CLAIMS for _, claim in flows)
+
+
 def _py_verified_after(mod: Any, call: ast.Call) -> bool:
     """The claims choose a key or an environment, and then something verifies the same token."""
     fn = py_function_at(mod, call.lineno)
@@ -379,10 +418,11 @@ def _py_verified_after(mod: Any, call: ast.Call) -> bool:
 
 @rule(M001)
 def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
-    def peek(path: str, line: int) -> Finding:
-        return ctx.finding(M001, path, line,
-                           "The token is decoded without verification to compare its issuer or audience. That can choose who "
-                           "verifies it, but it proves nothing about the caller.", confidence="low", severity="low",
+    def peek(path: str, line: int, times: bool) -> Finding:
+        read = ("to read when it expires. That can tell a client when to renew a token it holds" if times else
+                "to compare its issuer or audience. That can choose who verifies it")
+        return ctx.finding(M001, path, line, f"The token is decoded without verification {read}, but it proves nothing about "
+                           "the caller.", confidence="low", severity="low",
                            assumptions=["Assumes the token is verified before anything trusts it."])
 
     for f in js_files(ctx):
@@ -391,8 +431,9 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             if _js_reads_header_only(f, offset, close) or _js_verifies_elsewhere(f, offset, args[0] if args else ""):
                 continue
             line = f.line(offset)
-            if _js_only_routes(f, offset, close):
-                yield peek(f.path, line)
+            times = _js_only_times(f, offset, close)
+            if times or _js_only_routes(f, offset, close):
+                yield peek(f.path, line, times)
                 continue
             yield ctx.finding(
                 M001, f.path, line,
@@ -415,8 +456,9 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             continue
         if _py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node):
             continue
-        if _py_only_routes(mod, node):
-            yield peek(mod.path, line)
+        times = _py_only_times(mod, node)
+        if times or _py_only_routes(mod, node):
+            yield peek(mod.path, line, times)
             continue
         yield ctx.finding(M001, mod.path, line, f"{message}, so any client can forge the token's claims." if message else
                           "Claims are read with `get_unverified_claims` and no verified decode follows in this function.",

@@ -1121,6 +1121,41 @@ class AuthnRules(unittest.TestCase):
                 found = [f.severity for f in hits(self._scan({"src/auth.js": head + source}), "PSC-AUTHN-001")]
                 self.assertEqual(["low"] if peek else ["critical"], found)
 
+    def test_reading_when_a_held_token_expires_is_not_critical(self):
+        py, js = "import time\nimport jwt\nUNVERIFIED = {'verify_signature': False}\n", "import { decodeJwt } from 'jose';\nimport jwt from 'jsonwebtoken';\n"
+        for path, source, peek in (
+            ("a.py", "def expired(self) -> bool:\n    return jwt.decode(self.token, options=UNVERIFIED)['exp'] < time.time() + 30\n", True),
+            ("a.py", "def expired(token):\n    payload = jwt.decode(token, options=UNVERIFIED)\n    return payload['exp'] < time.time()\n", True),
+            ("a.py", "def load(self, token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    self.expires_at = claims['exp']\n"
+             "    self.issued_at = claims.get('iat', 0)\n", True),
+            ("a.py", "def expiry(token):\n    return jwt.decode(token, options=UNVERIFIED)['exp']\n", True),
+            # The unverified expiry is the whole check.
+            ("a.py", "def is_valid(token):\n    return jwt.decode(token, options=UNVERIFIED)['exp'] > time.time()\n", False),
+            ("a.py", "def load(self, token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    self.expires_at = claims['exp']\n"
+             "    self.user = claims['sub']\n", False),
+            ("a.py", "def current(token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    if claims['exp'] < time.time():\n"
+             "        raise Expired()\n    return claims\n", False),
+            ("a.ts", "export function isExpired(token: string) {\n  const { exp } = decodeJwt(token);\n  return !exp || exp * 1000 < Date.now();\n}\n", True),
+            ("a.ts", "export const expiry = (t: string) => {\n  const { exp, iat: issued } = jwt.decode(t) as JwtPayload;\n  return [exp, issued];\n};\n", True),
+            ("a.ts", "export function expiresAt(t) {\n  return (jwt.decode(t) as JwtPayload)?.exp;\n}\n", True),
+            ("a.ts", "export function stale(t) {\n  const claims = jwt.decode(t);\n  if (!claims || typeof claims === 'string') return true;\n"
+             "  return claims.exp < now();\n}\n", True),
+            ("a.ts", "export function isValidToken(t) {\n  return jwt.decode(t).exp > now();\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const { exp, sub } = decodeJwt(t);\n  return exp > now() ? sub : null;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n  return claims.sub;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n  signIn(claims);\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.sub === OWNER) return claims.exp;\n"
+             "  return 0;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n"
+             "  return claims || null;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const { exp, ...claims } = decodeJwt(t);\n  return claims;\n}\n", False),
+        ):
+            with self.subTest(source=source):
+                found = hits(self._scan({path: (py if path == "a.py" else js) + source}), "PSC-AUTHN-001")
+                self.assertEqual(["low"] if peek else ["critical"], [f.severity for f in found])
+                if peek:
+                    self.assertIn("expires", found[0].message)
+
     def test_claims_read_to_choose_the_verifier(self):
         head = "from jose import jwt\n"
         for source, reported in (
