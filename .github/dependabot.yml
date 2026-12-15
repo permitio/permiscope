@@ -34,6 +34,10 @@ updates:
       prefix: deps
       prefix-development: deps-dev
     groups:
+      # First, as in the uv entry below.
+      lint-tools:
+        patterns: ["@astrojs/check", oxlint, typescript]
+        update-types: [minor, patch]
       minor-and-patch:
         update-types: [minor, patch]
       security:
