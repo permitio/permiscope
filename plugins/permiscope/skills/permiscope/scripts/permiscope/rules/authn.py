@@ -17,9 +17,11 @@ from ..signals import CAPABILITY_URL, CLIENT_DIRECTIVE, IDENTITY_TOKEN, WEBHOOK_
 from . import RuleMeta, ScanContext, rule
 from .common import (
     CONFIG_LANGS, JS, MEMBER_QUERY, PY, REQUEST_KINDS, first_between, found_between, imports, is_const, is_stub_handler,
-    js_args, js_body_start, js_files, js_function_name, js_names, js_same_flow, js_scopes, jsonwebtoken_call, last_named,
+    js_args, js_body_start, js_files, js_function_name, js_names, js_same_flow, js_scopes, js_set_elsewhere, jsonwebtoken_call,
+    last_named,
     named_between, openers, option_present, py_assigned, py_func_span, py_function_at, py_jwt_callee, py_modules,
 )
+from .tokens import _issues
 
 
 def _meta(n: int, title: str, kind: str, severity: str, topics: str, standards: str, summary: str,
@@ -1982,31 +1984,7 @@ _EXP_SET = re.compile(r"\bexp\s*[:=]|\bexpiresIn\b|['\"]exp['\"]")
 
 
 _ELSEWHERE = "The payload or options come from code that was not followed; it may set an expiry."
-
-
-_JS_ASSIGNED = re.compile(r"(?<![\w$.])([\w$]+)(?=\s*(?::[^=\n]{1,200})?=(?![=>])\s*(?:await\s+)?([^\s])([\w$.]*\s*\(?))")
-_JS_OBJECT = re.compile(r"\b(?:const|let|var)\s+([\w$]+)(?=\s*(?::[^=\n]{1,200})?=\s*\{)")
-
-
 _INLINE_EXP = re.compile(r"""['"]exp['"]\s*:|\bexp\s*(?::|[,}\s])""")
-
-
-def _js_set_elsewhere(f: Any, offset: int, args: List[str]) -> bool:
-    """The payload or the options are built by a call, or options are declared in another file."""
-    payload = args[0].strip() if args else ""
-    if re.match(r"(?:await\s+)?[\w$.]+\s*\(", payload):
-        return True
-    if "..." in payload and re.search(r"\.\.\.\s*(?:await\s+)?[\w$.]+\s*\(", payload):
-        return True
-    if re.fullmatch(r"[\w$]+", payload):
-        assigned = last_named(_JS_ASSIGNED, f.skel, payload, js_scopes(f, offset)[-1][0], offset)
-        if assigned and assigned.group(2) != "{" and assigned.group(3).endswith("("):
-            return True
-    options = args[2].strip() if len(args) > 2 else ""
-    if "..." in options:
-        return True
-    name = re.match(r"[A-Za-z_$][\w$]*", options)
-    return name is not None and last_named(_JS_OBJECT, f.skel, name.group(0), 0, len(f.skel)) is None
 
 
 @rule(M016)
@@ -2025,7 +2003,7 @@ def _authn_016(ctx: ScanContext) -> Iterator[Finding]:
                 if args and (re.fullmatch(r"\s*[\w$.]+\s*", args[0]) or "..." in args[0]):
                     if found_between(_EXP_SET, f.code, *js_scopes(f, m.start())[0]):
                         continue
-                yield finding(f.path, f.line(m.start()), "high" if len(args) < 3 else "medium", _js_set_elsewhere(f, m.start(), args))
+                yield finding(f.path, f.line(m.start()), "high" if len(args) < 3 else "medium", js_set_elsewhere(f, m.start(), args))
         if imports(f, "jose"):
             for m in _SIGNJWT.finditer(f.skel):
                 end = first_between(_JOSE_SIGN, f.skel, m.end(), len(f.skel))
@@ -2039,7 +2017,10 @@ def _authn_016(ctx: ScanContext) -> Iterator[Finding]:
                 if args and (re.fullmatch(r"\s*[\w$.]+\s*", args[0]) or "..." in args[0]):
                     if found_between(_EXP_SET, f.code, *js_scopes(f, m.start())[0]):
                         continue
-                yield finding(f.path, f.line(m.start()), "high", _js_set_elsewhere(f, m.start(), args))
+                yield finding(f.path, f.line(m.start()), "high", js_set_elsewhere(f, m.start(), args))
+    for issue in _issues(ctx)[0]:
+        if issue.lib in ("nestjs", "fastify", "hono") and (issue.no_exp or issue.exp_unknown):
+            yield finding(issue.path, issue.line, "high", issue.exp_unknown)
     for mod, lib, node in _py_jwt_calls(ctx, "encode"):
         payload = node.args[0] if node.args else _kw(node, "payload") or _kw(node, "claims")
         has_unpack = isinstance(payload, ast.Dict) and any(k is None for k in payload.keys)

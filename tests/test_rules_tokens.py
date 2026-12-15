@@ -169,6 +169,72 @@ class WordingTests(_Base):
         self.assertIn(readable, signed[0].message)
 
 
+class NoExpiryTests(_Base):
+    """Issuers whose lifetime is a module or plugin default, or a claim: what PSC-AUTHN-016 says about each."""
+
+    def found(self, files):
+        return [(f.confidence, bool(f.assumptions)) for f in hits(self.scan(files), "PSC-AUTHN-016")]
+
+    def test_nestjs(self):
+        service = ("import { JwtService } from '@nestjs/jwt';\nexport class AuthService {\n  constructor(private jwtService: JwtService) {}\n"
+                   "  async login(user) {\n    const payload = { sub: user.id };\n    return this.jwtService.signAsync(%s);\n  }\n}\n")
+        module = "import { JwtModule } from '@nestjs/jwt';\nexport const jwt = JwtModule.%s;\n"
+        never, unknown = [("high", False)], [("low", True)]
+        for options, call, expected in (
+            ("register({ secret: KEY })", "payload", never),
+            ("register({ secret: KEY })", "payload, { secret: KEY }", never),
+            ("registerAsync({ useFactory: () => ({ secret: process.env.KEY }) })", "payload", never),
+            ("register({ secret: KEY, signOptions: { algorithm: 'RS256' } })", "payload", never),
+            ("register({ secret: KEY, signOptions: { expiresIn: '15m' } })", "payload", []),
+            ("registerAsync({ useFactory: (c) => ({ secret: KEY, signOptions: { expiresIn: c.get('TTL') } }) })", "payload", []),
+            ("register({ secret: KEY })", "payload, { expiresIn: '15m' }", []),
+            ("register({ secret: KEY })", "{ ...payload, exp: inAnHour() }", []),
+            # What sets the lifetime was not read.
+            ("register({ secret: KEY, signOptions: options })", "payload", unknown),
+            ("register({ secret: KEY, ...shared })", "payload", unknown),
+            ("registerAsync({ useFactory: (c) => c.get('jwt') })", "payload", unknown),
+            ("registerAsync({ useClass: JwtConfig })", "payload", unknown),
+            ("register(jwtOptions)", "payload", unknown),
+            ("register({ secret: KEY })", "payload, options", unknown),
+            ("register({ secret: KEY })", "buildClaims(user)", unknown),
+        ):
+            with self.subTest(options=options, call=call):
+                self.assertEqual(expected, self.found({"src/auth.module.ts": module % options, "src/auth.service.ts": service % call}))
+        self.assertEqual(unknown, self.found({"src/auth.service.ts": service % "payload"}), "no module was found")
+        result = self.scan({"src/auth.module.ts": module % "register({ secret: KEY })", "src/auth.service.ts": service % "payload"})
+        self.assertIn("never expires", hits(result, "PSC-TOKEN-005")[0].message)
+
+    def test_fastify(self):
+        app = ("import fastifyJwt from '@fastify/jwt';\napp.register(fastifyJwt, %s);\n"
+               "app.post('/login', async (req, reply) => reply.send({ token: await reply.jwtSign(%s) }));\n")
+        for options, call, expected in (
+            ("{ secret: KEY }", "{ sub: user.id }", [("high", False)]),
+            ("{ secret: KEY, sign: { expiresIn: '15m' } }", "{ sub: user.id }", []),
+            ("{ secret: KEY }", "{ sub: user.id }, { expiresIn: '15m' }", []),
+            ("{ secret: KEY }", "{ sub: user.id }, { sign: { expiresIn: '15m' } }", []),
+            ("options", "{ sub: user.id }", [("low", True)]),
+            ("{ secret: KEY, sign: options }", "{ sub: user.id }", [("low", True)]),
+        ):
+            with self.subTest(options=options, call=call):
+                self.assertEqual(expected, self.found({"src/app.ts": app % (options, call)}))
+        plugin_default = hits(self.scan({"src/app.ts": app % ("{ secret: KEY, sign: { expiresIn: '30d' } }", "{ sub: user.id }")}), "PSC-TOKEN-002")
+        self.assertIn("30 days", plugin_default[0].message)
+
+    def test_hono(self):
+        for body, expected in (
+            ("return sign({ sub: user.id }, KEY);", [("high", False)]),
+            ("const payload = { sub: user.id };\n  return sign(payload, KEY);", [("high", False)]),
+            ("return sign({ sub: user.id, exp: now() + 900 }, KEY);", []),
+            ("const payload = { sub: user.id, exp: now() + 900 };\n  return sign(payload, KEY);", []),
+            ("const payload = { sub: user.id };\n  payload.exp = now() + 900;\n  return sign(payload, KEY);", []),
+            ("return sign(buildClaims(user), KEY);", [("low", True)]),
+            ("return sign({ sub: user.id, ...buildClaims(user) }, KEY);", [("low", True)]),
+        ):
+            with self.subTest(body=body):
+                source = f"import {{ sign }} from 'hono/jwt';\nexport async function issue(user) {{\n  {body}\n}}\n"
+                self.assertEqual(expected, self.found({"src/t.ts": source}))
+
+
 class LifetimeTests(_Base):
     def test_days_long_access_token(self):
         result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }")})

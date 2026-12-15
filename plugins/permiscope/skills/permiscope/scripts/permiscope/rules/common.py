@@ -284,6 +284,28 @@ def option_present(f: Any, args: List[str], idx: int, key: str) -> bool:
     return bool(re.fullmatch(r"\s*[\w$.]+\s*", text)) and found_between(re.compile(rf"\b{key}\b"), f.code, 0, len(f.code))
 
 
+_JS_ASSIGNED = re.compile(r"(?<![\w$.])([\w$]+)(?=\s*(?::[^=\n]{1,200})?=(?![=>])\s*(?:await\s+)?([^\s])([\w$.]*\s*\(?))")
+_JS_OBJECT = re.compile(r"\b(?:const|let|var)\s+([\w$]+)(?=\s*(?::[^=\n]{1,200})?=\s*\{)")
+
+
+def js_set_elsewhere(f: Any, offset: int, args: List[str], options_at: int = 2) -> bool:
+    """A token's payload or options are built by a call, or the options are declared in another file."""
+    payload = args[0].strip() if args else ""
+    options = args[options_at].strip() if 0 <= options_at < len(args) else ""
+    if re.match(r"(?:await\s+)?[\w$.]+\s*\(", payload):
+        return True
+    if "..." in payload and re.search(r"\.\.\.\s*(?:await\s+)?[\w$.]+\s*\(", payload):
+        return True
+    if re.fullmatch(r"[\w$]+", payload):
+        assigned = last_named(_JS_ASSIGNED, f.skel, payload, js_scopes(f, offset)[-1][0], offset)
+        if assigned and assigned.group(2) != "{" and assigned.group(3).endswith("("):
+            return True
+    if "..." in options:
+        return True
+    name = re.match(r"[A-Za-z_$][\w$]*", options)
+    return name is not None and last_named(_JS_OBJECT, f.skel, name.group(0), 0, len(f.skel)) is None
+
+
 _BRACKET = re.compile(r"[()\[\]{}]")
 
 
