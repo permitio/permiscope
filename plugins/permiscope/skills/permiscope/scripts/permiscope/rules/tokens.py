@@ -465,7 +465,7 @@ def _registered_options(ctx: ScanContext, lib: str) -> Iterator[Optional[str]]:
 def _plugin_expiry(ctx: ScanContext, lib: str) -> Tuple[Optional[bool], Optional[float], str]:
     """``(sets an expiry, lifetime, how)`` of the options NestJS or Fastify sign every token with. The first is None when
     the options were not found or are built elsewhere."""
-    key = ("token-plugin-expiry", lib)
+    key = f"token-plugin-expiry:{lib}"
     if key not in ctx.cache:
         found: Tuple[Optional[bool], Optional[float], str] = (None, None, "")
         for f in js_files(ctx):
