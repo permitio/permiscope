@@ -150,7 +150,11 @@ MIN_PRECISION = 0.8
 def main() -> int:
     failures: List[str] = []
     print(f"{'app':28} {'tp':>3} {'fn':>3} {'fp':>3} {'recall':>7} {'prec':>7}")
-    for expected in sorted((ROOT / "examples").glob("*/expected.json")):
+    apps = sorted((ROOT / "examples").glob("*/expected.json"))
+    twins = sorted(d for d in (ROOT / "examples").glob("secure-*") if d.is_dir())
+    if not apps or not twins:
+        failures.append("examples/ has no labelled apps or no secure twins, so nothing was measured")
+    for expected in apps:
         ev = evaluate(expected.parent)
         print(f"{ev.app:28} {ev.tp:3} {ev.fn:3} {ev.fp:3} {ev.recall:7.2%} {ev.precision:7.2%}")
         for d in ev.details:
@@ -160,14 +164,13 @@ def main() -> int:
             failures.append(f"{ev.app}: recall {ev.recall:.2%} is below {MIN_RECALL:.0%}")
         if ev.precision < MIN_PRECISION:
             failures.append(f"{ev.app}: precision {ev.precision:.2%} is below {MIN_PRECISION:.0%}")
-    for secure in sorted((ROOT / "examples").glob("secure-*")):
-        if secure.is_dir():
-            found = secure_findings(secure)
-            print(f"{secure.name:28} {'':3} {'':3} {len(found):3} {'':7} {'clean' if not found else 'NOT CLEAN':>7}")
-            for f in found:
-                print(f"  FP {f.rule_id} {f.location.path}:{f.location.line} {f.title}")
-            if found:
-                failures.append(f"{secure.name}: {len(found)} finding(s) in a secure app")
+    for secure in twins:
+        found = secure_findings(secure)
+        print(f"{secure.name:28} {'':3} {'':3} {len(found):3} {'':7} {'clean' if not found else 'NOT CLEAN':>7}")
+        for f in found:
+            print(f"  FP {f.rule_id} {f.location.path}:{f.location.line} {f.title}")
+        if found:
+            failures.append(f"{secure.name}: {len(found)} finding(s) in a secure app")
     for failure in failures:
         print(f"FAIL {failure}", file=sys.stderr)
     return 1 if failures else 0
