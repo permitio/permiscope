@@ -260,6 +260,7 @@ class BodyAnalysis:
     rejects: bool = False
     optional: bool = False  # lets a request without credentials through: `if (!token) return next()`
     reads_credentials: bool = False
+    checks_credentials: bool = False  # compares a credential of the caller, or looks something up with it
     identity_refs: bool = False
     capabilities: Set[str] = field(default_factory=set)
     approval: bool = False
@@ -1910,6 +1911,7 @@ def analyze_body(
         _passes_on(skel[then:then_end]) and _identity_test(code[a:b], skel[a:b], taint.identity | {"session"}, is_py) == "negative"
         for a, b, then, then_end in conditions)
     out.reads_credentials = bool(_READS_CREDENTIALS.search(code))
+    out.checks_credentials = not is_py and bool(_credential_tests(code, taint))
 
     # Role checks
     role_tests = [] if is_py else [m for m in _ROLE_MEMBER.finditer(skel) if _is_callers_role(code, skel, m, taint)]

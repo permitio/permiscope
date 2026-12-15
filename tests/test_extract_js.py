@@ -1515,5 +1515,40 @@ class SharedOptionalIdentity(unittest.TestCase):
         self.assertEqual("enforced", self.authn("app.use(optionalAuth);\n")[0])
 
 
+class ChecksByHelpers(unittest.TestCase):
+    """A caller is turned away because of what another function says about the request."""
+
+    def both(self, check, files=None, imports=""):
+        """The verdict with the check in the handler, and in middleware."""
+        out = []
+        for mw, first in (("", check), (f"app.use(async (req, res, next) => {{ {check} next(); }});\n", "")):
+            source = f"{imports}const app = require('express')();\n{mw}app.post('/notes', async (req, res) => {{ {first} await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }});\n"
+            out.append(entrypoints({"app.js": source, **(files or {})})[0].authn)
+        return out
+
+    LOAD = "const { load } = require('./load');\n"
+    CHECK = "const user = await load(req); if (!user) return res.status(401).end();"
+
+    def test_a_helper_that_reads_the_credential(self):
+        for helper in ("exports.load = async (req) => { const t = req.headers.authorization; if (!t) return null; return db.user.findFirst({ where: { token: t } }); };\n",
+                       "exports.load = async (req) => { const t = req.cookies.sid; return t ? sessions.find(t) : null; };\n"):
+            with self.subTest(helper=helper):
+                self.assertEqual(["enforced"] * 2, self.both(self.CHECK, {"load.js": helper}, self.LOAD))
+
+    def test_a_helper_that_is_not_in_the_scan(self):
+        for check in (self.CHECK, "if (!(await load(req))) return res.status(401).end();", "const u = await load(req.headers); if (!u) return res.status(403).end();"):
+            with self.subTest(check=check):
+                self.assertEqual(["unknown"] * 2, self.both(check))
+                self.assertEqual(["unknown"] * 2, self.both(check, imports=self.LOAD))
+
+    def test_what_is_not_a_check_of_the_caller(self):
+        for check in ("const n = await load(req.params.id); if (!n) return res.status(404).end();", "const r = await upstream(req); if (r.status === 401) return res.status(401).end();",
+                      "const ok = verifyCaptcha(req); if (!ok) return res.status(403).end();", "const n = await load(req.body); if (!n) return res.status(403).end();"):
+            with self.subTest(check=check):
+                self.assertEqual(["none"] * 2, self.both(check))
+        helper = {"load.js": "exports.load = async (req) => notes.find(req.body.id) || null;\n"}
+        self.assertEqual(["none"] * 2, self.both("const n = await load(req); if (!n) return res.status(404).end();", helper, self.LOAD))
+
+
 if __name__ == "__main__":
     unittest.main()

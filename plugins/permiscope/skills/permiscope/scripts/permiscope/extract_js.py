@@ -1005,6 +1005,7 @@ class _Project:
         self.procedures_read: Dict[str, List[int]] = {}  # where the procedures that were read start, by file
         self._procedures: Dict[Tuple[str, str], Optional[_Procedure]] = {}
         self._verdicts: Dict[Tuple[str, str, int], _Verdict] = {}
+        self._refusals: Dict[Tuple[str, int, bool], _Refusal] = {}
         for path in files.paths(JS_LANGS):
             if is_test_path(path) or path.endswith(".d.ts"):
                 continue
@@ -1252,6 +1253,7 @@ class _Project:
             g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
             line_offset=g.line(fn.body_start) - 1, config=self.config,
         )
+        self.credit_guards(g, fn, body, middleware=True)
         where = f"{fn.file}:{fn.line}"
         decides = fn.name.endswith("canActivate") and re.search(r"\breturn\b(?!\s+true\b)", g.skel[fn.body_start: fn.body_end])
         rejects = body.rejects or bool(decides)
@@ -1270,7 +1272,50 @@ class _Project:
             return _Verdict("enforced", "none", f"{label} (authentication, {where})")
         if body.optional:
             return _Verdict("public", "none", f"{label} (public / identity optional, {where})")
-        return _Verdict()
+        return _Verdict(resolved=not body.unread_checks)
+
+    def credit_guards(self, f: JsFile, fn: Func, body: BodyAnalysis, middleware: bool = False) -> None:
+        """Credit the checks that other functions make and the function acts on, or that throw. Middleware also returns
+        early for other reasons, so there only a 401 or 403 makes a call that cannot be read a possible check."""
+        for use in _guard_uses(f, fn):
+            refusal = self._refusal(f, use.callee, throws=not use.leaves)
+            if refusal.verdict == "enforced" or refusal.identifies and use.denies:
+                body.authn.append(Hit(use.line, use.text))
+                body.roles += [hit for hit in refusal.roles if hit.enforced]
+                body.permissions += [hit for hit in refusal.permissions if hit.enforced]
+                body.ownership += [hit for hit in refusal.ownership if hit.enforced]
+            elif refusal.verdict == "unknown" and (use.denies or not middleware and (use.own or refusal.delegated)) or (
+                    use.denies and _is_given_the_request(fn, use) and self.resolve_func(f, use.callee) is None):
+                body.unread_checks.append(Hit(use.line, use.text))
+
+    def _refusal(self, f: JsFile, callee: str, throws: bool = False, depth: int = 0) -> "_Refusal":
+        """Whether a function turns a caller away: by throwing, or (unless ``throws``) by what it returns."""
+        fn = self.resolve_func(f, callee)
+        if fn is None:
+            return _Refusal("unknown" if _may_be_a_check(f, callee) else "none")
+        if depth > _MAX_DELEGATION:
+            return _Refusal("unknown", delegated=True)
+        key = (fn.file, fn.start, throws)
+        if key not in self._refusals:
+            self._refusals[key] = _Refusal("none")  # what a function that calls itself sees
+            self._refusals[key] = self._read_refusal(fn, throws, depth)
+        return self._refusals[key]
+
+    def _read_refusal(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
+        g = self.files[fn.file]
+        sub = analyze_body(g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
+                           line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws)
+        denial = _denial(g, fn, throws)
+        if sub.authn or denial == "401" or (denial == "403" and sub.reads_credentials):
+            return _Refusal("enforced", sub.roles, sub.permissions, sub.ownership)
+        unread = bool(denial) and not throws
+        uses = [(use.callee, use.leaves) for use in _guard_uses(g, fn)] + [(name, True) for name in sorted(_returned_calls(g, fn))]
+        for callee, by_value in uses:
+            inner = self._refusal(g, callee, throws or not by_value, depth + 1)
+            if inner.verdict == "enforced":
+                return inner
+            unread = unread or (inner.verdict == "unknown" and by_value and not throws)
+        return _Refusal("unknown", delegated=True) if unread else _Refusal("none", identifies=sub.checks_credentials and not throws)
 
 
 @dataclass(frozen=True)
@@ -1855,6 +1900,7 @@ _NOT_CALLEES = {"if", "for", "while", "switch", "catch", "return", "function", "
 _DENIAL = re.compile(r"\b(?:401|403)\b|(?i:unauthori[sz]ed|unauthenticated|forbidden)")
 _ASKS_A_SERVICE = re.compile(r"(?<![\w$.])(?:fetch|axios|got|ky|superagent)\s*[.(]|\.\s*(?:request|fetch)\s*\(")
 _READS_STATUS = re.compile(r"\.\s*(?:ok|status|statusCode)\b(?!\s*\()")
+_STATUS_TEST = re.compile(r"\.\s*status(?:Code)?\s*[=!<>]")  # what another service answered
 _CALL_INSIDE = re.compile(r"(?<![\w$.])" + _CALLEE_NAME + r"\(")
 _LEAVING = re.compile(r"\{?\s*(?:[^;{}]{0,200};\s*)?(?:return|throw)\b\s*(?:await\s+)?([A-Za-z_$][\w$]*)?")
 # Data access, parsing, and building a response, by the last part of the name.
@@ -1886,6 +1932,7 @@ class _Refusal:
     permissions: List[Hit] = field(default_factory=list)
     ownership: List[Hit] = field(default_factory=list)
     delegated: bool = False  # in a function outside the scan that it calls
+    identifies: bool = False  # returns what it found for the caller's credential, for its own caller to test
 
 
 def _guard_uses(f: JsFile, fn: Func) -> List[_GuardUse]:
@@ -1905,6 +1952,7 @@ def _guard_uses(f: JsFile, fn: Func) -> List[_GuardUse]:
         if left:
             branches.append((m.end(), close, then, stop, left.group(1) or ""))
     uses: List[_GuardUse] = []
+    branches = [branch for branch in branches if not _STATUS_TEST.search(f.skel, branch[0], branch[1])]
     for a, b, then, stop, _ in branches:
         denies = bool(_DENIAL.search(f.code, then, stop))
         for m in _CALL_INSIDE.finditer(f.skel, a, b):
@@ -1960,6 +2008,14 @@ def _may_be_a_check(f: JsFile, callee: str) -> bool:
     return not _NOT_A_CHECK.search(member or root) and root in f.imports
 
 
+def _is_given_the_request(fn: Func, use: "_GuardUse") -> bool:
+    """Whether a call is handed the request, its headers, or its cookies, so that it can tell who the caller is."""
+    if set(name_words(use.callee)) & OTHER_PURPOSE:
+        return False
+    names = "|".join(re.escape(name) for name in {"req", "request", "ctx", "event", *fn.params[:1]} if re.fullmatch(r"[A-Za-z_$][\w$]*", name))
+    return re.search(rf"\(\s*(?:{names})\s*(?:\.\s*(?:raw|headers|cookies)\s*)*[,)]", use.text) is not None
+
+
 def _hands_over(f: JsFile, fn: Func, callee: str, args: str) -> bool:
     """Whether a returned call is given the request itself, so that it can check the caller."""
     given = {a.strip() for a in _split_top(args)}
@@ -1984,7 +2040,6 @@ class _Builder:
         self.p = p
         self.config = p.config
         self.out: List[Entrypoint] = []
-        self._refusals: Dict[Tuple[str, int, bool], _Refusal] = {}
 
     def analyze_handler(self, fn: Optional[Func], *, id_params: Sequence[str], identity_vars: Sequence[str] = (),
                         request_vars: Sequence[str] = (), validated_vars: Sequence[str] = (),
@@ -2005,7 +2060,7 @@ class _Builder:
         followed = 0
         request_like = set(id_params) | set(req_vars)
         body.changes_nothing = _returns_a_constant(f, fn)
-        self._credit_guards(f, fn, body)
+        self.p.credit_guards(f, fn, body)
         returned = _returned_calls(f, fn)
         for name, line, args in body.calls:
             if followed >= 6:
@@ -2051,47 +2106,6 @@ class _Builder:
         for op in body.data_ops:
             op.file = op.file or fn.file
         return body, evidence, unresolved
-
-    def _credit_guards(self, f: JsFile, fn: Func, body: BodyAnalysis) -> None:
-        """Credit the checks that other functions make and the handler acts on, or that throw."""
-        for use in _guard_uses(f, fn):
-            refusal = self._refusal(f, use.callee, throws=not use.leaves)
-            if refusal.verdict == "enforced":
-                body.authn.append(Hit(use.line, use.text))
-                body.roles += [hit for hit in refusal.roles if hit.enforced]
-                body.permissions += [hit for hit in refusal.permissions if hit.enforced]
-                body.ownership += [hit for hit in refusal.ownership if hit.enforced]
-            elif refusal.verdict == "unknown" and (use.own or use.denies or refusal.delegated):
-                body.unread_checks.append(Hit(use.line, use.text))
-
-    def _refusal(self, f: JsFile, callee: str, throws: bool = False, depth: int = 0) -> "_Refusal":
-        """Whether a function turns a caller away: by throwing, or (unless ``throws``) by what it returns."""
-        fn = self.p.resolve_func(f, callee)
-        if fn is None:
-            return _Refusal("unknown" if _may_be_a_check(f, callee) else "none")
-        if depth > _MAX_DELEGATION:
-            return _Refusal("unknown", delegated=True)
-        key = (fn.file, fn.start, throws)
-        if key not in self._refusals:
-            self._refusals[key] = _Refusal("none")  # what a function that calls itself sees
-            self._refusals[key] = self._read_refusal(fn, throws, depth)
-        return self._refusals[key]
-
-    def _read_refusal(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
-        g = self.p.files[fn.file]
-        sub = analyze_body(g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
-                           line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws)
-        denial = _denial(g, fn, throws)
-        if sub.authn or denial == "401" or (denial == "403" and sub.reads_credentials):
-            return _Refusal("enforced", sub.roles, sub.permissions, sub.ownership)
-        unread = bool(denial) and not throws
-        uses = [(use.callee, use.leaves) for use in _guard_uses(g, fn)] + [(name, True) for name in sorted(_returned_calls(g, fn))]
-        for callee, by_value in uses:
-            inner = self._refusal(g, callee, throws or not by_value, depth + 1)
-            if inner.verdict == "enforced":
-                return inner
-            unread = unread or (inner.verdict == "unknown" and by_value and not throws)
-        return _Refusal("unknown", delegated=True) if unread else _Refusal("none")
 
     def make(self, *, kind: str, method: str, path: str, framework: str, file: str, line: int, end_line: int,
              handler: Optional[str], mws: Sequence[Mw], body: BodyAnalysis, via: List[str], unresolved_calls: bool,
