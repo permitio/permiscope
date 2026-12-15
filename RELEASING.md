@@ -54,6 +54,19 @@ Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes
 
 The first change merged after a release starts a new `## Unreleased` section at the top of `CHANGELOG.md`.
 
+## Listings after a release
+
+| Listing | What to do |
+|---|---|
+| PyPI, Gemini CLI, skills.sh, crawled directories, the Claude apps' `permiscope-skill.zip` | Nothing: the release workflow and the directories pick it up |
+| GitHub Marketplace | Tick "Publish this release to the GitHub Marketplace" when you edit the release |
+| Anthropic directory | Nothing once listed: it scans the tracked branch. Raise `version` every release |
+| OpenAI directory | Upload the release's `win32.permiscope.zip` as a new version and submit it for review |
+| Cursor Marketplace | Email `marketplace-publishing@cursor.com` with the plugin name, repository, and commit |
+| Awesome Copilot, aitmpl | Update the pinned tag and commit SHA through each project's process |
+
+[`docs/launch/marketplaces.md`](docs/launch/marketplaces.md) has the status of each listing.
+
 ## When something goes wrong
 
 - **The workflow stopped at the check.** Nothing was published. Delete the tag (`git push origin :refs/tags/v0.3.1` and `git tag -d v0.3.1`), fix the problem on `main`, and tag again.

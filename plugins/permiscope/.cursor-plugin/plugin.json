@@ -1,6 +1,6 @@
 {
   "name": "permiscope",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Permiscope by Permit.io: review authentication, authorization, tenant isolation, and AI agent and MCP access in your codebase.",
   "author": { "name": "Permit.io", "email": "support@permit.io" },
   "homepage": "https://permiscope.permit.io",

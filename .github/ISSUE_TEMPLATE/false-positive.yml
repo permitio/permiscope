@@ -20,7 +20,7 @@ body:
     attributes:
       label: Permiscope version
       description: Output of `permiscope --version`, or the version shown in the report header.
-      placeholder: "0.4.2"
+      placeholder: "0.5.0"
     validations:
       required: true
   - type: input

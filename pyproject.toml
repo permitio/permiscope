@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "permit-permiscope"
-version = "0.4.2"
+version = "0.5.0"
 description = "Local-first authentication, authorization, and agent/MCP access reviewer for codebases."
 dynamic = ["readme"]
 license = "Apache-2.0"

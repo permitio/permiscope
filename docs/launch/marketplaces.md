@@ -6,7 +6,7 @@ Nearly everything here waits on the repository being public ([`going-public.md`]
 
 ## Status on 2026-12-14
 
-The repository was recreated on 2026-12-14 and is still internal, with no tag or release. Permit decided to keep it private for now: prepare every listing and run Anthropic's validator, which reads private repositories, and go live only after the switch.
+The repository was recreated on 2026-12-14. On 2026-12-15 Permit decided to make it public and publish wherever possible, starting with release 0.5.0. Until Anthropic's directory accepts the plugin, the Claude apps install the skill from the release's `permiscope-skill.zip`.
 
 - **Name clash.** An unrelated project ("Permiscope", a governance sidecar) owns `permiscope` on PyPI (since 2026-12-01) and on npm (since 2026-02-02). Our PyPI distribution is `permit-permiscope`; the command it installs is still `permiscope`. Nothing here publishes to npm: `npx skills add` installs the skill from GitHub.
 - **Rechecked:** Anthropic's portal steps and private-repository rules, OpenAI's skills-only package rules, and Cursor's manual review queue still match what is written below.

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.4.x | Yes |
-| < 0.4 | No |
+| 0.5.x | Yes |
+| < 0.5 | No |
 
 Fixes ship in a new patch release of the latest minor version. Pin the GitHub Action and the pre-commit hook to a release tag, and update when a security release is announced in the [release notes](https://github.com/permitio/permiscope/releases).
 

@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: permitio/permiscope@v0.4.2 # a release tag, or a commit SHA for a trusted gate
+      - uses: permitio/permiscope@v0.5.0 # a release tag, or a commit SHA for a trusted gate
         with:
           fail-on: high # use 'none' while you're only observing
           min-confidence: high
@@ -80,7 +80,7 @@ The same steps with the CLI, scanning once and re-rendering from JSON:
 steps:
   - uses: actions/checkout@v7
     with: { persist-credentials: false }
-  - run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+  - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
   - run: permiscope scan . --format json -o permiscope.json
   - run: permiscope report permiscope.json --format sarif -o permiscope.sarif
   - run: permiscope report permiscope.json --format md >> "$GITHUB_STEP_SUMMARY"
@@ -101,7 +101,7 @@ diff:
   steps:
     - uses: actions/checkout@v7
       with: { fetch-depth: 0, persist-credentials: false } # diff reads the base from git history
-    - run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+    - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
     - name: permiscope diff
       env:
         BASE_REF: ${{ github.base_ref }} # pass through env, never inline
@@ -176,7 +176,7 @@ permiscope:
   image: python:3.12
   variables: { GIT_DEPTH: '0' }
   script:
-    - pip install "git+https://github.com/permitio/permiscope@v0.4.2"
+    - pip install "git+https://github.com/permitio/permiscope@v0.5.0"
     - permiscope scan . --format json -o permiscope.json
     - permiscope report permiscope.json --format md -o permiscope.md
     - permiscope report permiscope.json --fail-on high --min-confidence high
@@ -196,7 +196,7 @@ The hook gives fast local feedback. It blocks a commit while the repository has 
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/permitio/permiscope
-    rev: v0.4.2 # a release tag, or a commit SHA: pre-commit autoupdate --freeze
+    rev: v0.5.0 # a release tag, or a commit SHA: pre-commit autoupdate --freeze
     hooks:
       - id: permiscope
         args: [--baseline, .permiscope-baseline.json] # once you have committed one

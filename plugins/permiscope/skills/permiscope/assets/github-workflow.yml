@@ -21,7 +21,7 @@ jobs:
         with: { persist-credentials: false }
 
       # Writes the Markdown report to the job summary, uploads SARIF, then applies the gate.
-      - uses: permitio/permiscope@v0.4.2
+      - uses: permitio/permiscope@v0.5.0
         with:
           path: .
           fail-on: high
@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Permiscope
-        run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+        run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
 
       - name: New findings in this pull request
         env:

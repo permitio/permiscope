@@ -117,7 +117,7 @@ git diff -U0 "origin/$BASE_REF...HEAD" | grep -E '^\+.*permiscope-ignore' || tru
 - **Where baselines and suppressions apply.** They take effect at scan time (`--baseline`, `--no-suppress`). `report` only re-renders and re-gates the saved result. `--no-suppress` ignores every suppression and the project's `.permiscope.json` settings.
 - **Settings in a pull request.** `diff` scans both sides with the base revision's `.permiscope.json` (or the file named by `--config`), so a change can't hide its own findings by editing settings. It lists the settings change under `weakened_entrypoints`. The change's own `ignore` entries still apply, because they stay visible: what they hide is listed under `newly_suppressed`.
 - **`--changed-since` vs `diff`.** `--changed-since` filters findings by file. Suppose a PR deletes `app.use(requireAuth)` in `server.ts`: the resulting findings can sit in route files the PR never touched, and `--changed-since` hides them. Use `diff --base` for PRs and full scans on the default branch. Both commands need git history, so use `fetch-depth: 0` on GitHub or `GIT_DEPTH: "0"` on GitLab.
-- **Engine location.** The examples run a pinned release: the Action at a tag, or `pipx install "git+https://github.com/permitio/permiscope@v0.4.2"` for the `permiscope` command. A vendored copy of the skill works too, as `python3 <skill-dir>/scripts/permiscope.py`. Either way it needs Python 3.9 or later and the standard library only.
+- **Engine location.** The examples run a pinned release: the Action at a tag, or `pipx install "git+https://github.com/permitio/permiscope@v0.5.0"` for the `permiscope` command. A vendored copy of the skill works too, as `python3 <skill-dir>/scripts/permiscope.py`. Either way it needs Python 3.9 or later and the standard library only.
 - **Gate integrity.** A vendored engine is read from the PR's own checkout, so a malicious PR could modify it. For a trusted gate, run a pinned engine instead: the Action pinned to a tag or SHA, or a pinned package version.
 
 ## 5. GitHub Actions
@@ -138,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: permitio/permiscope@v0.4.2   # or a commit SHA
+      - uses: permitio/permiscope@v0.5.0   # or a commit SHA
         with:
           path: .
           fail-on: high              # 'none' while you are only observing
@@ -158,7 +158,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+      - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
       - run: permiscope scan . --format json -o permiscope.json
       - run: permiscope report permiscope.json --format sarif -o permiscope.sarif
       - run: permiscope report permiscope.json --format md >> "$GITHUB_STEP_SUMMARY"
@@ -177,7 +177,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
-      - run: pipx install "git+https://github.com/permitio/permiscope@v0.4.2"
+      - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
       - name: permiscope diff
         env:
           BASE_REF: ${{ github.base_ref }}   # pass via env, never inline in the script
@@ -210,7 +210,7 @@ GitLab's `artifacts:reports:sast` expects GitLab's own security-report JSON sche
     GIT_DEPTH: "0"
     PERMISCOPE: permiscope
   before_script:
-    - pip install --quiet "git+https://github.com/permitio/permiscope@v0.4.2"
+    - pip install --quiet "git+https://github.com/permitio/permiscope@v0.5.0"
 
 permiscope:
   extends: .permiscope
@@ -243,7 +243,7 @@ Use the hook for fast local feedback. The published hook runs `permiscope scan .
 # .pre-commit-config.yaml, using the published hook (id: permiscope)
 repos:
   - repo: https://github.com/permitio/permiscope
-    rev: v0.4.2                  # a release tag, or a commit SHA (pre-commit autoupdate --freeze)
+    rev: v0.5.0                  # a release tag, or a commit SHA (pre-commit autoupdate --freeze)
     hooks:
       - id: permiscope
         args: [--baseline, .permiscope-baseline.json]   # once you have committed one

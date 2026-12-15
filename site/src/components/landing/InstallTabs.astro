@@ -8,10 +8,25 @@ const tabs = [
 		steps: ['/plugin marketplace add permitio/permiscope', '/plugin install permiscope@permiscope'],
 	},
 	{
+		id: 'claude-apps',
+		label: 'Claude apps',
+		note: 'Download the skill, then upload it in your Claude skills list (claude.ai/customize/skills):',
+		steps: [`${REPO}/releases/latest/download/permiscope-skill.zip`],
+		prompt: '›',
+	},
+	{
 		id: 'cursor',
 		label: 'Cursor',
 		note: 'Settings → Plugins → From GitHub Repository, then enter:',
 		steps: ['permitio/permiscope'],
+		prompt: '›',
+	},
+	{
+		id: 'vscode',
+		label: 'VS Code',
+		note: 'Command Palette → Chat: Install Plugin from Source, then enter:',
+		steps: [REPO],
+		prompt: '›',
 	},
 	{
 		id: 'codex',
@@ -60,7 +75,7 @@ const tabs = [
 					<div class="install__cmd">
 						<code>
 							<span class="install__prompt" aria-hidden="true">
-								{tab.id === 'cursor' ? '›' : '$'}
+								{tab.prompt ?? '$'}
 							</span>
 							{step}
 						</code>

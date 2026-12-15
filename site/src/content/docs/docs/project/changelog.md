@@ -5,7 +5,7 @@ description: "Release notes for Permiscope by Permit.io."
 
 <!-- Generated from the repository CHANGELOG.md by site/scripts/export_data.py. -->
 
-## Unreleased
+## 0.5.0 — 2026-12-15
 
 ### Brand, site, and docs
 
@@ -16,6 +16,8 @@ description: "Release notes for Permiscope by Permit.io."
 ### Packaging and listings
 
 - The Python package will be published on PyPI as `permit-permiscope`, because the name `permiscope` there belongs to an unrelated project. The command it installs is still `permiscope`
+- Each release also carries `permiscope-skill.zip`, the skill alone, for upload in claude.ai, Claude Desktop, and Cowork. The installation docs, README, and landing page show that path and VS Code's **Install Plugin from Source**
+- The Claude directory listing icon, `.claude-plugin/icon.png`
 - Plugin manifests, the Codex listing, and the package metadata link to the site at `https://permiscope.permit.io`, and the Codex listing uses Permit.io's violet
 
 ### Auth Design mode

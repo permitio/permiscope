@@ -51,11 +51,12 @@ site: ## Build the site and check its internal links (needs Node.js; site/.node-
 site-dev: ## Serve the site at http://localhost:4321
 	cd site && npm run dev
 
-plugin-archives: ## Package plugins/permiscope from the last commit, as Gemini CLI release assets (the .zip is also the OpenAI upload)
+plugin-archives: ## Package plugins/permiscope from the last commit, as Gemini CLI release assets (the .zip is also the OpenAI upload), plus the skill alone for the Claude apps
 	mkdir -p $(PLUGIN_DIST)
 	$(ARCHIVE) --format=tar.gz -o $(PLUGIN_DIST)/linux.permiscope.tar.gz HEAD:plugins/permiscope
 	$(ARCHIVE) --format=tar.gz -o $(PLUGIN_DIST)/darwin.permiscope.tar.gz HEAD:plugins/permiscope
 	$(ARCHIVE) --format=zip -o $(PLUGIN_DIST)/win32.permiscope.zip HEAD:plugins/permiscope
+	$(ARCHIVE) --format=zip --prefix=permiscope/ -o $(PLUGIN_DIST)/permiscope-skill.zip HEAD:plugins/permiscope/skills/permiscope
 
 version: ## Release prep: make version V=0.3.1 sets the version and doc pins, dates CHANGELOG.md, and runs make docs
 	@test -n "$(V)" || { echo "usage: make version V=0.3.1"; exit 2; }

@@ -20,6 +20,8 @@ ENGINE = "plugins/permiscope/skills/permiscope/scripts/permiscope/"
 SDIST_DOCUMENTS = {"README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml", "PKG-INFO", ".gitignore"}
 PLUGIN_ARCHIVES = ["darwin.permiscope.tar.gz", "linux.permiscope.tar.gz", "win32.permiscope.zip"]
 PLUGIN_ROOT_FILES = {"gemini-extension.json", "plugin.json", "skills/permiscope/SKILL.md"}
+# The skill alone, for upload in the Claude apps: one folder named like the skill, holding SKILL.md.
+SKILL_ARCHIVE = "permiscope-skill.zip"
 
 
 def tar_files(path: Path) -> List[str]:
@@ -67,11 +69,22 @@ def plugin_problems(directory: Path) -> List[str]:
     return out
 
 
+def skill_problems(directory: Path) -> List[str]:
+    path = directory / SKILL_ARCHIVE
+    if not path.is_file():
+        return [f"{SKILL_ARCHIVE}: missing"]
+    files = zip_files(path)
+    out = [f"{SKILL_ARCHIVE}: {f} is outside permiscope/" for f in files if not f.startswith("permiscope/")]
+    if "permiscope/SKILL.md" not in files:
+        out.append(f"{SKILL_ARCHIVE}: no permiscope/SKILL.md")
+    return out
+
+
 def problems(dist: Path, plugin: Path) -> List[str]:
     sdists, wheels = sorted(dist.glob("*.tar.gz")), sorted(dist.glob("*.whl"))
     if len(sdists) != 1 or len(wheels) != 1 or len(list(dist.iterdir())) != 2:
         return [f"{dist} must hold one sdist and one wheel, not {sorted(p.name for p in dist.iterdir())}"]
-    return sdist_problems(sdists[0]) + wheel_problems(wheels[0]) + plugin_problems(plugin)
+    return sdist_problems(sdists[0]) + wheel_problems(wheels[0]) + plugin_problems(plugin) + skill_problems(plugin)
 
 
 def main(argv: List[str]) -> int:
