@@ -637,6 +637,31 @@ class Commands(unittest.TestCase):
                 self.assertEqual((2, ""), (code, out))
                 self.assertIn("deep.json", err)
 
+    @unittest.skipIf(os.name == "nt", "POSIX devices")
+    def test_output_to_a_device_or_a_pipe(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        before = os.lstat(os.devnull)
+        self.assertEqual(0, run_cli("scan", str(tmp), "-o", os.devnull)[0])
+        self.assertEqual((before.st_ino, before.st_mode), (os.lstat(os.devnull).st_ino, os.lstat(os.devnull).st_mode))
+        proc = subprocess.run([sys.executable, str(SHIM), "scan", str(tmp), "-q", "--format", "json", "-o", "/dev/stdout"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual((0, ""), (proc.returncode, proc.stderr))
+        self.assertTrue(json.loads(proc.stdout)["findings"])
+        fifo = tmp / "pipe"
+        os.mkfifo(fifo)
+        reader = subprocess.Popen(["cat", str(fifo)], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(fifo))[0])
+        self.assertTrue(json.loads(reader.communicate(timeout=30)[0])["findings"])
+        # A link to a regular file is still replaced, and the file it led to keeps its content.
+        kept = tmp.parent / f"{tmp.name}-kept.txt"
+        kept.write_text("mine", encoding="utf-8")
+        link = tmp.parent / f"{tmp.name}-link.json"
+        os.symlink(kept, link)
+        self.addCleanup(kept.unlink)
+        self.addCleanup(link.unlink)
+        self.assertEqual(0, run_cli("scan", str(tmp), "-o", str(link))[0])
+        self.assertEqual("mine", kept.read_text(encoding="utf-8"))
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.
