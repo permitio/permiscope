@@ -15,6 +15,8 @@ Permiscope is run on in-repository fixtures and anonymized open-source projects.
 
 <Benchmarks view="totals" />
 
+These are the open-source projects only. The example apps in the repository are listed separately below.
+
 "Open candidate findings" are engine output before human or Goldfish verification. They are leads to verify, not confirmed vulnerabilities.
 
 ## Labelled fixtures
@@ -55,13 +57,13 @@ The balanced cutoff is the probability that maximizes the F1 score averaged over
 
 <Benchmarks view="calibration" />
 
-Unfiltered, about one real-world finding in four was judged real. At the cutoff, {pct(cal.atCutoff.recall)} of real findings stay while {pct(1 - cal.atCutoff.kept_share)} of the output is hidden, and {pct(cal.exampleRecall)} of planted bugs stay. Below the cutoff means "check before acting", not "false positive": about three real findings in ten fall there. `--min-probability balanced` applies the cutoff to any command, except that it keeps critical and high vulnerabilities at high confidence that nothing argues against: the probability falls with repository size, so in a large repository those can score below it.
+Unfiltered, {pct(cal.baseRate)} of real-world findings were judged real. At the cutoff, {pct(cal.atCutoff.recall)} of real findings stay while {pct(1 - cal.atCutoff.kept_share)} of the output is hidden, and {pct(cal.exampleRecall)} of planted bugs stay. Below the cutoff means "check before acting", not "false positive": about three real findings in ten fall there. `--min-probability balanced` applies the cutoff to any command, except that it keeps critical and high vulnerabilities at high confidence that nothing argues against: the probability falls with repository size, so in a large repository those can score below it.
 
 How often a finding was real depends a lot on its category:
 
 <Benchmarks view="categories" />
 
-None of the agentic or MCP findings in this sample was judged real: there were only 22 of them, and the planted bugs in the example apps still give those rules middling probabilities, so treat them as unmeasured. Unjudged policy and token rules fall back to kind and confidence alone. Lifecycle findings (outdated auth libraries, for example) were usually real.
+None of the agentic or MCP findings in this sample was judged real: there were only {cal.byCategory.agentic.findings + cal.byCategory.mcp.findings} of them, and the planted bugs in the example apps still give those rules middling probabilities, so treat them as unmeasured. The policy findings in the sample were all judged not real. No token finding was judged, so the probability of a token finding rests on its kind, its confidence, and the planted bugs. Lifecycle findings (outdated auth libraries, for example) were usually real.
 
 Before fitting, the judged findings drove rule fixes. Before the fixes, these repositories produced 652 open findings and 401 of them were judged; the fixes stopped reporting 106 of the judged false positives and intended findings without losing any of the 70 judged real ones, and open findings fell to 419. The numbers above are for the fixed rules. The remaining screening signals, such as admin-only routes, capability URLs, test doubles, and placeholder values, explain why a finding scored low, but they barely change how well the probability ranks findings (held-out AUC {cal.auc.toFixed(3)} without them, {cal.aucWithScreening.toFixed(3)} with them).
 
@@ -90,6 +92,6 @@ python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan examples
 python3 tests/eval_examples.py
 
 # Any project
-python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan path/to/project --format md --goldfish -o report.md
-python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py goldfish path/to/project --limit 15 -o goldfish.md
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py scan path/to/project --format md --goldfish -o .permiscope/report.md
+python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py goldfish path/to/project --limit 15 -o .permiscope/goldfish.md
 ```

@@ -40,7 +40,7 @@ outputs:
     description: Path of the scan JSON, which `permiscope report` can render in any format
     value: ${{ steps.scan.outputs.json }}
   sarif:
-    description: Path of the SARIF file
+    description: Path of the SARIF file, with suppressed and baselined findings marked
     value: ${{ steps.scan.outputs.sarif }}
   open-findings:
     description: Number of open findings, before the gate
@@ -100,24 +100,37 @@ runs:
         # SARIF paths are relative to the scanned directory; code scanning resolves them from the repository root.
         "$PY" -I - "$OUT/permiscope.sarif" "$OUT/permiscope.json" "$GITHUB_WORKSPACE" "$SCAN_PATH" >> "$GITHUB_OUTPUT" <<'PY'
         import json, os, sys
+        from urllib.parse import quote
         sarif_path, json_path, workspace, scan_path = sys.argv[1:5]
         workspace = os.path.realpath(workspace)
         resolved = os.path.realpath(os.path.join(workspace, scan_path.lstrip("/")))
         prefix = os.path.relpath(resolved, workspace).replace(os.sep, "/")
+        with open(sarif_path, encoding="utf-8") as fh:
+            sarif = json.load(fh)
         if prefix != ".":
-            with open(sarif_path, encoding="utf-8") as fh:
-                sarif = json.load(fh)
             for run in sarif["runs"]:
                 for result in run.get("results", []):
                     for loc in result.get("locations", []):
                         art = loc["physicalLocation"]["artifactLocation"]
-                        art["uri"] = f"{prefix}/{art['uri']}"
+                        art["uri"] = f"{quote(prefix)}/{art['uri']}"
             with open(sarif_path, "w", encoding="utf-8") as fh:
                 json.dump(sarif, fh, indent=2)
+        # Code scanning ignores `suppressions` and would open an alert for each suppressed or baselined finding.
+        for run in sarif["runs"]:
+            kept = [r for r in run["results"] if not r.get("suppressions")]
+            hidden = len(run["results"]) - len(kept)
+            run["results"] = kept
+            if hidden:
+                run["invocations"][0]["toolExecutionNotifications"].append({"level": "note", "message": {
+                    "text": f"{hidden} suppressed or baselined finding(s) are not in this file; the Action's sarif output has them."}})
+        upload_path = os.path.join(os.path.dirname(sarif_path), "upload.sarif")
+        with open(upload_path, "w", encoding="utf-8") as fh:
+            json.dump(sarif, fh, indent=2)
         with open(json_path, encoding="utf-8") as fh:
             scan = json.load(fh)
         print(f"json={json_path}")
         print(f"sarif={sarif_path}")
+        print(f"upload={upload_path}")
         print(f"open-findings={sum(1 for f in scan['findings'] if f.get('status') == 'open')}")
         print("category=permiscope" + ("" if prefix == "." else f"/{prefix}"))
         PY
@@ -126,7 +139,7 @@ runs:
       if: inputs.upload-sarif == 'true'
       uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
-        sarif_file: ${{ steps.scan.outputs.sarif }}
+        sarif_file: ${{ steps.scan.outputs.upload }}
         category: ${{ steps.scan.outputs.category }}
         wait-for-processing: false
 

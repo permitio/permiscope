@@ -13,15 +13,17 @@ from __future__ import annotations
 import errno
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from . import probability, screening
+from . import lexer, probability, screening
 from .files import CODE_LANGUAGES, FileSet, language_of
 from .model import Finding, ScanResult
 from .outfile import refuse_links, replace_text
-from .redact import redact_line
+from .report.markdown import cell, code
+from .redact import MASK, is_secret_literal, mask_lines, redact, redact_line
 
 VERDICTS = ("supported", "contested", "inconclusive")
 # supported = evidence for the finding holds under challenge
@@ -35,6 +37,11 @@ SCOPE = ("Start with the reading list, then follow the calls, imports, decorator
          "decide the outcome. Cite only files you opened.")
 _BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _STRING = re.compile(r"""(['"`])[^'"`\n]{4,}\1""")
+_QUOTED = re.compile(r"(?<=['\"`])[^'\"`\n]+(?=['\"`])")
+# A statement goes on past a line that ends with an operator, or whose next line starts with one.
+_CONTINUES = re.compile(r"(?:[=+|?&.\\]|\bor)\s*$")
+_STATEMENT_LINES = 200
+_CONTINUED = re.compile(r"\s*(?:[+|?&.]|or\b)")
 
 
 @dataclass
@@ -112,10 +119,19 @@ def review(result: ScanResult, files: Optional[FileSet] = None, *,
     by_id = screening.index_entrypoints(result.entrypoints)
     test_index = screening.build_test_index(files)
     sizes = probability.cluster_sizes(result.findings)
+    secret_lines: Dict[str, Set[int]] = defaultdict(set)
+    for f in result.findings:
+        if f.rule_id in screening.SECRET_RULES:
+            secret_lines[f.location.path].add(f.location.line)
+    masked: Dict[str, List[str]] = {}
     verdicts: List[GoldfishVerdict] = []
     for f in open_f:
         ep = screening.owning_entrypoint(f, by_id)
-        v = _challenge(f, result, files, ep, test_index, sizes[f.rule_id], result.coverage.files_analyzed)
+        path = f.location.path
+        if path in secret_lines and path not in masked:
+            masked[path] = _masked_source(files, path, secret_lines[path])
+        v = _challenge(f, result, files, ep, test_index, sizes[f.rule_id], result.coverage.files_analyzed,
+                       source=masked.get(path, ()))
         verdicts.append(v)
         if apply and v.verdict == "contested":
             f.assumptions = list(dict.fromkeys(list(f.assumptions) + [
@@ -213,13 +229,13 @@ def write_briefs(report: GoldfishReport, directory: Path) -> str:
         # Rule ids can come from a --scan-json file, so keep them from naming a path outside the directory.
         name = f"G{i:0{width}d}-{re.sub(r'[^A-Za-z0-9-]+', '_', v.rule_id)[:40]}.md"
         replace_text(directory / name, v.brief.rstrip() + "\n")
-        rows.append(f"| `{name}` | {v.verdict} | {probability.percent(v.probability)} | {v.rule_id} | "
-                    f"`{v.path}:{v.line}` | `{v.fingerprint}` |")
+        rows.append(f"| `{name}` | {v.verdict} | {probability.percent(v.probability)} | {cell(v.rule_id)} | "
+                    f"{cell(code(f'{v.path}:{v.line}'))} | {cell(code(v.fingerprint))} |")
     s = report.summary
     index = "\n".join([
         _INDEX_TITLE,
         "",
-        f"Root: `{report.root}` · reviewed={s.get('reviewed', 0)} · supported={s.get('supported', 0)} · "
+        f"Root: {code(report.root)} · reviewed={s.get('reviewed', 0)} · supported={s.get('supported', 0)} · "
         f"contested={s.get('contested', 0)} · inconclusive={s.get('inconclusive', 0)}",
         "",
         "Give each brief file, unchanged, to a fresh subagent with no prior conversation. "
@@ -248,7 +264,8 @@ def _is_our_index(path: Path) -> bool:
 
 
 def _challenge(f: Finding, result: ScanResult, files: Optional[FileSet], ep,
-               test_index: Sequence[Tuple[str, str]], cluster: int, project_files: int) -> GoldfishVerdict:
+               test_index: Sequence[Tuple[str, str]], cluster: int, project_files: int,
+               *, source: Sequence[str]) -> GoldfishVerdict:
     secret = f.rule_id in screening.SECRET_RULES
     prove = list(f.evidence[:8])
     if f.location.snippet:
@@ -268,7 +285,7 @@ def _challenge(f: Finding, result: ScanResult, files: Optional[FileSet], ep,
         reading.extend(s.get("files", ()))
     # The file of a secret finding holds the value, so the reviewer works from a redacted excerpt instead.
     reading = list(dict.fromkeys(p for p in reading if p and not (secret and p == f.location.path)))
-    excerpt = _excerpt(f, files) if secret else []
+    excerpt = _excerpt(f.location.line, source) if secret else []
 
     questions = _questions(f, disprove)
     verdict, conf_after = _decide(f, prove, disprove)
@@ -306,14 +323,56 @@ def _mask(line: str) -> str:
     return _STRING.sub(r"\1«redacted»\1", redact_line(line))
 
 
-def _excerpt(f: Finding, files: Optional[FileSet], radius: int = 8) -> List[str]:
-    """Redacted source around a secret in code. Configuration files are mostly values, so they are not excerpted."""
-    path, line = f.location.path, f.location.line
+def _excerpt(line: int, source: Sequence[str], radius: int = 8) -> List[str]:
+    start = max(0, line - 1 - radius)
+    return [f"{n}: {_mask(text) if n == line else text}"
+            for n, text in enumerate(source[start:line + radius], start + 1)]
+
+
+def _masked_source(files: Optional[FileSet], path: str, secret_lines: Iterable[int]) -> List[str]:
+    """Redacted lines of a code file, without any literal of the statements that start on ``secret_lines``, whose values
+    may have no known shape. Configuration files are mostly values, so they give no lines."""
     if files is None or not files.exists(path) or language_of(path) not in CODE_LANGUAGES:
         return []
-    start = max(0, line - 1 - radius)
-    return [f"{n}: {_mask(text) if n == line else redact_line(text)}"
-            for n, text in enumerate(files.lines(path)[start:line + radius], start + 1)]
+    text = files.text(path)
+    if language_of(path) == "python":
+        code, skel = lexer.strip_comments_py(text), lexer.skeleton_py(text)
+    else:
+        code, skel, _ = lexer.lex_js(text, jsx=not path.endswith((".ts", ".mts", ".cts")))
+    skel_lines = skel.split("\n")
+    offsets = [0]
+    for skel_line in skel_lines:
+        offsets.append(offsets[-1] + len(skel_line) + 1)
+    out, done = [], 0
+    values: Set[str] = set()
+    for line in sorted(secret_lines):
+        if not 0 < line <= len(skel_lines):
+            continue
+        # The skeleton blanks what is inside quotes, so there a blank run over other text is a literal.
+        for blank in re.compile(r"\s+").finditer(skel, max(done, offsets[line - 1]), offsets[_last_line(skel_lines, line)] - 1):
+            end = blank.end()
+            while end < len(skel) and skel[end].isspace():
+                end += 1  # the literal goes on after the statement's last counted line
+            value = code[blank.start():end].strip()
+            if blank.start() >= done and is_secret_literal(value):
+                values.add(value)
+                out += [text[done:blank.start()], mask_lines(text[blank.start():end])]
+                done = end
+    # The same value may be written again on a line that no rule reported.
+    masked = _QUOTED.sub(lambda m: MASK if m.group() in values else m.group(), "".join(out) + text[done:])
+    return redact(masked).split("\n")
+
+
+def _last_line(skel_lines: Sequence[str], first: int) -> int:
+    """The last line of the statement on line ``first``: brackets it opens are closed and no operator is left open."""
+    depth = 0
+    stop = min(len(skel_lines), first + _STATEMENT_LINES)
+    for n in range(first, stop):
+        line = skel_lines[n - 1]
+        depth += sum(line.count(c) for c in "([{") - sum(line.count(c) for c in ")]}")
+        if depth <= 0 and not _CONTINUES.search(line) and not _CONTINUED.match(skel_lines[n]):
+            return n
+    return stop
 
 
 def _decide(f: Finding, prove: Sequence[str], disprove: Sequence[str]) -> Tuple[str, str]:

@@ -13,7 +13,7 @@ MCP servers: transport authentication, token passthrough, audience validation, p
 
 An MCP server is reachable over HTTP and accepts tool calls without an access token.
 
-**Fix.** Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec requires: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.
+**Fix.** Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec describes: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.
 
 **Standards.** [CWE-306](https://cwe.mitre.org/data/definitions/306.html) · [MCP spec: authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization)
 

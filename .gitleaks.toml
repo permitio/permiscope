@@ -18,8 +18,10 @@ regexes = [
   '''^1\.0-MySecretPass$''',
   '''^GOCSX-a8s7d6f5g4h3$''',
   '''^-----BEGIN RSA PRIVATE KEY-----\\n2 \| \{BODY\}''',
+  '''^-----BEGIN PRIVATE KEY-----\\n\{BODY\}\\n-----END PRIVATE KEY-----''',
   '''^hunter2-signing-key$''',
   '''^k3x9QpL2vR8sT1wY$''',
+  '''^q8Zr41kPw0xT$''',
   '''^sk_live_EXAMPLESECRET''',
   '''^sk_test_placeholder$''',
 ]

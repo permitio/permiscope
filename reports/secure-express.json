@@ -4,7 +4,7 @@
     "version": "0.4.2"
   },
   "root": "examples/secure-express-api",
-  "scanned_at": "2026-12-14T15:10:39+00:00",
+  "scanned_at": "2026-12-15T13:06:24+00:00",
   "inventory": {
     "languages": {
       "typescript": 23
@@ -18,7 +18,7 @@
         "category": "agent-framework",
         "label": "Vercel AI SDK",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "argon2",
@@ -27,7 +27,7 @@
         "category": "authn",
         "label": "Argon2",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "jose",
@@ -36,7 +36,7 @@
         "category": "jwt",
         "label": "jose",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "jsonwebtoken",
@@ -45,16 +45,16 @@
         "category": "jwt",
         "label": "jsonwebtoken",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "@modelcontextprotocol/sdk",
         "ecosystem": "npm",
-        "version": "1.32.1",
+        "version": "1.32.0",
         "category": "mcp",
         "label": "MCP TypeScript SDK",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "@prisma/client",
@@ -63,7 +63,7 @@
         "category": "orm",
         "label": "Prisma",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "prisma",
@@ -81,7 +81,7 @@
         "category": "rate-limit",
         "label": "express-rate-limit",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "express-session",
@@ -90,7 +90,7 @@
         "category": "session",
         "label": "express-session",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "zod",
@@ -99,16 +99,16 @@
         "category": "validation",
         "label": "Zod",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "express",
         "ecosystem": "npm",
-        "version": "4.21.1",
+        "version": "5.1.0",
         "category": "web-framework",
         "label": "Express",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "cors",
@@ -117,7 +117,7 @@
         "category": "web-security",
         "label": "cors",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "helmet",
@@ -126,7 +126,7 @@
         "category": "web-security",
         "label": "Helmet",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       }
     ],
     "frameworks": [
@@ -172,7 +172,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/agent/tools.ts"
         }
       ],
       "tags": [
@@ -222,7 +222,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/agent/tools.ts"
         }
       ],
       "tags": [
@@ -329,7 +329,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         },
         {
           "line": 50,
@@ -343,7 +343,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -396,7 +396,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         },
         {
           "line": 50,
@@ -410,7 +410,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -465,7 +465,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         },
         {
           "line": 136,
@@ -479,7 +479,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         },
         {
           "line": 50,
@@ -493,7 +493,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -592,11 +592,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireRole('admin') (role check)"
+        "requireRole('admin') (role check, src/middleware/auth.ts:67)"
       ],
       "authz": "role",
       "authz_evidence": [
-        "requireRole('admin') (role check)"
+        "requireRole('admin') (role check, src/middleware/auth.ts:67)"
       ],
       "id_params": [],
       "data_ops": [
@@ -647,11 +647,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireRole('admin') (role check)"
+        "requireRole('admin') (role check, src/middleware/auth.ts:67)"
       ],
       "authz": "role",
       "authz_evidence": [
-        "requireRole('admin') (role check)"
+        "requireRole('admin') (role check, src/middleware/auth.ts:67)"
       ],
       "id_params": [
         "id"
@@ -721,11 +721,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner', 'billing') (permission check)"
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "resource",
       "authz_evidence": [
-        "requireOrgRole('owner', 'billing') (permission check)",
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)",
         "line 62: instance-level permission check `const allowed = await authorize(ctx.user, 'read', { type: '\u2026`",
         "line 83: instance-level permission check `const allowed = await authorize(ctx.user, 'refund', { type:\u2026`",
         "via delegateToAgent (src/lib/delegation.ts:21)",
@@ -1163,11 +1163,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner', 'billing') (permission check)"
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "scoped-query",
       "authz_evidence": [
-        "requireOrgRole('owner', 'billing') (permission check)",
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)",
         "line 80: query scoped to the caller"
       ],
       "id_params": [],
@@ -1248,11 +1248,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner', 'billing') (permission check)"
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "scoped-query",
       "authz_evidence": [
-        "requireOrgRole('owner', 'billing') (permission check)",
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)",
         "line 117: query scoped to the caller"
       ],
       "id_params": [],
@@ -1319,11 +1319,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner', 'billing') (permission check)"
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "resource",
       "authz_evidence": [
-        "requireOrgRole('owner', 'billing') (permission check)",
+        "requireOrgRole('owner', 'billing') (role check, src/middleware/auth.ts:76)",
         "line 142: instance-level permission check `const allowed = await authorize(req.user!, 'void', { type: \u2026`",
         "line 33: ownership check `if (resource.orgId !== user.orgId) return false;`",
         "via authorize (src/lib/permissions.ts:32)"
@@ -1616,11 +1616,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner') (permission check)"
+        "requireOrgRole('owner') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "resource",
       "authz_evidence": [
-        "requireOrgRole('owner') (permission check)",
+        "requireOrgRole('owner') (role check, src/middleware/auth.ts:76)",
         "line 40: instance-level permission check `const allowed = await authorize(req.user!, 'archive', { typ\u2026`"
       ],
       "id_params": [
@@ -1839,11 +1839,11 @@
       "authn": "enforced",
       "authn_evidence": [
         "requireAuth (authentication)",
-        "requireOrgRole('owner') (permission check)"
+        "requireOrgRole('owner') (role check, src/middleware/auth.ts:76)"
       ],
       "authz": "scoped-query",
       "authz_evidence": [
-        "requireOrgRole('owner') (permission check)",
+        "requireOrgRole('owner') (role check, src/middleware/auth.ts:76)",
         "line 52: query scoped to the caller"
       ],
       "id_params": [],
@@ -2034,12 +2034,14 @@
   },
   "findings": [],
   "coverage": {
-    "files_seen": 28,
-    "files_analyzed": 28,
+    "files_seen": 29,
+    "files_analyzed": 29,
     "skipped": {},
     "by_language": {
       "markdown": 1,
-      "json": 3,
+      "json": 2,
+      "sql": 1,
+      "toml": 1,
       "prisma": 1,
       "typescript": 23
     },
@@ -3681,7 +3683,7 @@
     {
       "area": "coverage",
       "rating": "good",
-      "rationale": "Analyzed 28 files and 31 entrypoints with 3 unknown-authn."
+      "rationale": "Analyzed 29 files and 31 entrypoints with 3 unknown-authn."
     }
   ],
   "agentic_delta": [

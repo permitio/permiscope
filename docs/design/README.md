@@ -14,4 +14,4 @@ For how Permiscope works today, read the code and these instead:
 - [`AGENTS.md`](../../AGENTS.md): the contributor guide, covering commands, architecture, and conventions
 - [`docs/rules.md`](../rules.md): the rule catalog, generated from the engine
 - [`docs/research.md`](../research.md): the verified external facts the rules and mappings rely on
-- [`skills/permiscope/SKILL.md`](../../skills/permiscope/SKILL.md): the review workflow that assistants follow
+- [`plugins/permiscope/skills/permiscope/SKILL.md`](../../plugins/permiscope/skills/permiscope/SKILL.md): the review workflow that assistants follow

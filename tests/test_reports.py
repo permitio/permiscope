@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import unittest
 from collections import Counter
 from unittest import mock
@@ -61,6 +62,45 @@ class Formats(unittest.TestCase):
         results = data["runs"][0]["results"]
         self.assertTrue(results)
         self.assertTrue(all("partialFingerprints" in r for r in results))
+
+    def test_sarif_meets_the_schema_rules_that_code_scanning_rejects_a_file_for(self):
+        app = {**INVOICES_APP, "src/app.js": INVOICES_APP["src/app.js"].replace(
+            "app.get('/inv", "// permiscope-ignore PSC-AUTHZ-001 -- reviewed\napp.get('/inv").replace(
+            "{ id: req.params.id } });", "{ id: req.params.id } }); // permiscope-ignore PSC-AUTHZ-001 -- reviewed")}
+        run = json.loads(render(scan_files(app), "sarif"))["runs"][0]
+        for rule in run["tool"]["driver"]["rules"]:
+            tags = rule["properties"]["tags"]
+            self.assertEqual(len(set(tags)), len(tags), f"{rule['id']}: tags must be unique")
+        suppressions = [s for r in run["results"] for s in r.get("suppressions", ())]
+        self.assertEqual([{"kind": "inSource", "status": "accepted", "justification": "inline: reviewed"}], suppressions)
+
+    def test_sarif_locations_are_uri_references(self):
+        route = ("import { prisma } from '@/lib/prisma';\n"
+                 "export async function GET(req: Request, { params }: { params: { id: string } }) {\n"
+                 "  return Response.json(await prisma.order.findUnique({ where: { id: params.id } }));\n}\n")
+        result = scan_files({"package.json": '{"dependencies":{"next":"14"}}', "app/api/c#/[id]/route.ts": route,
+                             "app/api/100% é/[id]/route.ts": route, "app/api/plain-1_a/~x/route.ts": route})
+        uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                for r in json.loads(render(result, "sarif"))["runs"][0]["results"]}
+        self.assertEqual({"app/api/c%23/%5Bid%5D/route.ts", "app/api/100%25%20%C3%A9/%5Bid%5D/route.ts",
+                          "app/api/plain-1_a/~x/route.ts"}, uris)
+
+    def test_every_format_names_the_files_that_could_not_be_parsed(self):
+        result = scan_files({"requirements.txt": "fastapi\n", "app.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                             "auth.py": "match ! x:\n"})
+        version = "Python {}.{}".format(*sys.version_info)
+        for fmt in ("terminal", "md", "json", "sarif", "agent", "html"):
+            with self.subTest(fmt=fmt):
+                out = render(result, fmt)
+                self.assertIn("auth.py", out)
+                self.assertIn(version, out, "which interpreter read the code")
+        self.assertIn("1 file or step could not be analyzed", render(result, "terminal"))
+        notes = json.loads(render(result, "sarif"))["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        self.assertEqual(1, sum(n["level"] == "warning" and "auth.py: " in n["message"]["text"] for n in notes))
+        result.coverage.rule_errors.append("PSC-AUTHN-001: ValueError: x")
+        self.assertIn("PSC-AUTHN-001: ValueError: x", render(result, "terminal"))
+        self.assertIn("PSC-AUTHN-001: ValueError: x", render(result, "sarif"))
+        self.assertNotIn("could not be analyzed", render(scan_files(INVOICES_APP), "terminal"))
 
     def test_agent_limit_keeps_instructions_and_explains_omission(self):
         self.assertGreater(len(self.result.open_findings()), 1)

@@ -40,7 +40,7 @@ The main command. Scans a repository and prints findings, posture, coverage, the
 ```bash
 permiscope scan .                                   # terminal summary
 permiscope scan . --format agent                    # compact brief for AI assistants
-permiscope scan . --format md -o report.md          # full Markdown report
+permiscope scan . --format md -o .permiscope/report.md   # full Markdown report
 permiscope scan . --format sarif -o permiscope.sarif --fail-on high --min-confidence high
 permiscope scan . --goldfish                        # lower confidence where counter-evidence exists
 permiscope scan . --changed-since origin/main       # only findings in changed files
@@ -68,7 +68,7 @@ Lists all rules. `--format md` produces the same catalog as the [rule reference]
 
 ## explain
 
-Explains one rule: what it detects, why it matters, how to verify a finding, how to fix it, which tests prove the fix, and the standards it maps to.
+Explains one rule: what it detects, why it matters, how to fix it, which tests prove the fix, and the standards it maps to.
 
 ```bash
 permiscope explain PSC-AUTHZ-001

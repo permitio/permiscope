@@ -493,6 +493,22 @@ class JsxText(unittest.TestCase):
                 self.assertTrue(skel.endswith("function f() { next(' '); }\n"), skel)
                 self.assertEqual((skel.count("{"), len(src), None), (skel.count("}"), len(skel), unterminated))
 
+    def test_code_after_an_element_is_code(self):
+        follows = "app.delete('/x', async (c) => { next('a'); });\n"
+        for before in ("app.get('/', (c) => c.html(<h1>Home</h1>));\n", "res.send(renderToString(<App url={req.url} />));\n", "const Home = () => <h1>Home</h1>;\n",
+                       "const Home = () => (\n  <h1>\n    Home <b>x</b>, don't\n  </h1>\n);\n", "const f = <><b>x</b></>;\n", "const a = <p>{ok ? <b>x</b> : t('it', { n })}</p>;\n",
+                       "const b = <A icon={<p>don't</p>} on={() => go()}>it's</A>;\n", "const f = <T extends object>(x: T) => x;\nconst c = <i>x</i>;\n"):
+            with self.subTest(before=before):
+                skel = lexer.lex_js(before + follows, jsx=True)[1]
+                self.assertTrue(skel.endswith("app.delete('  ', async (c) => { next(' '); });\n"), skel)
+
+    def test_text_after_a_nested_element_is_text(self):
+        items = "<li>x</li>" * 400  # the opening tag is far behind
+        for jsx in ("<p><b>x</b>, don't {n}</p>", f"<ul>{items}<li>x</li> don't <b>y</b></ul>", "<p>a<b>x</b> it's <i>y</i></p>", "<p><br/> isn't <i>y</i></p>"):
+            with self.subTest(jsx=jsx[:40]):
+                skel = lexer.lex_js(f"const x = {jsx};\nfunction f() {{ next('a'); }}\n", jsx=True)[1]
+                self.assertTrue(skel.endswith("function f() { next(' '); }\n"), skel[-80:])
+
     def test_code_that_resembles_tags_is_code(self):
         for src in ("if (a < b && c > 'd') { e('f'); }", "const f = <T extends object>(x = 'a{') => { g('h'); };", "x = useState<string>('a{');",
                     "const p: Promise<string> = q('a{'); /* c */", "for (let i = 0; i < n; i++) { if (i > 1) r('{'); }",

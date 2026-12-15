@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 CONFIDENCES = ("high", "medium", "low")
 KINDS = ("vulnerability", "architectural-risk", "agentic-risk", "hardening")
 CATEGORIES = ("authentication", "authorization", "policy", "tokens", "agentic", "mcp", "lifecycle")
+STATUSES = ("open", "suppressed", "baseline")
+VERDICTS = ("confirmed", "likely", "dismissed", "intended", "needs-runtime")
 AUTHN_STATES = ("enforced", "public", "none", "unknown")
 AUTHZ_STATES = ("resource", "scoped-query", "permission", "role", "none", "unknown")
 
@@ -46,6 +48,16 @@ def _fits(value: Any, annotation: str) -> bool:
     if expected is None:
         return True  # Any, or a nested model that was built, and so checked, first
     return isinstance(value, expected) and isinstance(value, bool) == (outer == "bool")
+
+
+def _one_of(name: str, value: Any, allowed: Tuple[str, ...]) -> None:
+    if value not in allowed:
+        raise ValueError(f"{name} must be one of {', '.join(allowed)}, not {str(value)[:40]!r}")
+
+
+def _share(name: str, value: Any) -> None:
+    if value is not None and (not _fits(value, "float") or not 0 <= value <= 1):  # NaN fails the comparison too
+        raise ValueError(f"{name} must be a number from 0 to 1, not {str(value)[:40]!r}")
 
 
 class _Dict:
@@ -235,7 +247,22 @@ class Finding(_Dict):
     def from_dict(cls, d: Dict[str, Any]) -> "Finding":
         d = dict(d)
         d["location"] = _typed(Location, d["location"])
-        return _typed(cls, d)
+        finding = _typed(cls, d)
+        for name, allowed in (("severity", SEVERITIES), ("confidence", CONFIDENCES), ("kind", KINDS),
+                              ("category", CATEGORIES), ("status", STATUSES)):
+            _one_of(f"Finding.{name}", getattr(finding, name), allowed)
+        _share("Finding.probability", finding.probability)
+        for signal in finding.screening:
+            if not all(isinstance(v, str) for v in signal.values()):
+                raise TypeError("the values in Finding.screening must be strings")
+        if finding.review is not None:
+            review = finding.review
+            _one_of("Finding.review.verdict", review.get("verdict"), VERDICTS)
+            for name in ("probability", "combined"):
+                _share(f"Finding.review.{name}", review.get(name))
+            if not all(isinstance(review.get(name, ""), str) for name in ("note", "reviewer")):
+                raise TypeError("Finding.review.note and Finding.review.reviewer must be strings")
+        return finding
 
 
 @dataclass

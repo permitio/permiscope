@@ -256,7 +256,7 @@ def _setup_cfg_requirements(text: str) -> Iterable[Tuple[str, Optional[str]]]:
 
 def _is_python_manifest(path: str) -> Optional[str]:
     name = path.rsplit("/", 1)[-1]
-    if re.fullmatch(r"requirements[\w.-]*\.(txt|in)", name):
+    if re.fullmatch(r"requirements[\w.-]*\.(txt|in)", name) or re.search(r"(?:^|/)requirements/[\w.-]+\.txt$", path):
         return "requirements"
     if name in ("pyproject.toml", "Pipfile", "setup.cfg"):
         return name

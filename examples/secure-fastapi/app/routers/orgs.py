@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import audit
 from app.database import get_db
-from app.deps import get_current_user, require_org_member
+from app.deps import get_current_user, require_org_member, require_role
 from app.models import Organization, Patient, User
 from app.schemas import OrgOut, PatientOut
 
@@ -25,7 +26,11 @@ def get_my_org(
     return org
 
 
-@router.get("/{org_id}/patients", response_model=list[PatientOut])
+@router.get(
+    "/{org_id}/patients",
+    response_model=list[PatientOut],
+    dependencies=[Depends(require_role("clinician", "admin"))],
+)
 def list_org_patients(
     org_id: int,
     limit: int = Query(default=50, ge=1, le=200),
@@ -33,6 +38,11 @@ def list_org_patients(
     member: User = Depends(require_org_member),
     db: Session = Depends(get_db),
 ) -> list[Patient]:
-    """List patients registered with an organization the caller belongs to."""
+    """List patients registered with an organization, for its clinicians and admins."""
     stmt = select(Patient).where(Patient.org_id == org_id).order_by(Patient.last_name)
-    return list(db.scalars(stmt.limit(limit).offset(offset)))
+    patients = list(db.scalars(stmt.limit(limit).offset(offset)))
+    audit.record(
+        db, "patient.list", actor=member, resource_type="patient", patient_ids=[p.id for p in patients]
+    )
+    db.commit()
+    return patients

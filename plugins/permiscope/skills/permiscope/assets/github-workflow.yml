@@ -16,6 +16,7 @@ jobs:
     permissions:
       contents: read
       security-events: write # SARIF upload to code scanning
+      actions: read # needed by the upload in private repositories
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }

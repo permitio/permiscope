@@ -3,7 +3,7 @@ import unittest
 
 import tests.helpers  # noqa: F401  (sys.path)
 
-from permiscope.redact import redact, redact_line
+from permiscope.redact import _MASKED_FORMATS, SECRET_PATTERNS, redact, redact_line
 
 AWS = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB = "ghp_" + "a" * 36
@@ -46,6 +46,8 @@ STRUCTURES = [
     "x = os.getenv('JWT_SIGNING') or '{}'", "const k = process.env['HMAC_PRIVATE'] ?? '{}';",
     "const k = process.env.SESSION_KEY || '{}';", "const {{ JWT_SECRET = '{}' }} = process.env", "secret_key: str = Field('{}')",
     "secret = Buffer.from('{}')", "jwt.encode({{'sub': u, 'role': 'x'}}, '{}', algorithm='HS256')", "jwt.decode(t, key='{}')",
+    "jwt.verify(t, Buffer.from('{}', 'base64'))", "jwt.verify(t, new TextEncoder().encode('{}'))", "jwt.decode(t, bytes('{}', 'utf-8'))",
+    "jwt.sign(p, crypto.createSecretKey(Buffer.from('{}', 'hex')))", "jwt.decode(t, base64.b64decode('{}'))",
     "jwt.sign({{ sub: u.id, role: 'admin' }}, \"{}\", {{ expiresIn: '1h' }})", "headers={{'X-API-Key': '{}'}}",
     "headers = {{'Authorization': 'Token {}'}}", "export API_KEY={}", "DB_PASSWORD={}", "  - SECRET_KEY={}", "SECRET = '{}",
 ]
@@ -77,6 +79,21 @@ class Redact(unittest.TestCase):
         excerpt = f"1 | KEY = -----BEGIN RSA PRIVATE KEY-----\n2 | {BODY}\n3 | -----END RSA PRIVATE KEY-----\n4 | x = 1"
         self.assertNotIn(BODY, redact(excerpt))
         self.assertIn("4 | x = 1", redact(excerpt))
+
+    def test_a_block_is_masked_across_its_lines_and_keeps_their_number(self):
+        block = (f"a = 1\nKEY = '-----BEGIN PRIVATE KEY-----\n{BODY}\n-----END PRIVATE KEY-----'\n"
+                 f"b = jwt.encode(\n            payload,\n            '{PW}',\n            algorithm='HS256')\nc = 'shown'")
+        out = redact(block).split("\n")
+        self.assertEqual(len(block.split("\n")), len(out))
+        self.assertNotIn(BODY, "\n".join(out))
+        self.assertNotIn(PW, "\n".join(out))
+        self.assertEqual(["a = 1", "            algorithm='HS256')", "c = 'shown'"], [out[0], out[7], out[8]])
+
+    def test_blocks_take_linear_time(self):
+        start = time.perf_counter()
+        for run in ("'-----BEGIN PRIVATE KEY-----'\n", "jwt.sign(\n"):
+            redact(run * (300_000 // len(run)))
+        self.assertLess(time.perf_counter() - start, 10.0)
 
     def test_a_literal_that_holds_a_known_format_is_masked_whole(self):
         self.assertEqual('private_key: "«redacted»"', redact_line(f'private_key: "abc {AWS} tail"'))
@@ -142,6 +159,7 @@ class Redact(unittest.TestCase):
     def test_ordinary_code_untouched(self):
         for line in ("const userId = req.params.id;", "if token is None:", "secret: process.env.SESSION_SECRET,", 'password = ""',
                      "jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] })",
+                     "jwt.verify(token, Buffer.from(process.env.JWT_SECRET, 'base64'))", "jwt.verify(token, config.get('jwt.secret'))",
                      'jwt.decode(token, options={"verify_signature": False})', "jwt.decode(token, key, algorithms=['RS256'])",
                      "crypto.createHmac('sha256', secret)", "new TextEncoder().encode(process.env.AUTH_SECRET)",
                      "token = request.headers.get('Authorization')", "user = authenticate(username=username, password=password)",
@@ -166,6 +184,23 @@ class Redact(unittest.TestCase):
         for line in ('password = "1.0-MySecretPass"', 'api_key = "12345678"', 'token = "1.2.3.4.5"'):
             with self.subTest(line=line):
                 self.assertIn("«redacted»", redact_line(line))
+
+
+class EveryFormat(unittest.TestCase):
+    """Each known format is masked by itself, where no name or call around it says it is a secret."""
+
+    ALONE = (AWS, GITHUB, SLACK, STRIPE, "sk_test_" + BODY[:24], "SK" + HEX, OPENAI, ANTHROPIC, GOOGLE, PERMIT, JWT)
+
+    def test_masked_without_a_telling_name(self):
+        for secret in self.ALONE:
+            with self.subTest(secret=secret[:8]):
+                self.assertEqual("connect('«redacted»')", redact_line(f"connect('{secret}')"))
+
+    def test_every_pattern_has_a_sample(self):
+        samples = [*self.ALONE, *MORE_FORMATS.values(), f"-----BEGIN PRIVATE KEY-----{BODY}"]
+        for pattern in [p for _, p in SECRET_PATTERNS] + _MASKED_FORMATS:
+            with self.subTest(pattern=pattern.pattern[:40]):
+                self.assertTrue(any(pattern.search(sample) for sample in samples))
 
 
 if __name__ == "__main__":

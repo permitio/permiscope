@@ -353,17 +353,13 @@ def fixtures() -> List[Dict[str, Any]]:
 
 def benchmarks() -> Dict[str, Any]:
     reports = REPO / "reports"
-    published, totals = [], {"targets": 0, "files": 0, "entrypoints": 0, "findings": 0}
+    published = []
     for name, (label, kind, source) in TARGETS.items():
         if kind == "real-world":
             continue
         d = _load(reports / f"{name}.json")
         cov = d.get("coverage") or {}
         open_f = [f for f in d.get("findings", []) if f.get("status", "open") == "open"]
-        totals["targets"] += 1
-        totals["files"] += cov.get("files_analyzed", 0)
-        totals["entrypoints"] += cov.get("entrypoints_total", 0)
-        totals["findings"] += len(open_f)
         sev: Dict[str, int] = defaultdict(int)
         for f in open_f:
             sev[f.get("severity", "info")] += 1
@@ -379,17 +375,9 @@ def benchmarks() -> Dict[str, Any]:
         {"id": t["id"], "files": t["files_analyzed"], "entrypoints": t["entrypoints"], "seconds": t["seconds"]}
         for t in real["targets"]
     ]
-    for k in totals:
-        totals[k] += real["totals"][k]
-    goldfish = {"reviewed": 0, "supported": 0, "contested": 0, "inconclusive": 0, "targets": 0}
-    for path in sorted((reports / "goldfish").glob("*.json")):
-        s = _load(path).get("summary") or {}
-        goldfish["targets"] += 1
-        for k in ("reviewed", "supported", "contested", "inconclusive"):
-            goldfish[k] += int(s.get(k, 0))
-    goldfish["targets"] += real["totals"]["targets"]
-    for k in ("reviewed", "supported", "contested", "inconclusive"):
-        goldfish[k] += real["goldfish"][k]
+    # The site calls these open-source codebases, so this repository's own examples stay out of them.
+    totals = {k: real["totals"][k] for k in ("targets", "files", "entrypoints", "findings")}
+    goldfish = {**real["goldfish"], "targets": totals["targets"]}
     # The dogfood reports may predate the current version; the fixture results are always current.
     return {"version": real["version"], "totals": totals, "published": published, "realWorld": real_world,
             "goldfish": goldfish, "fixtures": fixtures(), "calibration": calibration()}

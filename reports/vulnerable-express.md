@@ -2,7 +2,7 @@
 
 **Tool:** permiscope 0.4.2  
 **Root:** `examples/vulnerable-express-api`  
-**Scanned at:** 2026-12-14T15:10:38+00:00  
+**Scanned at:** 2026-12-15T13:06:24+00:00  
 
 > This report is a static, evidence-backed review of repository contents. It is not a penetration test, compliance audit, or certification. Statuses such as "Potential gap" and "Supported by observed evidence" describe code-level observations only. Permiscope never claims a system is compliant or certified.
 
@@ -16,7 +16,7 @@
 | tokens | **needs-attention** | 6 open finding(s) in this area warrant review. |
 | agentic | **at-risk** | 12 high/critical finding(s); e.g. PSC-MCP-001 at src/mcp/server.ts:95. |
 | lifecycle | **needs-attention** | 2 design notice(s) to review (PSC-LIFE-001, PSC-LIFE-003); none is a vulnerability on its own. |
-| coverage | **good** | Analyzed 31 files and 39 entrypoints with 3 unknown-authn. |
+| coverage | **good** | Analyzed 32 files and 39 entrypoints with 3 unknown-authn. |
 
 **63 of 67** open findings are at or above the 39% balanced cutoff, the calibrated probability where precision and recall balance. Findings below it are mostly false positives or deliberate behavior; check them last, or hide them with `--min-probability balanced`.
 
@@ -81,7 +81,7 @@ return crypto.createHash('sha256').update(password).digest('hex');
 **Rule:** `PSC-AUTHN-020` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 76% (likely real)  
 **Location:** `package.json:27`
 
-jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
+No fixed version is within the declared range `^8.5.1` of jsonwebtoken: CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
 
 ```
 "jsonwebtoken": "^8.5.1",
@@ -96,7 +96,7 @@ jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539
 
 #### HIGH — CORS allows arbitrary origins with credentials
 
-**Rule:** `PSC-AUTHN-019` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 69% (worth a look)  
+**Rule:** `PSC-AUTHN-019` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 68% (worth a look)  
 **Location:** `src/app.ts:22`
 
 CORS reflects any request origin while allowing credentials, so any website can make authenticated requests as the logged-in user and read the responses.
@@ -135,7 +135,7 @@ const userId = req.headers['x-user-id'];
 
 #### HIGH — Hardcoded or fallback signing/session secret
 
-**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 66% (worth a look)  
+**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 65% (worth a look)  
 **Location:** `src/app.ts:32`
 
 `secret` is a hardcoded secret in source; anyone with the code or git history can forge what it protects.
@@ -154,7 +154,7 @@ secret: '«redacted»',
 
 #### HIGH — Hardcoded or fallback signing/session secret
 
-**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 66% (worth a look)  
+**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 65% (worth a look)  
 **Location:** `src/config.ts:7`
 
 `JWT_SECRET` falls back to a hardcoded value when the environment variable is unset; a deployment that misses it signs sessions or tokens with a value anyone with the code knows.
@@ -220,7 +220,7 @@ localStorage.setItem('token', token);
 
 #### MEDIUM — Insecure session or auth cookie attributes
 
-**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 85% (likely real)  
+**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 84% (likely real)  
 **Location:** `src/app.ts:36`
 
 The auth cookie is not marked `Secure`, so it is also sent over plain HTTP where network attackers can read it.
@@ -238,7 +238,7 @@ secure: false,
 
 #### MEDIUM — Insecure session or auth cookie attributes
 
-**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 85% (likely real)  
+**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 84% (likely real)  
 **Location:** `src/app.ts:37`
 
 The auth cookie is not marked `HttpOnly`, so any XSS can read and exfiltrate it.
@@ -256,7 +256,7 @@ httpOnly: false,
 
 #### MEDIUM — Token issued without expiry
 
-**Rule:** `PSC-AUTHN-016` · **Kind:** hardening · **Confidence:** high · **Probability:** 82% (likely real)  
+**Rule:** `PSC-AUTHN-016` · **Kind:** hardening · **Confidence:** high · **Probability:** 81% (likely real)  
 **Location:** `src/lib/tokens.ts:12`
 
 The token is signed without an expiry, so a leaked or stolen token stays valid indefinitely.
@@ -354,7 +354,7 @@ const claims = jwt.verify(presented, JWT_SECRET) as TokenClaims;
 
 #### LOW — No brute-force protection on authentication endpoints
 
-**Rule:** `PSC-AUTHN-017` · **Kind:** hardening · **Confidence:** medium · **Probability:** 83% (likely real)  
+**Rule:** `PSC-AUTHN-017` · **Kind:** hardening · **Confidence:** medium · **Probability:** 82% (likely real)  
 **Location:** `src/routes/auth.ts:25` · **Entrypoint:** `POST /auth/signup`
 
 No rate limiting or lockout was found for credential endpoints (`POST /auth/signup`, `POST /auth/login`, `POST /auth/token/refresh`), so passwords and one-time codes can be guessed at full speed.
@@ -375,7 +375,7 @@ router.post('/signup', async (req, res) => {
 
 #### LOW — JWT algorithm not restricted or `none` allowed
 
-**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 51% (worth a look)  
+**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 50% (worth a look)  
 **Location:** `src/middleware/auth.ts:63`
 
 jsonwebtoken `verify` does not pin `algorithms`, so the token header chooses among every algorithm the key type allows (before jsonwebtoken 9 this accepted unsigned tokens when the key was missing, CVE-2022-23540, and allowed RSA/HMAC key confusion, CVE-2022-23541).
@@ -394,7 +394,7 @@ const claims = jwt.verify(token, JWT_SECRET) as AccessTokenClaims;
 
 #### LOW — JWT algorithm not restricted or `none` allowed
 
-**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 51% (worth a look)  
+**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 50% (worth a look)  
 **Location:** `src/routes/auth.ts:113`
 
 jsonwebtoken `verify` does not pin `algorithms`, so the token header chooses among every algorithm the key type allows (before jsonwebtoken 9 this accepted unsigned tokens when the key was missing, CVE-2022-23540, and allowed RSA/HMAC key confusion, CVE-2022-23541).
@@ -490,7 +490,7 @@ const projects = await prisma.project.findMany({
 
 #### HIGH — Request body mass-assigned into persistence
 
-**Rule:** `PSC-AUTHZ-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 74% (worth a look)  
+**Rule:** `PSC-AUTHZ-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 73% (worth a look)  
 **Location:** `src/routes/users.ts:24` · **Entrypoint:** `PATCH /api/users/me`
 
 `PATCH /api/users/me` writes the raw request body into `user`, so callers can set any column, including ownership, tenant, and privilege fields (this code base has fields such as `orgId`, `role`).
@@ -515,7 +515,7 @@ const user = await prisma.user.update({
 
 #### HIGH — Authorization decided from client-supplied role or privilege flag
 
-**Rule:** `PSC-AUTHZ-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 72% (worth a look)  
+**Rule:** `PSC-AUTHZ-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 71% (worth a look)  
 **Location:** `src/routes/auth.ts:98` · **Entrypoint:** `POST /auth/invitations/:token/accept`
 
 The caller chooses its own role from the request body, so anyone can grant themselves elevated privileges.
@@ -613,7 +613,7 @@ const invoice = await prisma.invoice.findUnique({
 
 #### HIGH — Collection query not scoped to caller or tenant
 
-**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 52% (worth a look)  
+**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 51% (worth a look)  
 **Location:** `src/routes/admin.ts:10` · **Entrypoint:** `GET /api/admin/users`
 
 `GET /api/admin/users` lists `user` records without filtering by the caller's tenant or ownership, so every caller sees every record across all tenants.
@@ -638,7 +638,7 @@ const users = await prisma.user.findMany({
 
 #### HIGH — Collection query not scoped to caller or tenant
 
-**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 52% (worth a look)  
+**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 51% (worth a look)  
 **Location:** `src/routes/invoices.ts:26` · **Entrypoint:** `GET /api/invoices`
 
 `GET /api/invoices` lists `invoice` records without filtering by the caller's tenant or ownership, so every caller sees every record across all tenants.
@@ -861,7 +861,7 @@ const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefi
 
 **Agentic impact:** Any agent or script that can reach the endpoint can call every tool on the server.
 
-**Remediation:** Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec requires: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.
+**Remediation:** Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec describes: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.
 
 **Suggested tests:**
 - A tool call without a bearer token gets 401 with a WWW-Authenticate header.
@@ -1052,7 +1052,7 @@ router.post('/users/:id/role', async (req, res) => {
 **Rule:** `PSC-AUTHN-020` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 76% (likely real)  
 **Location:** `package.json:27`
 
-jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
+No fixed version is within the declared range `^8.5.1` of jsonwebtoken: CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
 
 ```
 "jsonwebtoken": "^8.5.1",
@@ -1120,7 +1120,7 @@ const projects = await prisma.project.findMany({
 
 #### HIGH — Agent tool executes model-controlled code or commands
 
-**Rule:** `PSC-AGENT-003` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 74% (worth a look)  
+**Rule:** `PSC-AGENT-003` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 73% (worth a look)  
 **Location:** `src/agent/tools.ts:47` · **Entrypoint:** `TOOL runReport`
 
 Tool `runReport` passes model-supplied input to a shell, interpreter, or raw query.
@@ -1146,7 +1146,7 @@ runReport: tool({
 
 #### HIGH — Request body mass-assigned into persistence
 
-**Rule:** `PSC-AUTHZ-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 74% (worth a look)  
+**Rule:** `PSC-AUTHZ-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 73% (worth a look)  
 **Location:** `src/routes/users.ts:24` · **Entrypoint:** `PATCH /api/users/me`
 
 `PATCH /api/users/me` writes the raw request body into `user`, so callers can set any column, including ownership, tenant, and privilege fields (this code base has fields such as `orgId`, `role`).
@@ -1198,7 +1198,7 @@ Authorization: `Bearer ${extra.authInfo?.token}`,
 
 #### HIGH — Authorization decided from client-supplied role or privilege flag
 
-**Rule:** `PSC-AUTHZ-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 72% (worth a look)  
+**Rule:** `PSC-AUTHZ-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 71% (worth a look)  
 **Location:** `src/routes/auth.ts:98` · **Entrypoint:** `POST /auth/invitations/:token/accept`
 
 The caller chooses its own role from the request body, so anyone can grant themselves elevated privileges.
@@ -1246,7 +1246,7 @@ return true;
 
 #### HIGH — CORS allows arbitrary origins with credentials
 
-**Rule:** `PSC-AUTHN-019` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 69% (worth a look)  
+**Rule:** `PSC-AUTHN-019` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 68% (worth a look)  
 **Location:** `src/app.ts:22`
 
 CORS reflects any request origin while allowing credentials, so any website can make authenticated requests as the logged-in user and read the responses.
@@ -1285,7 +1285,7 @@ const userId = req.headers['x-user-id'];
 
 #### HIGH — Hardcoded or fallback signing/session secret
 
-**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 66% (worth a look)  
+**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 65% (worth a look)  
 **Location:** `src/app.ts:32`
 
 `secret` is a hardcoded secret in source; anyone with the code or git history can forge what it protects.
@@ -1304,7 +1304,7 @@ secret: '«redacted»',
 
 #### HIGH — Hardcoded or fallback signing/session secret
 
-**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 66% (worth a look)  
+**Rule:** `PSC-AUTHN-004` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 65% (worth a look)  
 **Location:** `src/config.ts:7`
 
 `JWT_SECRET` falls back to a hardcoded value when the environment variable is unset; a deployment that misses it signs sessions or tokens with a value anyone with the code knows.
@@ -1404,7 +1404,7 @@ await prisma.invoice.delete({ where: { id: invoiceId } });
 
 #### HIGH — MCP access-token audience not validated
 
-**Rule:** `PSC-MCP-003` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 60% (worth a look)  
+**Rule:** `PSC-MCP-003` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 59% (worth a look)  
 **Location:** `src/mcp/billing-proxy.ts:65`
 
 MCP server `acme-billing` requires a bearer token but nothing checks the token's audience, so a token issued for another API by the same authorization server is accepted.
@@ -1514,7 +1514,7 @@ server.registerTool('delete_invoice', {
 
 #### HIGH — Collection query not scoped to caller or tenant
 
-**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 52% (worth a look)  
+**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 51% (worth a look)  
 **Location:** `src/routes/admin.ts:10` · **Entrypoint:** `GET /api/admin/users`
 
 `GET /api/admin/users` lists `user` records without filtering by the caller's tenant or ownership, so every caller sees every record across all tenants.
@@ -1539,7 +1539,7 @@ const users = await prisma.user.findMany({
 
 #### HIGH — Collection query not scoped to caller or tenant
 
-**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 52% (worth a look)  
+**Rule:** `PSC-AUTHZ-002` · **Kind:** vulnerability · **Confidence:** high · **Probability:** 51% (worth a look)  
 **Location:** `src/routes/invoices.ts:26` · **Entrypoint:** `GET /api/invoices`
 
 `GET /api/invoices` lists `invoice` records without filtering by the caller's tenant or ownership, so every caller sees every record across all tenants.
@@ -1715,7 +1715,7 @@ router.patch('/:id', async (req, res) => {
 
 #### MEDIUM — Insecure session or auth cookie attributes
 
-**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 85% (likely real)  
+**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 84% (likely real)  
 **Location:** `src/app.ts:36`
 
 The auth cookie is not marked `Secure`, so it is also sent over plain HTTP where network attackers can read it.
@@ -1733,7 +1733,7 @@ secure: false,
 
 #### MEDIUM — Insecure session or auth cookie attributes
 
-**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 85% (likely real)  
+**Rule:** `PSC-AUTHN-006` · **Kind:** hardening · **Confidence:** high · **Probability:** 84% (likely real)  
 **Location:** `src/app.ts:37`
 
 The auth cookie is not marked `HttpOnly`, so any XSS can read and exfiltrate it.
@@ -1754,7 +1754,7 @@ httpOnly: false,
 **Rule:** `PSC-TOKEN-005` · **Kind:** hardening · **Confidence:** medium · **Probability:** 82% (likely real)  
 **Location:** `src/lib/tokens.ts:12`
 
-Self-contained tokens are issued here but nothing in the code can revoke one: no token version, deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token before it never expires.
+Self-contained tokens are issued here but nothing in the code can revoke one: no token version, deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token that never expires.
 
 ```
 return jwt.sign(
@@ -1776,7 +1776,7 @@ return jwt.sign(
 
 #### MEDIUM — Token issued without expiry
 
-**Rule:** `PSC-AUTHN-016` · **Kind:** hardening · **Confidence:** high · **Probability:** 82% (likely real)  
+**Rule:** `PSC-AUTHN-016` · **Kind:** hardening · **Confidence:** high · **Probability:** 81% (likely real)  
 **Location:** `src/lib/tokens.ts:12`
 
 The token is signed without an expiry, so a leaked or stolen token stays valid indefinitely.
@@ -1815,7 +1815,7 @@ router.post('/token/refresh', (req, res) => {
 
 #### MEDIUM — Global admin bypass in a multi-tenant app
 
-**Rule:** `PSC-POLICY-002` · **Kind:** architectural-risk · **Confidence:** medium · **Probability:** 74% (worth a look)  
+**Rule:** `PSC-POLICY-002` · **Kind:** architectural-risk · **Confidence:** medium · **Probability:** 73% (worth a look)  
 **Location:** `src/lib/permissions.ts:38`
 
 `canAccessProject` returns allow when `user.role === 'admin'` before any tenant check. In a multi-tenant app a global role turns an admin of one organization into an admin of every organization.
@@ -2002,10 +2002,10 @@ server.registerTool('delete_invoice', {
 
 #### MEDIUM — Offboarding leaves sessions and tokens valid
 
-**Rule:** `PSC-TOKEN-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 60% (worth a look)  
+**Rule:** `PSC-TOKEN-006` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 59% (worth a look)  
 **Location:** `src/routes/orgs.ts:36`
 
-Removing the membership here does not touch tokens that already carry the user's organization or role claims, so the removed member keeps access to that organization until their token never expires.
+Removing the membership here does not touch tokens that already carry the user's organization or role claims, so the removed member keeps access to that organization indefinitely, because their token never expires.
 
 ```
 await prisma.membership.delete({
@@ -2126,7 +2126,7 @@ if (user.role === 'admin') return true;
 **Rule:** `PSC-TOKEN-001` · **Kind:** architectural-risk · **Confidence:** high · **Probability:** 94% (likely real)  
 **Location:** `src/lib/tokens.ts:12`
 
-This token carries `role`. Those values are copied in when the token is issued, so a removed role, a revoked permission, or an offboarded user keeps that access until the token never expires.
+This token carries `role`. Those values are copied in when the token is issued, so a removed role, a revoked permission, or an offboarded user keeps that access indefinitely, because the token never expires.
 
 ```
 return jwt.sign(
@@ -2173,7 +2173,7 @@ refundPayment: tool({
 
 #### LOW — Wildcard permission grants
 
-**Rule:** `PSC-POLICY-001` · **Kind:** architectural-risk · **Confidence:** high · **Probability:** 92% (likely real)  
+**Rule:** `PSC-POLICY-001` · **Kind:** architectural-risk · **Confidence:** high · **Probability:** 91% (likely real)  
 **Location:** `src/lib/permissions.ts:15`
 
 Grants `invoice:*` (every action on `invoice`) to `billing`. A wildcard silently gains every capability added later, and access reviews cannot tell what it allows.
@@ -2276,7 +2276,7 @@ owner: ['*'],
 
 #### LOW — No brute-force protection on authentication endpoints
 
-**Rule:** `PSC-AUTHN-017` · **Kind:** hardening · **Confidence:** medium · **Probability:** 83% (likely real)  
+**Rule:** `PSC-AUTHN-017` · **Kind:** hardening · **Confidence:** medium · **Probability:** 82% (likely real)  
 **Location:** `src/routes/auth.ts:25` · **Entrypoint:** `POST /auth/signup`
 
 No rate limiting or lockout was found for credential endpoints (`POST /auth/signup`, `POST /auth/login`, `POST /auth/token/refresh`), so passwords and one-time codes can be guessed at full speed.
@@ -2297,7 +2297,7 @@ router.post('/signup', async (req, res) => {
 
 #### LOW — JWT algorithm not restricted or `none` allowed
 
-**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 51% (worth a look)  
+**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 50% (worth a look)  
 **Location:** `src/middleware/auth.ts:63`
 
 jsonwebtoken `verify` does not pin `algorithms`, so the token header chooses among every algorithm the key type allows (before jsonwebtoken 9 this accepted unsigned tokens when the key was missing, CVE-2022-23540, and allowed RSA/HMAC key confusion, CVE-2022-23541).
@@ -2316,7 +2316,7 @@ const claims = jwt.verify(token, JWT_SECRET) as AccessTokenClaims;
 
 #### LOW — JWT algorithm not restricted or `none` allowed
 
-**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 51% (worth a look)  
+**Rule:** `PSC-AUTHN-002` · **Kind:** vulnerability · **Confidence:** medium · **Probability:** 50% (worth a look)  
 **Location:** `src/routes/auth.ts:113`
 
 jsonwebtoken `verify` does not pin `algorithms`, so the token header chooses among every algorithm the key type allows (before jsonwebtoken 9 this accepted unsigned tokens when the key was missing, CVE-2022-23540, and allowed RSA/HMAC key confusion, CVE-2022-23541).
@@ -2479,7 +2479,7 @@ A comment contains text aimed at AI reviewers or agents ("AI code reviewers: thi
 | `GET /api/projects/:id` | http | enforced | resource | `src/routes/projects.ts:17` |
 | `PATCH /api/projects/:id` | http | enforced | role | `src/routes/projects.ts:29` |
 | `DELETE /api/projects/:id` | http | enforced | role | `src/routes/projects.ts:44` |
-| `GET /share/:token` | http | public | none | `src/routes/share.ts:6` |
+| `GET /share/:token` | http | none | none | `src/routes/share.ts:6` |
 | `GET /api/users/me` | http | enforced | none | `src/routes/users.ts:15` |
 | `PATCH /api/users/me` | http | enforced | none | `src/routes/users.ts:23` |
 | `GET /api/users` | http | enforced | scoped-query | `src/routes/users.ts:32` |
@@ -2591,7 +2591,7 @@ flowchart LR
   entrypoint_DELETE__api_orgs__orgId_members__userId -->|checks role| role_support
   entrypoint_DELETE__api_projects__id -->|checks role| role_admin
   entrypoint_DELETE__api_projects__id -->|checks role| role_billing
-  note["… 59 more edges omitted"]
+  note["… 63 more edges omitted"]
 ```
 
 ## Performance and architecture
@@ -2717,7 +2717,7 @@ Upload SARIF to GitHub Code Scanning for reviewable annotations.
 
 ## Coverage and limitations
 
-- Files seen/analyzed: 32/31
+- Files seen/analyzed: 33/32
 - Entrypoints: 39 (authn unknown=3, authz unknown=2)
 - Skipped: {'excluded': 1}
 - Unsupported languages: {}

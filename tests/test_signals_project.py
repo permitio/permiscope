@@ -233,6 +233,18 @@ class Posture(unittest.TestCase):
         self.assertEqual("needs-attention", by_area([low_p])["authorization"].rating)
         self.assertEqual("needs-attention", by_area([dismissed])["authorization"].rating)
         self.assertEqual("at-risk", by_area([high_p])["authorization"].rating)
+        self.assertIn("set aside by a review verdict", by_area([dismissed])["authorization"].rationale)
+        low_p.confidence = "high"
+        self.assertIn("probability cutoff", by_area([low_p, dismissed])["authorization"].rationale)
+
+    def test_code_that_could_not_be_parsed_lowers_coverage(self):
+        files = {f"m{i}.py": "x = 1\n" for i in range(30)}
+        files["app.py"] = "from flask import Flask, request, abort\napp = Flask(__name__)\n@app.get('/')\ndef home():\n    return 'ok'\n"
+        for broken, expected in ((None, "good"), ("tests/test_a.py", "good"), ("auth.py", "partial")):
+            with self.subTest(broken=broken):
+                result = scan_files({**files, **({broken: "def (:\n"} if broken else {})})
+                coverage = next(p for p in result.posture if p.area == "coverage")
+                self.assertEqual(expected, coverage.rating, coverage.rationale)
 
     def test_agent_configs_detected_and_reflected_in_posture_and_delta(self):
         result = scan_files({

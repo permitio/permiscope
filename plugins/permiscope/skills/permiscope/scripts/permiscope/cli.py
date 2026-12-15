@@ -14,7 +14,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from . import __version__, outfile
 from .config import CONFIG_FILENAME, Config, ConfigError, load_config, parse_config
@@ -69,6 +69,12 @@ def _git_ref(value: str) -> str:
     return value
 
 
+def _limit_arg(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of 1 or more; omit --limit to show everything")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="permiscope",
@@ -90,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--changed-since", metavar="REF", type=_git_ref, help="only findings in files changed since git REF")
     _add_no_suppress(scan)
     _add_filters(scan)
-    scan.add_argument("--limit", type=int, metavar="N", help="max findings to display")
+    scan.add_argument("--limit", type=_limit_arg, metavar="N", help="max findings to display")
     scan.add_argument("--goldfish", action="store_true",
                       help="run Goldfish anti-FP challenge and lower confidence on contested findings")
     _add_review_options(scan)
@@ -124,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_output(report)
     _add_gate(report)
     _add_filters(report)
-    report.add_argument("--limit", type=int, metavar="N")
+    report.add_argument("--limit", type=_limit_arg, metavar="N")
     _add_review_options(report)
     _add_verbosity(report)
 
@@ -137,7 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     diff = sub.add_parser("diff", help="show findings introduced relative to a git ref")
     _add_path(diff)
-    diff.add_argument("--base", required=True, metavar="REF", type=_git_ref, help="git ref to compare against")
+    diff.add_argument("--base", required=True, metavar="REF", type=_git_ref, help="git ref to compare against, from where HEAD branched off it (the merge base)")
     diff.add_argument("--format", choices=["terminal", "md", "json"], default="terminal")
     _add_gate(diff)
     _add_min_probability(diff, "new findings")
@@ -159,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Verdicts always report confidence before/after; `scan --goldfish` applies it to a scan report.
     gold.add_argument("--apply", action="store_true", help=argparse.SUPPRESS)
     gold.add_argument("--scan-json", metavar="FILE", help="reuse a saved scan JSON instead of re-scanning")
-    gold.add_argument("--limit", type=int, metavar="N", help="max findings to challenge")
+    gold.add_argument("--limit", type=_limit_arg, metavar="N", help="max findings to challenge")
     gold.add_argument("--min-severity", choices=["critical", "high", "medium", "low", "info"], default="low",
                       help="lowest severity to challenge (default: low)")
     gold.add_argument("--rule", action="append", metavar="ID", dest="rules",
@@ -268,18 +274,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_diff(args)
         if args.command == "goldfish":
             return cmd_goldfish(args)
-        print(f"permiscope: unknown command {args.command!r}", file=sys.stderr)
+        _error(f"unknown command {args.command!r}")
         return EXIT_USAGE
     except (ConfigError, OutputError) as exc:
-        print(f"permiscope: {exc}", file=sys.stderr)
+        _error(str(exc))
         return EXIT_USAGE
-    except BrokenPipeError:
-        return EXIT_OK
     except Exception as exc:  # noqa: BLE001 — surface as exit 3
         if getattr(args, "verbose", False):
             raise
-        print(f"permiscope: internal error: {type(exc).__name__}: {exc}\n"
-              f"Rerun with -v for a traceback, and report it at {ISSUES_URL}", file=sys.stderr)
+        _error(f"internal error: {type(exc).__name__}: {exc}\n"
+               f"Rerun with -v for a traceback, and report it at {ISSUES_URL}")
         return EXIT_INTERNAL
 
 
@@ -314,6 +318,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         config = config.without_project_settings()
     files = FileSet.from_directory(root, config)
     result = engine.scan(root, config=config, fileset=files, baseline=baseline, suppress=not args.no_suppress)
+    _apply_review(result, verdicts, args)
     if args.changed_since:
         changed = changed_files(root, args.changed_since)
         if changed is None:
@@ -333,8 +338,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
             f"inconclusive={g.summary.get('inconclusive', 0)} "
             "(see `permiscope goldfish` for isolated briefs)."
         )
-    _apply_review(result, verdicts, args)
+    _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
+    _warn_unchecked(result, args.fail_on)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
 
@@ -423,8 +429,7 @@ def cmd_rules(args: argparse.Namespace) -> int:
             ]
         _emit("\n".join(lines), None)
         return EXIT_OK
-    for m in metas:
-        print(f"{m.id:16} {m.severity:8} {m.category:14} {m.title}")
+    _emit("".join(f"{m.id:16} {m.severity:8} {m.category:14} {m.title}\n" for m in metas), None)
     return EXIT_OK
 
 
@@ -479,9 +484,11 @@ def cmd_report(args: argparse.Namespace) -> int:
     result = _load_scan_json(args.scan_json)
     if result is None:
         return EXIT_USAGE
-    _apply_filters(result, selectors, args.min_severity)
     _apply_review(result, verdicts, args)
+    _apply_filters(result, selectors, args.min_severity)
+    _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
+    _warn_unchecked(result, args.fail_on)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
 
@@ -522,8 +529,9 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
             return EXIT_USAGE
     else:
         result = engine.scan(root, config=config, fileset=files)
-    _apply_filters(result, selectors, None)
     _apply_review(result, {}, args)
+    _apply_filters(result, selectors, None)
+    _apply_min_probability(result, args.min_probability)
 
     report = goldfish.review(
         result, files, limit=args.limit, min_severity=args.min_severity, apply=args.apply,
@@ -537,7 +545,7 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
         if args.output:
             _emit(goldfish.render_briefs(report, fmt=args.format), args.output, quiet=args.quiet, root=root)
         else:
-            sys.stdout.write(index)
+            _print(index)
     else:
         _emit(goldfish.render_briefs(report, fmt=args.format), args.output, quiet=args.quiet, root=root)
     contested = report.summary.get("contested", 0)
@@ -558,7 +566,7 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
 def cmd_diff(args: argparse.Namespace) -> int:
     from . import diff as diffmod
     from . import engine
-    from .files import FileSet, file_at_revision, in_git_work_tree
+    from .files import FileSet, file_at_revision, in_git_work_tree, run_git
 
     root = _scan_root(args.path)
     if root is None:
@@ -570,31 +578,56 @@ def cmd_diff(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     config = load_config(root, Path(args.config) if args.config else None)
     base_config = config
+    rev, compared = args.base, args.base
     try:
+        # What the ref gained after HEAD branched off is not something HEAD took away.
+        merge_base = run_git(root, "merge-base", args.base, "HEAD")
+        if merge_base.returncode == 0:
+            rev, compared = merge_base.stdout.decode("ascii").strip(), f"the merge base with {args.base}"
         if not args.config:
             # The change under review may edit its own settings, so the base revision's decide what both sides find.
-            raw = file_at_revision(root, args.base, CONFIG_FILENAME)
+            raw = file_at_revision(root, rev, CONFIG_FILENAME)
             base_config = parse_config(raw, f"{args.base}:{CONFIG_FILENAME}", discovered=True) if raw else Config()
         if args.no_suppress:
             config, base_config = config.without_project_settings(), base_config.without_project_settings()
-        base_files = FileSet.from_git_revision(root, args.base, base_config)
+        base_files = FileSet.from_git_revision(root, rev, base_config)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         _error(f"could not read base ref {args.base!r}: {exc} "
                "(in CI, fetch it first: git fetch origin main, or actions/checkout with fetch-depth: 0)")
         return EXIT_USAGE
+    if compared == args.base:
+        _info(args, f"note: found no merge base of {args.base} and HEAD, so this diff compares with {args.base} itself and can "
+                    "count its newer commits. A shallow clone needs more history (actions/checkout with fetch-depth: 0).")
     suppress = not args.no_suppress
     base_result = engine.scan(root, config=base_config, fileset=base_files, suppress=suppress)
-    head_result = engine.scan(root, config=replace(base_config, ignore=config.ignore), suppress=suppress)
-    comparison = diffmod.compare(base_result, head_result)
+    head_config = replace(base_config, ignore=config.ignore)
+    head_files = FileSet.from_directory(root, head_config)
+    head_result = engine.scan(root, config=head_config, fileset=head_files, suppress=suppress)
+    renamed = _renamed_files(root, rev)
+    comparison = diffmod.compare(base_result, head_result, renamed=renamed, unchanged={
+        old for old, new in renamed.items()
+        if base_files.exists(old) and head_files.exists(new) and base_files.text(old) == head_files.text(new)})
     changed = {k: v for k, v in config.analysis_settings().items() if base_config.analysis_settings().get(k) != v}
     if changed:
         settings = "; ".join(f"{k} = {v}" for k, v in changed.items())
         comparison.weakened_entrypoints.append({
             "id": CONFIG_FILENAME, "file": CONFIG_FILENAME,
-            "change": f"settings changed ({settings}); this diff uses the settings at {args.base}"})
+            "change": f"settings changed ({settings}); this diff uses the settings at {compared}"})
     comparison.filter_new(args.min_probability)
     _emit(diffmod.render(comparison, args.format), None)
+    _warn_unchecked(head_result, args.fail_on)
     return _gate(comparison.new_findings, args.fail_on, args.min_confidence)
+
+
+def _renamed_files(root: Path, rev: str) -> Dict[str, str]:
+    """Files under ``root`` that git sees as renamed between ``rev`` and the index: old path to new path."""
+    from .files import run_git
+
+    proc = run_git(root, "diff-index", "--cached", "-r", "-z", "-M", "--diff-filter=R", "--name-status", "--relative", rev)
+    if proc.returncode != 0:
+        return {}
+    fields = [os.fsdecode(name) for name in proc.stdout.split(b"\x00")]  # status, old path, new path, and again
+    return dict(zip(fields[1::3], fields[2::3]))
 
 
 # ---------------------------------------------------------------------------
@@ -606,9 +639,26 @@ def _emit(text: str, output: Optional[str], *, quiet: bool = False, root: Option
     if output:
         _write_file(Path(output), text, root)
         if not quiet:
-            print(f"Wrote {output}", file=sys.stderr)
+            _stderr(f"Wrote {output}")
     else:
-        sys.stdout.write(text if text.startswith(("{", "[")) else _without_workflow_commands(text))
+        _print(text if text.startswith(("{", "[")) else _without_workflow_commands(text))
+
+
+def _print(text: str) -> None:
+    """Write to stdout. A reader that stops early, such as ``| head``, must not decide the exit code: the gate does."""
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # What is still buffered would raise again when Python flushes it at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def _stderr(message: str) -> None:
+    try:
+        print(message, file=sys.stderr)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
 
 
 # GitHub Actions runs a log line that starts with "::" (after indentation), and "##[" anywhere in a line.
@@ -660,7 +710,8 @@ def _load_review(args: argparse.Namespace) -> Optional[dict]:
 
 
 def _apply_review(result: ScanResult, verdicts: dict, args: argparse.Namespace) -> None:
-    """Score findings from older scan JSON, attach review verdicts, then apply ``--min-probability``."""
+    """Score findings from older scan JSON, then attach review verdicts and rate the areas they cover again. Runs before
+    any filter, because the posture reflects every finding."""
     from . import probability
     from .verdicts import apply_verdicts
 
@@ -675,7 +726,17 @@ def _apply_review(result: ScanResult, verdicts: dict, args: argparse.Namespace) 
         if stray:
             _info(args, f"note: {len(stray)} verdict(s) match no finding in this scan (fixed, filtered out, or "
                         f"from another scan): {', '.join(stray[:3])}{' …' if len(stray) > 3 else ''}")
-    _apply_min_probability(result, args.min_probability)
+        _rate_again(result, {"agentic" if f.category == "mcp" else f.category
+                             for f in result.findings if f.fingerprint in verdicts})
+
+
+def _rate_again(result: ScanResult, areas: Set[str]) -> None:
+    """Only these areas: a saved scan may have been filtered, and then knows too little about the others."""
+    from .assess import posture
+
+    rated = {p.area: p for p in posture(findings=result.findings, entrypoints=result.entrypoints, coverage=result.coverage,
+                                        inventory=result.inventory, signals=result.signals)}
+    result.posture = [rated.get(p.area, p) if p.area in areas else p for p in result.posture]
 
 
 def _apply_min_probability(result: ScanResult, minimum: Optional[float]) -> None:
@@ -706,7 +767,7 @@ def _deliver(result: ScanResult, args: argparse.Namespace, html_opts: dict) -> N
     if problems:
         raise RuntimeError("the HTML report failed its delivery check: " + "; ".join(problems[:5]))
     if not args.output:
-        sys.stdout.write(text)
+        _print(text)
         _info(args, "Tip: save the report with -o .permiscope/report.html and open the file in a browser.")
         return
     path = Path(args.output)
@@ -723,11 +784,11 @@ def _deliver(result: ScanResult, args: argparse.Namespace, html_opts: dict) -> N
 
 def _info(args: argparse.Namespace, message: str) -> None:
     if not getattr(args, "quiet", False):
-        print(message, file=sys.stderr)
+        _stderr(message)
 
 
 def _error(message: str) -> None:
-    print(f"permiscope: {message}", file=sys.stderr)
+    _stderr(f"permiscope: {message}")
 
 
 def _invocation() -> str:
@@ -827,6 +888,14 @@ def _gate(findings: Sequence, fail_on: str, min_confidence: str) -> int:
         if severity_rank(f.severity) <= threshold and confidence_rank(f.confidence) <= conf:
             return EXIT_GATE
     return EXIT_OK
+
+
+def _warn_unchecked(result: ScanResult, fail_on: str) -> None:
+    """A gate that passes says nothing about a file that could not be read, so that is said even with ``--quiet``."""
+    failed = result.coverage.parse_errors + result.coverage.rule_errors
+    if fail_on != "none" and failed:
+        _stderr(f"permiscope: warning: --fail-on did not check {len(failed)} {'file or step' if len(failed) == 1 else 'files or steps'}"
+                f" that could not be analyzed: {'; '.join(failed[:3])}{' and others' if len(failed) > 3 else ''}")
 
 
 def _suggest_rule(rid: str) -> Optional[str]:

@@ -104,6 +104,19 @@ def to_mermaid(graph: AccessGraph, limit: int = 40) -> str:
     """Render a Mermaid flowchart; escape quotes and cap edges for readability."""
     used: Set[str] = set()
     lines = ["flowchart LR"]
+    ids: Dict[str, str] = {}
+
+    def mid(nid: str) -> str:
+        """Readable, and one per node: ids that differ only in punctuation, such as two routes, get a number."""
+        if nid not in ids:
+            base = name = re.sub(r"[^A-Za-z0-9_]", "_", nid)
+            n = 1
+            while name in ids.values():
+                n += 1
+                name = f"{base}_{n}"
+            ids[nid] = name
+        return ids[nid]
+
     edge_count = 0
     for e in graph.edges:
         if edge_count >= limit:
@@ -111,13 +124,13 @@ def to_mermaid(graph: AccessGraph, limit: int = 40) -> str:
         used.add(e.source)
         used.add(e.target)
         label = e.type.replace("_", " ")
-        lines.append(f"  {_mid(e.source)} -->|{label}| {_mid(e.target)}")
+        lines.append(f"  {mid(e.source)} -->|{label}| {mid(e.target)}")
         edge_count += 1
     for n in graph.nodes:
         if n.id not in used and len(used) < limit * 2:
             used.add(n.id)
         if n.id in used:
-            lines.insert(1, f"  {_mid(n.id)}[{mermaid_label(n.label, max_chars=120)}]")
+            lines.insert(1, f"  {mid(n.id)}[{mermaid_label(n.label, max_chars=120)}]")
     if edge_count >= limit and len(graph.edges) > limit:
         lines.append(f"  note[\"… {len(graph.edges) - limit} more edges omitted\"]")
     return "\n".join(lines) + "\n"
@@ -134,7 +147,3 @@ def mermaid_label(*lines: str, max_chars: int = 60) -> str:
         out.append(text.replace("#", "#35;").replace("&", "#amp;").replace('"', "#quot;")
                    .replace("<", "#lt;").replace(">", "#gt;"))
     return '"' + "<br/>".join(out) + '"'
-
-
-def _mid(nid: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_]", "_", nid)

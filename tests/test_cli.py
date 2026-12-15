@@ -513,6 +513,162 @@ class Commands(unittest.TestCase):
         self.assertEqual((0, ""), (proc.returncode, proc.stderr))
         self.assertNotIn(literal, proc.stdout)
 
+    def test_verdicts_change_the_posture_of_the_areas_they_cover(self):
+        tmp = write_tree(temp_dir("psc-cli-"), {
+            "package.json": '{"dependencies":{"express":"4.18.2","jsonwebtoken":"9.0.2"}}',
+            "auth.js": ("const jwt = require('jsonwebtoken');\nmodule.exports = (req, res, next) => {\n"
+                        "  try { req.user = jwt.verify(req.headers.authorization, process.env.PUBLIC, "
+                        "{ algorithms: ['RS256'], audience: 'a', issuer: 'b' }); next(); }\n"
+                        "  catch { res.sendStatus(401); }\n};\n"),
+            "server.js": ("const express = require('express');\nconst requireAuth = require('./auth');\nconst app = express();\n"
+                          "app.use(requireAuth);\napp.get('/invoices/:id', async (req, res) => {\n"
+                          "  res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));\n});\n")})
+        saved = tmp / ".permiscope" / "scan.json"
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(saved))[0])
+        found = json.loads(saved.read_text(encoding="utf-8"))["findings"]
+        self.assertEqual(["PSC-AUTHZ-001"], [f["rule_id"] for f in found if f["severity"] in ("critical", "high")])
+        bola = next(f["fingerprint"] for f in found if f["rule_id"] == "PSC-AUTHZ-001")
+
+        def posture(*args, verdict=None):
+            if verdict:
+                path = tmp / ".permiscope" / "verdicts.json"
+                path.write_text(json.dumps({"verdicts": [{"fingerprint": bola, **verdict}]}), encoding="utf-8")
+                args += ("--verdicts", str(path))
+            code, out, err = run_cli(*args, "--format", "json")
+            self.assertEqual(0, code, err)
+            return {p["area"]: p["rating"] for p in json.loads(out)["posture"]}
+
+        dismissed, confirmed = {"verdict": "dismissed", "probability": 0.05}, {"verdict": "confirmed", "probability": 0.95}
+        for command in (("scan", str(tmp)), ("report", str(saved))):
+            with self.subTest(command=command[0]):
+                before = posture(*command)
+                self.assertEqual("at-risk", before["authorization"])
+                self.assertEqual({**before, "authorization": "needs-attention"}, posture(*command, verdict=dismissed))
+                self.assertEqual(before, posture(*command, verdict=confirmed))
+                # A filter hides findings from the report, not from the posture.
+                for extra in (("--rule", "mcp"), ("--min-severity", "critical"), ("--min-probability", "0.99")):
+                    self.assertEqual(before, posture(*command, *extra), extra)
+                    self.assertEqual(before, posture(*command, *extra, verdict=confirmed), extra)
+                    self.assertEqual("needs-attention", posture(*command, *extra, verdict=dismissed)["authorization"], extra)
+
+    def test_limit_must_be_at_least_one(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        for command in (("scan", str(tmp)), ("goldfish", str(tmp)), ("report", "saved.json")):
+            for value in ("0", "-1", "two"):
+                with self.subTest(command=command[0], value=value):
+                    code, out, err = run_cli(*command, "--limit", value)
+                    self.assertEqual((2, ""), (code, out))
+                    self.assertIn("a whole number of 1 or more", err)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--limit", "1")[0])
+
+    @unittest.skipIf(os.name == "nt", "POSIX pipes")
+    def test_a_gate_still_fails_when_the_reader_closes_the_pipe_early(self):
+        routes = "".join(f"app.delete('/admin/u{i}/:id', (req, res) => res.sendStatus(204));\n" for i in range(150))
+        tmp = write_tree(temp_dir("psc-cli-"), {"package.json": VULN["package.json"],
+                                                "app.js": "const app = require('express')();\n"})
+        git(tmp, "init", "-q")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        write_tree(tmp, {"app.js": "const app = require('express')();\n" + routes})
+
+        def piped(*args):
+            """Exit code and stderr of a command whose reader is gone before it writes."""
+            read_end, write_end = os.pipe()
+            os.close(read_end)
+            try:
+                proc = subprocess.run([sys.executable, str(SHIM), *args], stdout=write_end, stderr=subprocess.PIPE, text=True)
+            finally:
+                os.close(write_end)
+            return proc.returncode, proc.stderr
+
+        for fmt in ("terminal", "json", "html"):
+            with self.subTest(format=fmt):
+                self.assertEqual((1, ""), piped("scan", str(tmp), "--fail-on", "high", "--format", fmt, "-q"))
+        self.assertEqual((0, ""), piped("scan", str(tmp), "--format", "json", "-q"), "no gate")
+        self.assertEqual((1, ""), piped("diff", str(tmp), "--base", "HEAD", "--fail-on", "high", "-q"))
+        self.assertEqual((1, ""), piped("goldfish", str(tmp), "--fail-on-contested", "1000", "-q", "--limit", "2"))
+        self.assertEqual((0, ""), piped("rules"))
+
+    def test_a_gate_warns_about_files_it_could_not_check(self):
+        tmp = write_tree(temp_dir("psc-cli-"), {"requirements.txt": "fastapi\n", "ok.py": "x = 1\n"})
+        git(tmp, "init", "-q")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        self.assertEqual((0, ""), run_cli("scan", str(tmp), "--fail-on", "high")[::2])
+        write_tree(tmp, {"auth.py": "match ! x:\n"})
+        saved = tmp / ".permiscope" / "scan.json"
+        run_cli("scan", str(tmp), "--format", "json", "-o", str(saved))
+        for command in (("scan", str(tmp)), ("report", str(saved)), ("diff", str(tmp), "--base", "HEAD")):
+            with self.subTest(command=command[0]):
+                code, _, err = run_cli(*command, "--fail-on", "high", "-q")
+                self.assertEqual(0, code)
+                self.assertRegex(err, r"warning: --fail-on did not check 1 file or step.*auth\.py")
+                self.assertEqual("", run_cli(*command, "-q")[2], "no gate, no warning")
+
+    def test_saved_scans_with_values_outside_the_format_are_refused(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        good = json.loads(run_cli("scan", str(tmp), "--format", "json")[1])
+        saved = tmp / ".permiscope" / "scan.json"
+        saved.parent.mkdir()
+        review = {"verdict": "confirmed", "probability": 0.9, "combined": 0.9, "note": "", "reviewer": ""}
+        for field, value in (("severity", "HIGH"), ("confidence", "sure"), ("status", "closed"), ("kind", "x"), ("category", "x"),
+                             ("probability", float("nan")), ("probability", 7), ("screening", [{"key": "x", "detail": 5}]),
+                             ("review", {}), ("review", {"verdict": "maybe"}), ("review", {**review, "combined": "high"}),
+                             ("review", {**review, "note": ["x"]})):
+            with self.subTest(field=field, value=value):
+                data = json.loads(json.dumps(good))
+                data["findings"][0][field] = value
+                saved.write_text(json.dumps(data), encoding="utf-8")
+                code, out, err = run_cli("report", str(saved), "--format", "html")
+                self.assertEqual((2, ""), (code, out))
+                self.assertIn(field, err)
+        good["findings"][0]["review"] = review
+        saved.write_text(json.dumps(good), encoding="utf-8")
+        for fmt in ("terminal", "md", "json", "sarif", "agent", "html"):
+            self.assertEqual(0, run_cli("report", str(saved), "--format", fmt)[0], fmt)
+
+    def test_deeply_nested_input_files_are_usage_errors(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        deep = tmp / "deep.json"
+        deep.write_text('{"verdicts":' + "[" * 200_000 + "]" * 200_000 + "}", encoding="utf-8")
+        for flag in ("--verdicts", "--baseline"):
+            with self.subTest(flag=flag):
+                code, out, err = run_cli("scan", str(tmp), flag, str(deep))
+                self.assertEqual((2, ""), (code, out))
+                self.assertIn("deep.json", err)
+
+    @unittest.skipIf(os.name == "nt", "POSIX devices")
+    def test_output_to_a_device_or_a_pipe(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        before = os.lstat(os.devnull)
+        self.assertEqual(0, run_cli("scan", str(tmp), "-o", os.devnull)[0])
+        self.assertEqual((before.st_ino, before.st_mode), (os.lstat(os.devnull).st_ino, os.lstat(os.devnull).st_mode))
+        proc = subprocess.run([sys.executable, str(SHIM), "scan", str(tmp), "-q", "--format", "json", "-o", "/dev/stdout"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual((0, ""), (proc.returncode, proc.stderr))
+        self.assertTrue(json.loads(proc.stdout)["findings"])
+        fifo = tmp / "pipe"
+        subprocess.run(["mkfifo", str(fifo)], check=True)
+        reader = subprocess.Popen(["cat", str(fifo)], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(fifo))[0])
+        self.assertTrue(json.loads(reader.communicate(timeout=30)[0])["findings"])
+        # A link to a regular file is still replaced, and the file it led to keeps its content.
+        kept = tmp.parent / f"{tmp.name}-kept.txt"
+        kept.write_text("mine", encoding="utf-8")
+        link = tmp.parent / f"{tmp.name}-link.json"
+        os.symlink(kept, link)
+        self.addCleanup(kept.unlink)
+        self.addCleanup(link.unlink)
+        self.assertEqual(0, run_cli("scan", str(tmp), "-o", str(link))[0])
+        self.assertEqual("mine", kept.read_text(encoding="utf-8"))
+        # A link to a pipe is replaced too, so a planted one can neither take the output nor hang the scan.
+        piped = tmp.parent / f"{tmp.name}-piped.json"
+        os.symlink(fifo, piped)
+        self.addCleanup(piped.unlink)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(piped))[0])
+        self.assertFalse(piped.is_symlink())
+        self.assertTrue(json.loads(piped.read_text(encoding="utf-8"))["findings"])
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.

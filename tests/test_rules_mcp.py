@@ -105,6 +105,55 @@ class TokenPassthrough(_Base):
             with self.subTest(body):
                 self.assertEqual(1, forwards(body))
 
+    def _forwards(self, *statements, python=False):
+        """The lines reported in a tool whose body is ``statements``, with their confidence."""
+        if python:
+            source = ("from mcp.server.fastmcp import FastMCP\nfrom mcp.server.auth.middleware.auth_context import get_access_token\n"
+                      "mcp = FastMCP('ops')\n@mcp.tool()\nasync def lookup(q: str) -> str:\n"
+                      + "".join(f"    {s}\n" for s in statements) + "    return 'ok'\n")
+            result = self.scan({"server.py": source})
+        else:
+            source = ("import { z } from 'zod';\nimport { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';\n"
+                      "const server = new McpServer({ name: 'ops', version: '1.0.0' });\n"
+                      "server.registerTool('lookup', { description: 'p', inputSchema: { q: z.string() } }, async ({ q }, extra) => {\n"
+                      + "".join(f"  {s}\n" for s in statements) + "  return { content: [] };\n});\n")
+            result = self.scan({"server.ts": source})
+        return [(line, f.confidence) for line, f in zip(self.lines(result, "PSC-MCP-002"), hits(result, "PSC-MCP-002"))]
+
+    def test_a_call_on_one_line_forwards_the_token(self):
+        for line in ("const r = await fetch(`https://api.x.example?q=${q}`, { headers: { Authorization: `Bearer ${extra.authInfo.token}` } });",
+                     "const headers = { Authorization: `Bearer ${extra.authInfo?.token}` };",
+                     "const headers = { Authorization: 'Bearer ' + extra.authInfo.token };"):
+            with self.subTest(line=line):
+                self.assertEqual([(line, "high")], self._forwards(line, "await fetch(url, { headers });"))
+        for line in ('r = await client.get(url, headers={"Authorization": f"Bearer {get_access_token().token}"})',
+                     'headers = {"Authorization": f"Bearer {get_access_token().token}"}'):
+            with self.subTest(line=line):
+                self.assertEqual([(line, "high")], self._forwards(line, python=True))
+
+    def test_a_copied_token_is_reported_where_it_is_sent(self):
+        send = "await fetch(url, { headers: { Authorization: auth } });"
+        for copy in ("const auth = extra.authInfo.token;", "const auth = `Bearer ${extra.authInfo.token}`;",
+                     "const auth = 'Bearer ' + extra.authInfo.token;"):
+            with self.subTest(copy=copy):
+                self.assertEqual([(send, "high")], self._forwards(copy, send))
+        send = "await fetch(url, { headers: { Authorization: caller.token } });"
+        self.assertEqual([(send, "high")], self._forwards("const caller = { token: extra.authInfo.token };", send))
+        send = "await fetch(url, { headers: { Authorization: caller.token } });"
+        self.assertEqual([(send, "high")], self._forwards("const caller = { token: extra.authInfo.token };", send))
+        send = 'await client.get(url, headers={"Authorization": auth})'
+        for copy in ('auth = get_access_token().token', 'auth = f"Bearer {get_access_token().token}"',
+                     'auth = "Bearer " + get_access_token().token'):
+            with self.subTest(copy=copy):
+                self.assertEqual([(send, "high")], self._forwards(copy, send, python=True))
+
+    def test_a_token_that_is_checked_or_traded_on_one_line_is_not_forwarded(self):
+        own = "await fetch(url, { headers: { Authorization: `Bearer ${SERVICE_TOKEN}` } });"
+        for line in ("const claims = await verifyToken(extra.authInfo.token);", "const user = await loadUser(extra.authInfo.token);",
+                     "const form = { grant_type: 'token-exchange', subject_token: extra.authInfo.token };"):
+            with self.subTest(line=line):
+                self.assertEqual([], self._forwards(line, own))
+
     def test_python_access_token_forwarded(self):
         src = PY_PROTECTED_SERVER.replace(
             "if __name__",
@@ -207,6 +256,26 @@ class Exposure(_Base):
         self.assertEqual(1, len(lines))
         self.assertIn("'0.0.0.0'", lines[0])
 
+    def test_binding_behind_authentication_and_host_validation(self):
+        """A container has to bind every interface; what is left to report depends on the two checks in front of the tools."""
+        source = ("import os\nimport jwt\nfrom mcp.server.auth.provider import AccessToken, TokenVerifier\n"
+                  "from mcp.server.auth.settings import AuthSettings\nfrom mcp.server.fastmcp import FastMCP\n"
+                  "from mcp.server.transport_security import TransportSecuritySettings\nclass Verifier(TokenVerifier):\n"
+                  "    async def verify_token(self, token):\n"
+                  "        claims = jwt.decode(token, os.environ['K'], algorithms=['RS256'], audience='https://mcp.example.com')\n"
+                  "        return AccessToken(token=token, client_id=claims['sub'], scopes=['read'])\n"
+                  "mcp = FastMCP('weather', host='0.0.0.0', %s)\n"
+                  "@mcp.tool()\ndef add(a: int, b: int) -> int:\n    return a + b\nmcp.run(transport='streamable-http')\n")
+        auth = ("token_verifier=Verifier(), auth=AuthSettings(issuer_url='https://idp.example.com', "
+                "resource_server_url='https://mcp.example.com', required_scopes=['read'])")
+        on = "transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=['mcp.example.com'])"
+        off = "transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)"
+        for options, expected in (((auth, on), []), ((auth,), ["low"]), ((auth, off), ["high"]), ((on,), ["high"]), ((off,), ["high"])):
+            with self.subTest(options=options):
+                found = hits(self.scan({"server.py": source % ", ".join(options)}), "PSC-MCP-005")
+                self.assertEqual(expected, [f.confidence for f in found])
+                self.assertEqual([c == "low" for c in expected], [bool(f.assumptions) for f in found])
+
     def test_dns_rebinding_protection_disabled(self):
         src = TS_PROTECTED_SERVER.replace("allowedOrigins: ['https://app.acme.test']", "enableDnsRebindingProtection: false")
         result = self.scan({"src/mcp.ts": src})
@@ -215,6 +284,98 @@ class Exposure(_Base):
     def test_localhost_with_origin_validation_negative(self):
         result = self.scan({"src/mcp.ts": TS_PROTECTED_SERVER, "app/mcp_server.py": PY_PROTECTED_SERVER})
         self.assertEqual([], hits(result, "PSC-MCP-005"))
+
+
+class PythonHttpMiddleware(unittest.TestCase):
+    """A Python MCP server is judged with the middleware in front of it."""
+
+    HEAD = (
+        "import os\nfrom fastapi import FastAPI\nfrom fastmcp import FastMCP\nfrom starlette.applications import Starlette\n"
+        "from starlette.middleware import Middleware\nfrom starlette.middleware.base import BaseHTTPMiddleware\n"
+        "from starlette.middleware.cors import CORSMiddleware\nfrom starlette.responses import JSONResponse\nfrom starlette.routing import Mount\n"
+        "mcp = FastMCP('orders')\n@mcp.tool()\ndef list_regions() -> list:\n    return ['eu']\n"
+        "class Guard(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n"
+        "        if request.headers.get('authorization') != 'Bearer ' + os.environ['MCP_TOKEN']:\n"
+        "            return JSONResponse({'error': 'unauthorized'}, status_code=401)\n        return await call_next(request)\n"
+        "class Timing(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n"
+        "        response = await call_next(request)\n        response.headers['x-time'] = '1'\n        return response\n"
+        "class AsgiGuard:\n    def __init__(self, app):\n        self.app = app\n    async def __call__(self, scope, receive, send):\n"
+        "        headers = dict(scope['headers'])\n        if headers.get(b'authorization') != KEY:\n"
+        "            await JSONResponse({}, status_code=401)(scope, receive, send)\n            return\n        await self.app(scope, receive, send)\n")
+    FORMS = {
+        "add_middleware": "app = mcp.http_app()\napp.add_middleware({0})\n",
+        "http_app argument": "app = mcp.http_app(middleware=[Middleware({0})])\n",
+        "run argument": "mcp.run(transport='http', middleware=[Middleware({0})])\n",
+        "named list": "layers = [Middleware({0})]\napp = mcp.http_app(middleware=layers)\n",
+        "starlette mount": "app = Starlette(routes=[Mount('/', app=mcp.http_app())], middleware=[Middleware({0})])\n",
+        "fastapi mount": "app = FastAPI()\napp.add_middleware({0})\napp.mount('/mcp', mcp.http_app())\n",
+        "mount of a variable": "inner = mcp.http_app()\napp = FastAPI()\napp.add_middleware({0})\napp.mount('/mcp', inner)\n",
+        "wrapper": "app = {0}(mcp.http_app())\n",
+    }
+
+    def scan(self, code, **files):
+        result = scan_files({"server.py": self.HEAD + code, "requirements.txt": "fastmcp==2.0.0\n", **files})
+        return result.mcp_servers[0].auth, len(hits(result, "PSC-MCP-001"))
+
+    def test_middleware_that_asks_for_a_credential(self):
+        for label, form in self.FORMS.items():
+            for guard, want in (("Guard", "enforced"), ("AsgiGuard", "unknown")):  # a raw ASGI refusal is not followed
+                with self.subTest(form=label, guard=guard):
+                    self.assertEqual((want, 0), self.scan(form.format(guard)))
+
+    def test_middleware_that_does_not(self):
+        for label, form in self.FORMS.items():
+            for other in ("Timing", "CORSMiddleware"):
+                with self.subTest(form=label, middleware=other):
+                    self.assertEqual(("none", 1), self.scan(form.format(other)))
+
+    def test_function_middleware(self):
+        code = ("app = FastAPI()\n@app.middleware('http')\nasync def check(request, call_next):\n{}    return await call_next(request)\n"
+                "app.mount('/', mcp.http_app())\n")
+        refuse = "    if request.headers.get('authorization') != KEY:\n        return JSONResponse({}, status_code=401)\n"
+        self.assertEqual(("enforced", 0), self.scan(code.replace("{}", refuse, 1)))
+        self.assertEqual(("none", 1), self.scan(code.replace("{}", "", 1)))
+
+    def test_middleware_outside_the_scan_is_judged_by_name(self):
+        for name, want in (("JWTAuthMiddleware", ("unknown", 0)), ("GZipMiddleware", ("none", 1)), ("AuthorMiddleware", ("none", 1))):
+            with self.subTest(name=name):
+                self.assertEqual(want, self.scan(f"from vendor.http import {name}\napp = mcp.http_app()\napp.add_middleware({name})\n"))
+
+    def test_the_least_protected_way_in_counts(self):
+        guarded = "a = mcp.http_app()\na.add_middleware(Guard)\n"
+        self.assertEqual(("none", 1), self.scan(guarded + "b = mcp.http_app()\n"))
+        self.assertEqual(("enforced", 0), self.scan(guarded + "def local():\n    mcp.run(transport='stdio')\n"))
+        self.assertEqual(("none", 1), self.scan("other = FastAPI()\nother.add_middleware(Guard)\napp = mcp.http_app()\n"))
+
+    def test_auth_that_is_assigned(self):
+        code = "from fastmcp.server.auth.providers.jwt import JWTVerifier\nmcp.auth = {}\nmcp.run(transport='http')\n"
+        self.assertEqual(("enforced", 0), self.scan(code.format("JWTVerifier(jwks_uri='https://example.test/jwks', issuer='x', audience='y')")))
+        self.assertEqual(("none", 1), self.scan(code.format("None")))
+        self.assertEqual(("none", 1), self.scan("client.auth = Token()\nmcp.run(transport='http')\n"))
+
+    def test_the_application_is_made_in_another_module(self):
+        main = "from server import mcp, Guard\napp = mcp.http_app()\n{}"
+        self.assertEqual(("enforced", 0), self.scan("", **{"main.py": main.format("app.add_middleware(Guard)\n")}))
+        self.assertEqual(("none", 1), self.scan("", **{"main.py": main.format("")}))
+
+
+class ToolsOfEachServer(_Base):
+    def test_severity_depends_on_the_servers_own_tools(self):
+        server = """
+            from mcp.server.fastmcp import FastMCP
+            mcp = FastMCP("{name}")
+            @mcp.tool()
+            def {tool}(item_id: int):
+                {body}
+            mcp.run(transport="streamable-http")
+            """
+        result = self.scan({
+            "weather.py": server.format(name="weather", tool="forecast", body="return 'sunny'"),
+            "admin.py": server.format(name="admin", tool="delete_item",
+                                      body="return db.query(Item).filter(Item.id == item_id).delete()"),
+        })
+        self.assertEqual({"weather.py": "high", "admin.py": "critical"},
+                         {f.location.path: f.severity for f in hits(result, "PSC-MCP-001")})
 
 
 if __name__ == "__main__":
