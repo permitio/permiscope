@@ -78,6 +78,21 @@ class Redact(unittest.TestCase):
         self.assertNotIn(BODY, redact(excerpt))
         self.assertIn("4 | x = 1", redact(excerpt))
 
+    def test_a_block_is_masked_across_its_lines_and_keeps_their_number(self):
+        block = (f"a = 1\nKEY = '-----BEGIN PRIVATE KEY-----\n{BODY}\n-----END PRIVATE KEY-----'\n"
+                 f"b = jwt.encode(\n            payload,\n            '{PW}',\n            algorithm='HS256')\nc = 'shown'")
+        out = redact(block).split("\n")
+        self.assertEqual(len(block.split("\n")), len(out))
+        self.assertNotIn(BODY, "\n".join(out))
+        self.assertNotIn(PW, "\n".join(out))
+        self.assertEqual(["a = 1", "            algorithm='HS256')", "c = 'shown'"], [out[0], out[7], out[8]])
+
+    def test_blocks_take_linear_time(self):
+        start = time.perf_counter()
+        for run in ("'-----BEGIN PRIVATE KEY-----'\n", "jwt.sign(\n"):
+            redact(run * (300_000 // len(run)))
+        self.assertLess(time.perf_counter() - start, 10.0)
+
     def test_a_literal_that_holds_a_known_format_is_masked_whole(self):
         self.assertEqual('private_key: "«redacted»"', redact_line(f'private_key: "abc {AWS} tail"'))
 

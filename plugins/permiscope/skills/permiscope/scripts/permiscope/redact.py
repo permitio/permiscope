@@ -32,7 +32,8 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
 # so nothing of them is left behind.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----"
-    r"(?:.*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----|[^'\"`]*)", re.S)
+    # Never past the next header, so that a file full of headers without an end is still read once.
+    r"(?:(?:(?!-----BEGIN ).)*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----|[^'\"`]*)", re.S)
 _MASKED_FORMATS = [
     _PRIVATE_KEY,
     re.compile(r"\bpermit_key_[\w-]{10,}"),
@@ -72,7 +73,7 @@ _KEY_ARGUMENT = re.compile(
 _JWT_CALL = re.compile(r"\b(?:jwt|jsonwebtoken|jose|jws|JWT)\s{0,4}\.\s{0,4}(?:sign|verify|encode|decode)\s{0,4}\(")
 # Calls whose own literals are credentials: `basicAuth({ users: { admin: "pw" } })`, `requireApiKey("key")`.
 _CREDENTIAL_CALL = re.compile(r"(?i)(?:basic_?auth|api_?key)\w{0,20}\s?\(")
-_KEY_KEYWORD = re.compile(r"\s{0,8}(?:(?P<keyword>key|secret\w{0,20})\s{0,4}=\s{0,4})?")
+_KEY_KEYWORD = re.compile(r"\s{0,80}(?:(?P<keyword>key|secret\w{0,20})\s{0,4}=\s{0,4})?")
 _CALL_CHARS = 1000
 
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)([^\s'\"`<>?#]{1,500})@")
@@ -130,15 +131,25 @@ def redact_literals(text: str) -> str:
     out, done = [], 0
     line = redact_line(text)
     for m in _LITERAL.finditer(line):
-        if _is_secret(m.group("value")) and not re.fullmatch(r"[A-Z][A-Z0-9_]+", m.group("value")):
+        if is_secret_literal(m.group("value")):
             out += [line[done: m.start("value")], MASK]
             done = m.end("value")
     return "".join(out) + line[done:]
 
 
 def redact(text: str) -> str:
-    """Redact every line of a multi-line string."""
-    return "\n".join(redact_line(line) for line in _PRIVATE_KEY.sub(MASK, text).split("\n"))
+    """Redact a multi-line string, with keys and ``jwt`` calls that span lines. The number of lines stays the same."""
+    text = _PRIVATE_KEY.sub(lambda m: mask_lines(m.group()), text)
+    return "\n".join(redact_line(line) for line in _mask_jwt_keys(text).split("\n"))
+
+
+def mask_lines(text: str) -> str:
+    return MASK + "\n" * text.count("\n")
+
+
+def is_secret_literal(value: str) -> bool:
+    """A quoted value to mask where every literal may be a credential: not a constant name such as ``JWT_SECRET``."""
+    return _is_secret(value) and not re.fullmatch(r"[A-Z][A-Z0-9_]+", value)
 
 
 @lru_cache(maxsize=16384)
@@ -224,7 +235,7 @@ def _mask_jwt_keys(text: str) -> str:
             if literal is None or literal.start("value") < done or not _is_secret(literal.group("value")):
                 continue
             if index == 1 or keyword.group("keyword"):
-                out += [text[done: literal.start("value")], MASK]
+                out += [text[done: literal.start("value")], mask_lines(literal.group("value"))]
                 done = literal.end("value")
     return "".join(out) + text[done:]
 
