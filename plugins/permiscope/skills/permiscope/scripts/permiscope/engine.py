@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import re
+import sys
 from pathlib import Path
 from typing import Any, Iterator, List, Optional, Sequence, Set
 
@@ -57,6 +58,7 @@ def scan(root, *, config: Optional[Config] = None, config_path: Optional[Path] =
     coverage.notes.extend(_settings_notes(config, coverage))
     coverage.notes.extend(files.stats.get("notes", ()))
     coverage.notes.extend(_test_directory_notes(files))
+    coverage.notes.extend(_unparsed_python_notes(py))
     coverage.notes.extend(js.notes + py.notes + agents.notes)
     coverage.routes_unread = js.unread_routes + py.unread_routes + agents.unread_tools
     if given.is_symlink():
@@ -196,6 +198,15 @@ def _test_directory_notes(files: FileSet) -> Iterator[str]:
     if paths:
         yield (f"{len(paths)} file(s) under test directories define routes and were not checked: "
                f"{', '.join(paths[:3])}{' and others' if len(paths) > 3 else ''}.")
+
+
+def _unparsed_python_notes(py: PyResult) -> Iterator[str]:
+    """Python code is parsed by the interpreter that runs the scan, so an older one cannot read newer syntax."""
+    paths = [path for path, mod in py.modules.items() if mod.tree is None]
+    if paths:
+        yield (f"Python {sys.version_info[0]}.{sys.version_info[1]} ran this scan and could not parse {len(paths)} Python file(s), so "
+               f"their code was not checked: {', '.join(paths[:3])}{' and others' if len(paths) > 3 else ''}. If they use "
+               "newer syntax, run Permiscope with a newer Python.")
 
 
 def _coverage(files: FileSet) -> Coverage:

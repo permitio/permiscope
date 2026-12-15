@@ -340,6 +340,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         )
     _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
+    _warn_unchecked(result, args.fail_on)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
 
@@ -487,6 +488,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     _apply_filters(result, selectors, args.min_severity)
     _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
+    _warn_unchecked(result, args.fail_on)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
 
@@ -613,6 +615,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
             "change": f"settings changed ({settings}); this diff uses the settings at {compared}"})
     comparison.filter_new(args.min_probability)
     _emit(diffmod.render(comparison, args.format), None)
+    _warn_unchecked(head_result, args.fail_on)
     return _gate(comparison.new_findings, args.fail_on, args.min_confidence)
 
 
@@ -885,6 +888,14 @@ def _gate(findings: Sequence, fail_on: str, min_confidence: str) -> int:
         if severity_rank(f.severity) <= threshold and confidence_rank(f.confidence) <= conf:
             return EXIT_GATE
     return EXIT_OK
+
+
+def _warn_unchecked(result: ScanResult, fail_on: str) -> None:
+    """A gate that passes says nothing about a file that could not be read, so that is said even with ``--quiet``."""
+    failed = result.coverage.parse_errors + result.coverage.rule_errors
+    if fail_on != "none" and failed:
+        _stderr(f"permiscope: warning: --fail-on did not check {len(failed)} {'file or step' if len(failed) == 1 else 'files or steps'}"
+                f" that could not be analyzed: {'; '.join(failed[:3])}{' and others' if len(failed) > 3 else ''}")
 
 
 def _suggest_rule(rid: str) -> Optional[str]:

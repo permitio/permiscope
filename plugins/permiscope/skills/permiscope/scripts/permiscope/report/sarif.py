@@ -52,7 +52,10 @@ def render(result: ScanResult) -> str:
             "results": results,
             "invocations": [{
                 "executionSuccessful": True,
-                "toolExecutionNotifications": [{"level": "note", "message": {"text": n}} for n in result.coverage.notes],
+                "toolExecutionNotifications": [
+                    {"level": level, "message": {"text": text}}
+                    for level, texts in (("warning", result.coverage.parse_errors + result.coverage.rule_errors),
+                                         ("note", result.coverage.notes)) for text in texts],
             }],
             "columnKind": "utf16CodeUnits",
         }],

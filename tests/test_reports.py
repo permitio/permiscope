@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import unittest
 from collections import Counter
 from unittest import mock
@@ -83,6 +84,23 @@ class Formats(unittest.TestCase):
                 for r in json.loads(render(result, "sarif"))["runs"][0]["results"]}
         self.assertEqual({"app/api/c%23/%5Bid%5D/route.ts", "app/api/100%25%20%C3%A9/%5Bid%5D/route.ts",
                           "app/api/plain-1_a/~x/route.ts"}, uris)
+
+    def test_every_format_names_the_files_that_could_not_be_parsed(self):
+        result = scan_files({"requirements.txt": "fastapi\n", "app.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                             "auth.py": "match ! x:\n"})
+        version = "Python {}.{}".format(*sys.version_info)
+        for fmt in ("terminal", "md", "json", "sarif", "agent", "html"):
+            with self.subTest(fmt=fmt):
+                out = render(result, fmt)
+                self.assertIn("auth.py", out)
+                self.assertIn(version, out, "which interpreter read the code")
+        self.assertIn("1 file or step could not be analyzed", render(result, "terminal"))
+        notes = json.loads(render(result, "sarif"))["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        self.assertEqual(1, sum(n["level"] == "warning" and "auth.py: " in n["message"]["text"] for n in notes))
+        result.coverage.rule_errors.append("PSC-AUTHN-001: ValueError: x")
+        self.assertIn("PSC-AUTHN-001: ValueError: x", render(result, "terminal"))
+        self.assertIn("PSC-AUTHN-001: ValueError: x", render(result, "sarif"))
+        self.assertNotIn("could not be analyzed", render(scan_files(INVOICES_APP), "terminal"))
 
     def test_agent_limit_keeps_instructions_and_explains_omission(self):
         self.assertGreater(len(self.result.open_findings()), 1)

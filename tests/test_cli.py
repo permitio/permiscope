@@ -589,6 +589,22 @@ class Commands(unittest.TestCase):
         self.assertEqual((1, ""), piped("goldfish", str(tmp), "--fail-on-contested", "1000", "-q", "--limit", "2"))
         self.assertEqual((0, ""), piped("rules"))
 
+    def test_a_gate_warns_about_files_it_could_not_check(self):
+        tmp = write_tree(temp_dir("psc-cli-"), {"requirements.txt": "fastapi\n", "ok.py": "x = 1\n"})
+        git(tmp, "init", "-q")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        self.assertEqual((0, ""), run_cli("scan", str(tmp), "--fail-on", "high")[::2])
+        write_tree(tmp, {"auth.py": "match ! x:\n"})
+        saved = tmp / ".permiscope" / "scan.json"
+        run_cli("scan", str(tmp), "--format", "json", "-o", str(saved))
+        for command in (("scan", str(tmp)), ("report", str(saved)), ("diff", str(tmp), "--base", "HEAD")):
+            with self.subTest(command=command[0]):
+                code, _, err = run_cli(*command, "--fail-on", "high", "-q")
+                self.assertEqual(0, code)
+                self.assertRegex(err, r"warning: --fail-on did not check 1 file or step.*auth\.py")
+                self.assertEqual("", run_cli(*command, "-q")[2], "no gate, no warning")
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.
