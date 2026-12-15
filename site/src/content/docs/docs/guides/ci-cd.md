@@ -51,6 +51,8 @@ jobs:
 
 The action scans to JSON with the runner's Python, writes a Markdown report to the job summary, uploads SARIF, and runs the gate last. SARIF paths are relative to the repository root even when you scan a subdirectory, and each `path` gets its own code-scanning category, so a monorepo can run the action once per service.
 
+The upload leaves out suppressed and baselined findings, so they don't become open alerts. The SARIF that the CLI writes keeps them, marked as suppressed; if you upload that file yourself, code scanning opens alerts for them.
+
 | Input | Default | Meaning |
 |---|---|---|
 | `path` | `.` | Directory to scan, relative to the workspace. |
@@ -95,7 +97,7 @@ steps:
 
 ## Pull request diffs
 
-`permiscope diff` scans the base revision and the working tree and compares them. Only **new findings** gate. The other sections are a reviewer checklist.
+`permiscope diff` scans the base revision and the working tree and compares them. It compares with the merge base of the two revisions, so commits that the base branch gained later don't count. Without a merge base, as in a shallow clone, it compares with the base revision itself and says so; check out with `fetch-depth: 0`. Only **new findings** gate. The other sections are a reviewer checklist.
 
 ```yaml
 diff:
@@ -129,7 +131,7 @@ diff:
 | New roles | Ask who can assign the role and whether a permission would serve better. |
 | New high-impact tools | Require approval, per-tool authorization, and scoped credentials. |
 
-Both sides are scanned with the base revision's `.permiscope.json`, so a pull request can't hide its own findings by editing settings such as `exclude` or `public_paths`. Its own `ignore` entries still apply, because what they hide stays visible under "Newly suppressed". Pass `--config FILE` to use other settings.
+Both sides are scanned with the merge base's `.permiscope.json`, so a pull request can't hide its own findings by editing settings such as `exclude` or `public_paths`. Its own `ignore` entries still apply, because what they hide stays visible under "Newly suppressed". Pass `--config FILE` to use other settings.
 
 `--changed-since REF` is a lighter alternative that filters findings by file, but it can miss findings in files the PR didn't touch. For example, deleting `app.use(requireAuth)` in `server.ts` exposes routes in other files. Prefer `diff` for pull requests.
 
@@ -143,6 +145,8 @@ permiscope scan . --baseline .permiscope-baseline.json --fail-on high --min-conf
 ```
 
 Baselined findings get `status: baseline`. They stay visible in every report, but only new findings gate. Pass the same file to the Action as `baseline`, to the pre-commit hook in `args`, and to `scan` in any other pipeline; a scan with a baseline that doesn't exist exits `2`. Fingerprints hash the rule, path, normalized snippet, and entrypoint, so they survive line shifts. Findings about the project as a whole, such as missing negative tests, hash the rule instead, and a secret's fingerprint includes a short digest of its value, so a new secret on an old line is a new finding. Burn the baseline down over time, and regenerate it only in a dedicated PR reviewed by a security owner.
+
+A fingerprint includes the file path, so renaming a file makes its baselined findings new to `scan --baseline`. Regenerate the baseline after a rename. `permiscope diff` recognizes renames that git reports.
 
 ## Protect suppressions
 

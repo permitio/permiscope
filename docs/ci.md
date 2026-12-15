@@ -45,6 +45,8 @@ Without `security-events: write` the SARIF upload fails, and the job with it: gr
 
 The Action scans with the runner's Python 3.9 or later (or installs `python-version` if you set it), appends the Markdown report to the job summary, optionally uploads SARIF, then applies the severity gate. Set `min-probability: balanced` to report and gate only findings above the calibrated probability cutoff. Critical and high vulnerabilities at high confidence that nothing argues against stay either way. SARIF paths are relative to the repository root even when `path` is a subdirectory. The outputs `json`, `sarif`, and `open-findings` give the report paths and the open finding count.
 
+The upload leaves out suppressed and baselined findings, so they don't become open alerts. The SARIF that the CLI writes keeps them, marked as suppressed; if you upload that file yourself, code scanning opens alerts for them.
+
 On a public repository, anyone can read workflow runs, including the job summary and the findings it lists. Triage the backlog, or start with `min-confidence: high` and `min-probability: balanced`, before you add the job there.
 
 ## Baselines
@@ -57,6 +59,8 @@ permiscope scan . --baseline .permiscope-baseline.json --fail-on high
 ```
 
 Baseline hits are marked `status=baseline` and excluded from the gate while remaining visible in reports. Create the file before you pass it: a scan with a baseline that doesn't exist exits `2`.
+
+A fingerprint includes the file path, so renaming a file makes its baselined findings new to `scan --baseline`. Regenerate the baseline after a rename. `permiscope diff` recognizes renames that git reports.
 
 ## Suppressions in PRs
 

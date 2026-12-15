@@ -26,7 +26,7 @@ When a web framework is present and no route at all is extracted from it, the co
 
 ## Library inventory
 
-Permiscope reads `package.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, and `setup.cfg`, and recognizes these libraries. For `package.json`, `pyproject.toml`, and `Pipfile`, the version comes from the npm, pnpm, Yarn, Bun, Poetry, uv, PDM, or Pipenv lockfile when one lists the library. Otherwise it comes from the declared range. The libraries shape the dependency inventory, identity and authorization mechanisms, and the agentic migration delta.
+Permiscope reads `package.json`, `requirements*.txt`, `requirements/*.txt`, `pyproject.toml`, `Pipfile`, and `setup.cfg`, and recognizes these libraries. For `package.json`, `pyproject.toml`, and `Pipfile`, the version comes from the npm, pnpm, Yarn, Bun, Poetry, uv, PDM, or Pipenv lockfile when one lists the library. Otherwise it comes from the declared range. The libraries shape the dependency inventory, identity and authorization mechanisms, and the agentic migration delta.
 
 <StackTables view="inventory" />
 
