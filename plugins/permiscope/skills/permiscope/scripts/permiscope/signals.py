@@ -351,6 +351,9 @@ class _Taint:
     validated: Set[str]
     identity: Set[str]
     fetched: Set[str]
+    credentials: Set[str] = field(default_factory=set)  # hold a token or key that the caller sent
+    cookies: Set[str] = field(default_factory=set)  # hold a cookie, which may be a credential
+    vouched: Set[str] = field(default_factory=set)  # hold what a credential was looked up or checked to be
 
 
 def _tokens(text: str) -> Set[str]:
@@ -475,7 +478,7 @@ def _track(code: str, lang: str, taint: _Taint) -> None:
                     # `const { user, teamId } = ctx`: each bound name is `ctx.<key>`, so judge it as that member.
                     for key, local in _pattern_keys(pattern):
                         member = f"{source.group(1)}.{key}"
-                        if (IDENTITY_TOKEN.search(member) or member in taint.identity) and not re.search(r"\b(?:const|let|var)\b", local):
+                        if (IDENTITY_TOKEN.search(member) or member in taint.identity or _READS_CREDENTIALS.search(member)) and not re.search(r"\b(?:const|let|var)\b", local):
                             assigns.append(([local], member))
                             names = [n for n in names if n != local]
             else:
@@ -503,6 +506,8 @@ def _track(code: str, lang: str, taint: _Taint) -> None:
                 buckets.append(taint.validated)
             if _DATA_HINT.search(rhs) and taint.fetched not in buckets:
                 buckets.append(taint.fetched)
+            if _sends_credential(rhs, taint) or _sends_cookie(rhs, taint):
+                buckets.append(taint.vouched if _credential_tests(rhs, taint) else taint.credentials if _sends_credential(rhs, taint) else taint.cookies)
             for name in names:
                 if name in ("_",):
                     continue
@@ -1312,13 +1317,130 @@ def _hit(code: str, lines: lexer.LineIndex, offset: int, line_offset: int) -> Hi
 
 
 _READS_CREDENTIALS = re.compile(
-    r"(?i)(?:headers?\s*(?:\.\s*get\s*\(|\[|\.)|\.\s*(?:get|header)\s*\()\s*['\"]?(?:authorization|x-api-key|api-key|x-auth|x-[\w-]*(?:token|secret|key))")
+    r"(?i)(?:headers?\s*(?:\.\s*get\s*\(|\[|\.)|\.\s*(?:get|header)\s*\()\s*['\"]?(?:authorization|x-api-key|api-key|x-auth|x-(?![\w-]*(?:csrf|xsrf|idempot|captcha))[\w-]*(?:token|secret|key))")
+_READS_COOKIES = re.compile(r"\bcookies\b\s*(?:\(\s*\)\s*\)?\s*)?[?!]?\s*(?:\.|\[)|\.\s*cookie\s*\(|\bgetCookie\s*\(")
+_SECRET_VALUE = re.compile(r"\b(?:process\s*\.\s*env|env|config|settings)\s*\.\s*\w*(?i:key|secret|token|password)\w*")
+# What is done to a credential on the way to a check.
+_HANDLING = {
+    "get", "header", "headers", "cookie", "cookies", "split", "slice", "replace", "trim", "substring", "substr", "tostring", "string", "match", "at", "pop", "from",
+    "startswith", "endswith", "tolowercase", "lower", "strip", "removeprefix", "partition", "boolean", "bool", "str", "test", "parse", "decode", "atob", "getcookie", "log", "isarray"}
+_TRIVIAL = re.compile(r"(?i)\s*(?:['\"`]\s*(?:bearer|basic|string|undefined)?\s*['\"`]|null|none|undefined|true|false|\d+)\s*[);]*\s*$")
+_REFUSES = re.compile(r"\b(?:401|403)\b|(?i:unauthori[sz]ed|unauthenticated|forbidden|invalid (?:api )?(?:key|token|session|credential))|redirect\s*\(.*(?i:login|sign-?in)")
 _PASS_THROUGH = re.compile(
     r"\bif\s*\(\s*!\s*[\w$.?!\[\]'\"]*(?i:token|session|jwt|auth|cookie|user)[\w$.?!\[\]'\"]*\s*\)\s*\{?\s*(?:return\s+)?next\s*\(\s*\)")
 _RAISING_CALL = re.compile(
     r"(?:^|\.)(?:jwtVerify|verifyIdToken|verify_id_token|verify_jwt_in_request|getUserOrThrow|withApiAuthRequired)$|"
     r"^(?:jwt|jsonwebtoken|JWT|jose)\.verify$|^auth(?:\(\))?\.protect$")
 _CALLEE = re.compile(r"(?<![\w$.])((?:[A-Za-z_$][\w$]*(?:\s*\(\s*\))?\s*[?!]?\s*\.\s*){0,5}[A-Za-z_$][\w$]*)\s*\(")
+
+
+_CLAUSE = re.compile(r"&&|\|\||[;{}]|=>|(?<!\?)\?(?![.?])|(?<![=!<>])=(?![=>])|\b(?:if|elif|and|or|return|assert)\b")
+
+
+def _clauses(text: str, start: int, end: int) -> Tuple[str, str]:
+    """What is compared on each side of the operator at ``start:end``."""
+    return _CLAUSE.split(text[:start])[-1], _CLAUSE.split(text[end:])[0]
+
+
+def _sends_credential(text: str, taint: "_Taint") -> bool:
+    return bool(_READS_CREDENTIALS.search(text) or _tokens(text) & taint.credentials)
+
+
+def _sends_cookie(text: str, taint: "_Taint") -> bool:
+    return bool(_READS_COOKIES.search(text) or _tokens(text) & taint.cookies)
+
+
+def _credential_tests(expr: str, taint: "_Taint") -> Set[str]:
+    """How ``expr`` tests what the caller sent: ``refuses`` when it holds without a valid credential, ``accepts`` when it
+    holds with one, and ``refuses cookie`` or ``accepts cookie`` when a cookie, which may hold anything, is looked up.
+
+    Reading a credential, or testing its form (`startsWith('Bearer ')`), says nothing about whether it is valid.
+    """
+    found: Set[str] = set()
+    for m in re.finditer(r"([=!])==?", expr):
+        left, right = _clauses(expr, m.start(), m.end())
+        for own, other in ((left, right), (right, left)):
+            secret = _SECRET_VALUE.search(other) and (REQUEST_SOURCE_JS.search(own) or _sends_cookie(own, taint))
+            if (secret or _sends_credential(own, taint)) and not (_TRIVIAL.match(other) or re.search(r"\btypeof\b|\.\s*length\b", own)):
+                found.add("refuses" if m.group(1) == "!" else "accepts")
+    skel = lexer.skeleton_js(expr)
+    for m in _CALLEE.finditer(skel):
+        close = lexer.find_matching(skel, m.end() - 1)
+        args = expr[m.end(): close if close > 0 else len(expr)]
+        if m.group(1).rsplit(".", 1)[-1].strip().lower() in _HANDLING or not (_sends_credential(args, taint) or _sends_cookie(args, taint)):
+            continue
+        test = "refuses" if re.search(r"(?:!|\bnot\b)\s*\(?\s*(?:await\s+)?$", skel[:m.start()]) else "accepts"
+        found.add(test if _sends_credential(args, taint) else f"{test} cookie")
+    return found
+
+
+_CARRIES_ON = re.compile(r"(?<![\w$.])(?:next|done)\s*\(\s*\)")
+
+
+def _passes_on(skel: str) -> bool:
+    """Whether a branch, given as a skeleton, hands the request on and nothing in it ends the request."""
+    if not _CARRIES_ON.search(skel):
+        return False
+    rest = re.sub(r"\breturn\s+(?:await\s+)?" + _CARRIES_ON.pattern, " ", skel)
+    return not (_REJECT.search(rest) or _ENDS_REQUEST.search(rest) or re.search(r"\breturn\s+[^;}\s]", rest))
+
+
+def _ternaries(skel: str) -> Iterator[Tuple[int, int, int, int, bool]]:
+    """``caller ? next() : refuse``: (start, end) of the condition and of the refusal, and whether the condition holds for those who pass."""
+    for m in re.finditer(r"\?\s*(?:await\s+)?" + _CARRIES_ON.pattern + r"\s*:\s*", skel):
+        yield _clause_start(skel, m.start()), m.start(), m.end(), _clause_end(skel, m.end()), True
+    for m in re.finditer(r":\s*(?:await\s+)?" + _CARRIES_ON.pattern, skel):
+        asks = skel.rfind("?", max(0, m.start() - 400), m.start())
+        while asks > 0 and (skel[asks + 1: asks + 2] in (".", "?") or skel[asks - 1] == "?"):
+            asks = skel.rfind("?", max(0, m.start() - 400), asks)
+        if asks > 0:
+            yield _clause_start(skel, asks), asks, asks + 1, m.start(), False
+
+
+def _clause_start(skel: str, at: int) -> int:
+    """Start of the expression that ends at ``at``."""
+    depth = 0
+    for k in range(at - 1, -1, -1):
+        depth += (skel[k] in ")]") - (skel[k] in "([")
+        if depth < 0 or (depth == 0 and (skel[k] in "{};" or skel[k - 1: k + 1] == "=>" or re.compile(r"\breturn$").search(skel, max(0, k - 6), k + 1))):
+            return k + 1
+    return 0
+
+
+def _clause_end(skel: str, at: int) -> int:
+    while at < len(skel) and skel[at] not in ")};\n":
+        close = lexer.find_matching(skel, at)
+        at = max(close, at) + 1
+    return at
+
+
+_VALUE_WINDOW = 8000
+
+
+def _value_of(code: str, skel: str, name: str, before: int, window: int = _VALUE_WINDOW) -> str:
+    """The expression last assigned to ``name``, on its own or in a destructuring pattern, before ``before``; "" when there is none."""
+    token = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
+    floor = max(0, before - window)
+    code, skel, before = code[floor:before], skel[floor:before], before - floor
+    found = None
+    for found in re.finditer(rf"(?:{token}|\{{[^{{}}=;]{{0,500}}{token}[^{{}}=;]{{0,500}}\}})\s*(?::[^=;\n]{{1,200}})?=(?![=>])\s*", skel):
+        pass
+    if found is None:
+        return ""
+    at = found.end()
+    while at < before and skel[at] != ";" and not (skel[at] == "\n" and not re.compile(r"\s*[.?:&|+)]").match(skel, at)):
+        close = lexer.find_matching(skel, at)
+        at = max(close, at) + 1
+    return code[found.end(): at]
+
+
+def _is_a_record(code: str, skel: str, name: str, taint: "_Taint", is_py: bool) -> bool:
+    """Whether a local named like a login is a record found by a value from the request, such as a chat session."""
+    value = _value_of(code, skel, name, len(code), len(code))
+    if not value or name in taint.vouched | taint.credentials | taint.cookies:
+        return False
+    return bool(_FETCH.search(value) or re.search(r"\b(?:params|query|body|input)\b" if not is_py else r"\bpath_params\b", value)
+                or _tokens(value) & taint.request)
 
 
 def _conditions(code: str, skel: str, is_py: bool) -> Iterator[Tuple[int, int, int, int]]:
@@ -1370,23 +1492,32 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
             yield m.start()
     forbids = bool(FORBID.search(code))
     known = taint.identity | {"session"}
+    if _is_a_record(code, skel, "session", taint, is_py):
+        known -= {"session"}
     for start, end, then, then_end in conditions:
         cond = code[start:end]
         if skel[start:end].strip() == "":
             continue
-        test = _identity_test(cond, skel[start:end], known, is_py)
+        tests = _credential_tests(cond, taint)
+        test = "negative" if "refuses" in tests else _identity_test(cond, skel[start:end], known, is_py) or ("positive" if "accepts" in tests else None)
         outcome = code[then:then_end]
+        if test != "negative" and _REFUSES.search(outcome) and not re.search(r"\.\s*(?:ok|status|statusCode)\b(?!\s*\()", cond) and (
+                "refuses cookie" in tests or _identity_test(cond, skel[start:end], known | taint.vouched, is_py) == "negative"):
+            test = "negative"
         if test == "negative":
-            passes_on = re.match(r"\{?\s*(?:return\s+)?next\s*\(\s*\)", outcome)
             if by_value:
                 rejects = _ENDS_REQUEST.search(outcome) or _REFUSAL_VALUE.search(outcome)
             elif helper and not is_py:
                 rejects = _ENDS_REQUEST.search(outcome)  # what a helper returns, its caller may ignore
             else:
                 rejects = _REJECT.search(outcome) or (not helper and _LEAVES.search(outcome))
-            if not passes_on and rejects:
+            if rejects and not (not is_py and _passes_on(skel[then:then_end])):
                 yield start
         elif test == "positive" and forbids and (not helper or is_py or _ENDS_REQUEST.search(code)):
+            yield start
+    for start, end, then, then_end, admits in () if is_py else _ternaries(skel):
+        test = _identity_test(code[start:end], skel[start:end], known, is_py)
+        if test == ("positive" if admits else "negative") and (_REFUSES.search(code[then:then_end]) or re.search(r"\bredirect\s*\(", skel[then:then_end])):
             yield start
 
 
@@ -1427,7 +1558,7 @@ def _swallowed(code: str, skel: str, offset: int, is_py: bool) -> bool:
     if catch:
         handler_end = max(catch.end(), lexer.find_matching(skel, catch.end() - 1))
         handler = code[catch.end(): handler_end]
-        if _REJECT.search(handler) or _LEAVES.search(handler):
+        if not _passes_on(skel[catch.end(): handler_end]) and (_REJECT.search(handler) or _LEAVES.search(handler)):
             return False
         return not _fails_closed(skel, try_open, offset, close, catch.end(), handler_end)
     return False
@@ -1754,7 +1885,9 @@ def analyze_body(
     for name in config.auth_middleware:
         for m in re.finditer(rf"\b{re.escape(name)}\s*\(", skel):
             out.authn.append(_hit(code, lines, m.start(), line_offset))
-    out.optional = bool(_PASS_THROUGH.search(code))
+    out.optional = bool(_PASS_THROUGH.search(code)) or not is_py and any(
+        _passes_on(skel[then:then_end]) and _identity_test(code[a:b], skel[a:b], taint.identity | {"session"}, is_py) == "negative"
+        for a, b, then, then_end in conditions)
     out.reads_credentials = bool(_READS_CREDENTIALS.search(code))
 
     # Role checks
@@ -1932,7 +2065,8 @@ _PERMISSION_WORDS = {"permission", "permissions", "perm", "perms", "policy", "po
                      "scope", "scopes", "access", "owner", "ownership", "member", "membership"}
 _TENANT_WORDS = {"tenant", "org", "organization", "workspace", "team", "project", "account"}
 # What the name says it is, when that is something else: a limiter, a CSRF check, a service object, a router.
-OTHER_PURPOSE = {"rate", "limit", "limiter", "throttle", "throttler", "csrf", "xss", "https", "ssl", "hsts", "cors", "brute", "redirect", "cache"}
+OTHER_PURPOSE = {"rate", "limit", "limiter", "throttle", "throttler", "csrf", "xss", "https", "ssl", "hsts", "cors", "brute", "redirect", "cache",
+                 "captcha", "recaptcha", "hcaptcha", "turnstile"}
 _OTHER_THINGS = {"service", "services", "repo", "repository", "router", "routers", "routes", "controller", "settings", "config", "factory", "client",
                  "logger", "log", "db", "database", "engine", "schema", "body", "header", "headers", "host", "url", "parser", "store", "provider",
                  "manager", "error", "errors", "context", "loader", "classes", "strategy", "state", "count", "page", "view"}

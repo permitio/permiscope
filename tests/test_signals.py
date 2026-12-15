@@ -767,5 +767,83 @@ class Names(unittest.TestCase):
         self.assertEqual("permission", authz)
 
 
+def rejecting_roles(code, **kw):
+    return [h.enforced for h in js(code, **kw).roles]
+
+
+class CredentialHeaders(unittest.TestCase):
+    """A handler that compares a credential with a secret, or looks one up, and answers 401."""
+
+    NO = " return new Response('Unauthorized', { status: 401 });"
+
+    def test_checks(self):
+        for code in ("const h = request.headers.get('authorization');\nif (h !== `Bearer ${process.env.CRON_SECRET}`)", "if (req.headers['x-api-key'] !== process.env.API_KEY)",
+                     "const { authorization } = req.headers;\nconst token = authorization.split(' ')[1];\nif (token !== SECRET)", "const key = req.headers['x-api-key'];\nif (!key || !KEYS.has(key))",
+                     "const key = req.headers['x-api-key'];\nif (!timingSafeEqual(Buffer.from(key), Buffer.from(SECRET)))", "const ok = req.headers['x-api-key'] === API_KEY;\nif (!ok)",
+                     "const key = req.headers['x-api-key'];\nconst row = await prisma.apiKey.findUnique({ where: { key } });\nif (!row)", "if (req.query.secret !== process.env.REVALIDATE_SECRET)",
+                     "const sid = req.cookies.sid;\nconst found = await sessions.load(sid);\nif (!found)"):
+            with self.subTest(code=code):
+                self.assertTrue(js(code + self.NO).authn)
+        self.assertTrue(js("if (req.headers.get('authorization') === `Bearer ${KEY}`) {\n  return run();\n}\n" + self.NO).authn)
+        self.assertTrue(py("if request.headers.get('X-API-Key') != settings.API_KEY:\n    raise HTTPException(status_code=401)\n").authn)
+
+    def test_what_is_not_a_check(self):
+        for code in ("const key = req.headers['x-api-key'];\nif (!key)" + self.NO, "const h = req.headers.authorization;\nif (!h || !h.startsWith('Bearer '))" + self.NO,
+                     "const [scheme] = req.headers.authorization.split(' ');\nif (scheme !== 'Bearer')" + self.NO, "const upstream = await proxy(req.body);\nif (upstream.status === 401)" + self.NO,
+                     "if (req.headers['x-csrf-token'] !== req.cookies.csrf)" + self.NO, "if (req.headers['x-api-key'] !== process.env.API_KEY) console.log('odd key');",
+                     "const r = await fetch(URL, { headers: { authorization: req.headers.authorization } });\nif (!r.ok)" + self.NO,
+                     "if (req.cookies.lang !== 'en') return res.redirect('/en');", "const t = await themes.load(req.cookies.theme);\nif (!t) return res.json({});", "if (req.headers['content-type'] !== 'application/json')" + self.NO,
+                     "const ok = await checkCaptcha(req.body.token);\nif (!ok)" + self.NO):
+            with self.subTest(code=code):
+                self.assertEqual([], js(code).authn)
+
+
+class LettingTheCallerThrough(unittest.TestCase):
+    def test_a_branch_that_carries_on_rejects_nothing(self):
+        for code in ("if (!session) {\n  c.set('user', null);\n  return next();\n}", "if (!session) {\n  c.set('user', null);\n  await next();\n  return;\n}",
+                     "if (!req.user) { req.user = { role: 'guest' }; return next(); }", "if (!req.user) { res.locals.user = null; return next(); }",
+                     "try { req.user = jwt.verify(token, KEY); } catch (e) { return next(); }", "if (!req.user) { log('unauthenticated'); next(); return; }"):
+            with self.subTest(code=code):
+                self.assertEqual([], js(code + "\nnext();").authn)
+
+    def test_a_branch_that_also_refuses(self):
+        for code in ("if (!session) {\n  if (isPublic(req)) return next();\n  return res.status(401).end();\n}", "if (!req.user) { return next(new Error('no')); }",
+                     "try { req.user = jwt.verify(token, KEY); } catch (e) { if (open) return next(); return res.sendStatus(401); }"):
+            with self.subTest(code=code):
+                self.assertTrue(js(code + "\nnext();").authn)
+
+    def test_ternaries(self):
+        for code in ("(req.user ? next() : res.sendStatus(401))", "{ req.session.user ? next() : res.status(401).end(); }", "{ return req.isAuthenticated() ? next() : res.redirect('/login'); }",
+                     "{ !req.user ? res.sendStatus(401) : next(); }"):
+            with self.subTest(code=code):
+                self.assertTrue(js(code).authn)
+        for code in ("(req.user ? next() : next())", "(req.query.a ? next() : res.sendStatus(400))", "{ const n = req.user ? 1 : 2; next(); }", "(req.user ? res.sendStatus(409) : next())"):
+            with self.subTest(code=code):
+                self.assertEqual([], js(code).authn)
+
+
+class RecordsCalledSession(unittest.TestCase):
+    def test_a_record_found_by_a_request_value_is_not_a_login(self):
+        for value in ("await prisma.chatSession.findUnique({ where: { id: req.params.id } })", "await stripe.checkout.sessions.retrieve(req.body.sid)", "await getSession(req.params.id)", "await load(id)"):
+            with self.subTest(value=value):
+                self.assertEqual([], js(f"const session = {value};\nif (!session) return res.status(404).end();").authn)
+
+    def test_logins(self):
+        for value in ("await getIronSession(req, res)", "await loadSession(req)", "await auth()", "await prisma.session.findUnique({ where: { token: req.cookies.sid } })", "(await cookies()).get('session')"):
+            with self.subTest(value=value):
+                self.assertTrue(js(f"const session = {value};\nif (!session) return res.status(401).end();").authn)
+        self.assertTrue(js("if (!session) return res.status(401).end();").authn)
+
+
+class OtherTokens(unittest.TestCase):
+    def test_captcha_checks_are_not_authentication(self):
+        for name in ("verifyCaptchaToken", "verifyTurnstileToken", "verifyRecaptchaToken", "verify_hcaptcha_token", "validateReCaptchaToken"):
+            with self.subTest(name=name):
+                self.assertEqual("none", classify_names([name], Config())[0])
+        for name in ("verifyResetToken", "verifyInviteToken", "verifyEmailToken", "verifyToken"):
+            with self.subTest(name=name):
+                self.assertEqual("enforced", classify_names([name], Config())[0])
+
+
 if __name__ == "__main__":
     unittest.main()
