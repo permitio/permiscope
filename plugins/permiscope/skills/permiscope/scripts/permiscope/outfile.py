@@ -38,10 +38,10 @@ def _is_stream(path: Path) -> bool:
     if path.as_posix().startswith(("/dev/std", "/dev/fd/")):
         return True  # whatever it was redirected to
     try:
-        mode = os.stat(path).st_mode
+        mode = os.lstat(path).st_mode  # a link is replaced, whatever it leads to
     except OSError:
         return False
-    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
 
 
 def refuse_links(path: Path, root: Path) -> None:

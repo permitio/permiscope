@@ -90,7 +90,7 @@ Scan verdicts change in both directions, and some findings get a new fingerprint
 - Markdown reports escape repository text, so a route or a setting cannot break a table, or become a link, an image or HTML
 - The Mermaid access graph no longer merges routes whose names differ only in punctuation
 - A saved scan with values outside the format, or a verdicts or baseline file that is nested too deeply, is a usage error (exit 2)
-- `-o` writes to devices and pipes, such as `/dev/stdout` and `>(command)`
+- `-o` writes to devices and pipes, such as `/dev/stdout` and `>(command)`; a symbolic link to one is still replaced, not followed
 - A code file that could not be parsed lowers the coverage rating to partial
 
 **Docs, site, and examples**

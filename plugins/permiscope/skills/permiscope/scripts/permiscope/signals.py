@@ -1365,7 +1365,9 @@ def _credential_tests(expr: str, taint: "_Taint") -> Set[str]:
         left, right = _clauses(expr, m.start(), m.end())
         for own, other in ((left, right), (right, left)):
             secret = _SECRET_VALUE.search(other) and (REQUEST_SOURCE_JS.search(own) or _sends_cookie(own, taint))
-            if (secret or _sends_credential(own, taint)) and not (_TRIVIAL.match(other) or re.search(r"\btypeof\b|\.\s*length\b", own)):
+            # The caller chooses both sides of `req.headers['x-api-key'] !== req.query.key`, so it tests nothing.
+            sent = _sends_credential(other, taint) or _sends_cookie(other, taint) or _has_request(other, "javascript", taint)
+            if (secret or _sends_credential(own, taint)) and not (sent or _TRIVIAL.match(other) or re.search(r"\btypeof\b|\.\s*length\b", own)):
                 found.add("refuses" if m.group(1) == "!" else "accepts")
     skel = lexer.skeleton_js(expr)
     for m in _CALLEE.finditer(skel):

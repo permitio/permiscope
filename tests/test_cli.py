@@ -661,6 +661,13 @@ class Commands(unittest.TestCase):
         self.addCleanup(link.unlink)
         self.assertEqual(0, run_cli("scan", str(tmp), "-o", str(link))[0])
         self.assertEqual("mine", kept.read_text(encoding="utf-8"))
+        # A link to a pipe is replaced too, so a planted one can neither take the output nor hang the scan.
+        piped = tmp.parent / f"{tmp.name}-piped.json"
+        os.symlink(fifo, piped)
+        self.addCleanup(piped.unlink)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(piped))[0])
+        self.assertFalse(piped.is_symlink())
+        self.assertTrue(json.loads(piped.read_text(encoding="utf-8"))["findings"])
 
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}

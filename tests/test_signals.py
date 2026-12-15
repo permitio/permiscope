@@ -858,7 +858,10 @@ class CredentialHeaders(unittest.TestCase):
                      "if (req.headers['x-csrf-token'] !== req.cookies.csrf)" + self.NO, "if (req.headers['x-api-key'] !== process.env.API_KEY) console.log('odd key');",
                      "const r = await fetch(URL, { headers: { authorization: req.headers.authorization } });\nif (!r.ok)" + self.NO,
                      "if (req.cookies.lang !== 'en') return res.redirect('/en');", "const t = await themes.load(req.cookies.theme);\nif (!t) return res.json({});", "if (req.headers['content-type'] !== 'application/json')" + self.NO,
-                     "const ok = await checkCaptcha(req.body.token);\nif (!ok)" + self.NO):
+                     "const ok = await checkCaptcha(req.body.token);\nif (!ok)" + self.NO,
+                     # The caller sends both sides.
+                     "if (req.headers['x-api-key'] !== req.query.key)" + self.NO, "const key = req.headers['x-api-key'];\nif (key !== req.body.apiKey)" + self.NO,
+                     "if (req.headers.authorization !== req.cookies.token)" + self.NO):
             with self.subTest(code=code):
                 self.assertEqual([], js(code).authn)
 
