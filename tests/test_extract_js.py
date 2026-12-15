@@ -1550,5 +1550,80 @@ class ChecksByHelpers(unittest.TestCase):
         self.assertEqual(["none"] * 2, self.both("const n = await load(req); if (!n) return res.status(404).end();", helper, self.LOAD))
 
 
+class NestDeclarations(unittest.TestCase):
+    """A guard that asks the Reflector which role a handler wants lets everyone in where none is declared."""
+
+    KEY = "export const ROLES_KEY = 'roles';\nexport const Roles = (...roles) => SetMetadata(ROLES_KEY, roles);\n"
+    JWT = "@Injectable()\nexport class JwtAuthGuard extends AuthGuard('jwt') {}\n"
+    GUARD = ("import { ROLES_KEY } from './roles';\n@Injectable()\nexport class RolesGuard implements CanActivate {\n  constructor(private reflector: Reflector) {}\n  canActivate(context) {\n"
+             "    const roles = this.reflector.getAllAndOverride(ROLES_KEY, [context.getHandler(), context.getClass()]);\n    if (!roles) { return %s; }\n"
+             "    const { user } = context.switchToHttp().getRequest();\n    return roles.some((role) => user.roles?.includes(role));\n  }\n}\n")
+
+    def read(self, method="", klass="", guard=GUARD % "true", extra="", everywhere=True):
+        guards = "" if everywhere else "@UseGuards(JwtAuthGuard, RolesGuard)\n"
+        files = {"src/roles.ts": self.KEY + extra, "src/jwt.ts": self.JWT, "src/a.controller.ts": (
+            "import { RolesGuard } from './roles.guard';\nimport { JwtAuthGuard } from './jwt';\nimport { Roles, Admin, Auth, Wants } from './roles';\n"
+            f"{guards}{klass}@Controller('users')\nexport class A {{\n  {method}@Post(':id/ban')\n  ban(@Param('id') id: string) {{ return prisma.user.update({{ where: {{ id }}, data: {{ banned: true }} }}); }}\n}}\n")}
+        if guard:
+            files["src/roles.guard.ts"] = guard
+        if everywhere:
+            files["src/app.module.ts"] = ("import { RolesGuard } from './roles.guard';\nimport { JwtAuthGuard } from './jwt';\n"
+                                          "@Module({ providers: [{ provide: APP_GUARD, useClass: JwtAuthGuard }, { provide: APP_GUARD, useClass: RolesGuard }] })\nexport class AppModule {}\n")
+        found = entrypoints(files)[0]
+        return found.authn, found.authz
+
+    def test_no_role_declared(self):
+        for everywhere in (True, False):
+            self.assertEqual(("enforced", "none"), self.read(everywhere=everywhere))
+            self.assertEqual(("enforced", "none"), self.read("@HttpCode(200) ", everywhere=everywhere))
+
+    def test_a_role_declared(self):
+        for everywhere in (True, False):
+            self.assertEqual(("enforced", "role"), self.read("@Roles('admin') ", everywhere=everywhere))
+            self.assertEqual(("enforced", "role"), self.read(klass="@Roles('admin')\n", everywhere=everywhere))
+        for method, extra in (("@Admin() ", "export const Admin = () => SetMetadata(ROLES_KEY, ['admin']);\n"), ("@Auth('admin') ", "export function Auth(...roles) {\n  return applyDecorators(Roles(...roles), ApiBearerAuth());\n}\n"),
+                              ("@Auth('admin') ", "export const Auth = (...roles) => applyDecorators(SetMetadata('roles', roles), UseGuards(JwtAuthGuard, RolesGuard));\n")):
+            with self.subTest(extra=extra):
+                self.assertEqual(("enforced", "role"), self.read(method, extra=extra))
+        wants = self.GUARD.replace("ROLES_KEY", "Wants") % "true"
+        self.assertEqual(("enforced", "role"), self.read("@Wants(['admin']) ", guard=wants, extra="export const Wants = Reflector.createDecorator<string[]>();\n"))
+
+    def test_other_metadata_is_not_a_role(self):
+        self.assertEqual(("enforced", "none"), self.read("@Auth() ", extra="export const Auth = () => applyDecorators(SetMetadata('cache', 60), HttpCode(200));\n"))
+
+    def test_guards_that_need_no_declaration(self):
+        self.assertEqual(("enforced", "role"), self.read(guard=self.GUARD % "false"))
+        fixed = "@Injectable()\nexport class RolesGuard implements CanActivate {\n  canActivate(context) {\n    const { user } = context.switchToHttp().getRequest();\n    return user.role === 'admin';\n  }\n}\n"
+        self.assertEqual(("enforced", "role"), self.read(guard=fixed))
+
+    def test_a_roles_guard_alone_is_no_login(self):
+        module = "import { RolesGuard } from './roles.guard';\n@Module({ providers: [{ provide: APP_GUARD, useClass: RolesGuard }] })\nexport class M {}\n"
+        files = {"src/m.ts": module, "src/roles.ts": self.KEY, "src/roles.guard.ts": self.GUARD % "true", "src/a.controller.ts": "@Controller('a')\nexport class A {\n  @Post()\n  add() { return prisma.a.create({ data: {} }); }\n}\n"}
+        self.assertEqual([("none", "none")], [(e.authn, e.authz) for e in entrypoints(files)])
+
+
+class NestMiddleware(unittest.TestCase):
+    CHECK = "@Injectable()\nexport class Gate implements NestMiddleware {\n  use(req, res, next) {\n    if (!req.headers.authorization) throw new UnauthorizedException();\n    req.user = verify(req.headers.authorization);\n    next();\n  }\n}\n"
+    LOG = "@Injectable()\nexport class Gate implements NestMiddleware {\n  use(req, res, next) {\n    console.log(req.url);\n    next();\n  }\n}\n"
+    CATS = "@Controller('cats')\nexport class CatsController {\n  @Post()\n  add() { return prisma.cat.create({ data: {} }); }\n  @Get()\n  all() { return prisma.cat.findMany(); }\n}\n"
+
+    def authn(self, chain, gate=CHECK):
+        module = "import { Gate } from './gate';\n@Module({})\nexport class AppModule implements NestModule {\n  configure(consumer: MiddlewareConsumer) {\n    consumer%s;\n  }\n}\n"
+        found = entrypoints({"src/app.module.ts": module % chain, "src/gate.ts": gate, "src/cats.controller.ts": self.CATS})
+        return {e.method: e.authn for e in found}
+
+    def test_where_it_runs(self):
+        both, none, post = {"GET": "enforced", "POST": "enforced"}, {"GET": "none", "POST": "none"}, {"GET": "none", "POST": "enforced"}
+        for chain, expected in ((".apply(Gate).forRoutes(CatsController)", both), (".apply(Gate).forRoutes(DogsController, CatsController)", both), (".apply(Gate).forRoutes('*')", both), (".apply(Gate).forRoutes('cats')", both),
+                                (".apply(Logger, Gate)\n      .forRoutes('{*splat}')", both), (".apply(Gate).forRoutes({ path: '*', method: RequestMethod.ALL })", both), (".apply(Gate).forRoutes({ path: 'cats', method: RequestMethod.POST })", post),
+                                (".apply(Gate).exclude({ path: 'cats', method: RequestMethod.GET }).forRoutes(CatsController)", post), (".apply(Gate).exclude('cats').forRoutes('*')", none), (".apply(Gate).exclude('health').forRoutes('*')", both),
+                                (".apply(Gate).forRoutes(DogsController)", none), (".apply(Gate).forRoutes('dogs')", none), (".apply(AuthMiddleware).forRoutes('*')", both), (".apply(Gate).forRoutes(...this.routes)", {"GET": "unknown", "POST": "unknown"})):
+            with self.subTest(chain=chain):
+                self.assertEqual(expected, self.authn(chain))
+
+    def test_middleware_that_checks_nothing(self):
+        self.assertEqual({"GET": "none", "POST": "none"}, self.authn(".apply(Gate).forRoutes('*')", self.LOG))
+
+
 if __name__ == "__main__":
     unittest.main()

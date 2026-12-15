@@ -1163,7 +1163,8 @@ class _Project:
         evidence: List[str] = []
         unresolved: List[str] = []
         for mw in mws:
-            v = self.verdict(self.files.get(mw.file, f), mw)
+            g = self.files.get(mw.file, f)
+            v = self._without_declaration(g, mw) if mw.undeclared else self.verdict(g, mw)
             if mw.condition:
                 if v.authn in ("enforced", "unknown") or not v.resolved:
                     unresolved.append(f"{mw.name} ({mw.condition}, {mw.file}:{mw.line})")
@@ -1220,8 +1221,19 @@ class _Project:
         return _Verdict(resolved=False)
 
     def _guard_method(self, f: JsFile, name: str) -> Optional[Func]:
-        """``canActivate`` of a NestJS guard class."""
-        return self._class_method(f, name, "canActivate")
+        """``canActivate`` of a NestJS guard class, or ``use`` of a middleware class."""
+        return self._class_method(f, name, "canActivate") or self._class_method(f, name, "use")
+
+    def checks_path(self, f: JsFile, mw: Mw, full: str, relative: bool) -> Optional[bool]:
+        """Whether middleware checks the caller on a path; None when its conditions on the path cannot be read."""
+        fn = mw.inline or self.resolve_func(f, re.split(r"[\s(]", mw.name, maxsplit=1)[0])
+        if fn is None or not _ABOUT_A_PATH.search(self.files[fn.file].skel, fn.body_start, fn.body_end):
+            return True
+        path = full
+        if relative:  # Express takes the mount path off `req.path`
+            below = len([seg for seg in _strip_glob(mw.prefix).split("/") if seg])
+            path = "/" + "/".join([seg for seg in full.split("/") if seg][below:])
+        return _PathChecks(self, path, full).made(fn)
 
     def _initializer(self, f: JsFile, name: str) -> Optional[Tuple[JsFile, str]]:
         """The call that a constant is set to, as in ``const bearer = requireBearerAuth({...})``."""
@@ -1233,6 +1245,14 @@ class _Project:
             return None
         text = re.sub(r"\s+", " ", f.code[m.end(): _value_end(f.skel, m.end(), len(f.skel))]).strip()[:400]
         return (f, text) if re.match(r"[A-Za-z_$][\w$.]*\s*\(", text) else None
+
+    def _without_declaration(self, f: JsFile, mw: Mw) -> "_Verdict":
+        """What a guard still does for a handler without the metadata that it looks for: only what precedes that test."""
+        fn = self._guard_method(f, mw.name)
+        g = self.files[fn.file] if fn else f
+        gone = _NOTHING_DECLARED.search(g.skel, fn.body_start, fn.body_end) if fn else None
+        before = self._body_verdict(replace(fn, body_end=gone.start()), "none", mw.name) if fn and gone else _Verdict()
+        return _Verdict(before.authn, "none", f"{mw.name} lets every caller through, because the handler declares no role or permission for it")
 
     def _is_plain_package(self, f: JsFile, label: str) -> bool:
         """Whether ``label`` comes from a published package that has nothing to do with authentication."""
@@ -2441,6 +2461,86 @@ def _global_guards(p: _Project) -> List[_GlobalGuard]:
     return out
 
 
+@dataclass
+class _NestTarget:
+    """What ``forRoutes`` or ``exclude`` names: a controller class, or a path and perhaps a method."""
+
+    klass: str = ""
+    path: str = ""
+    method: str = ""
+
+    def covers(self, klass: str, method: str, path: str, exactly: bool = False) -> bool:
+        if self.klass:
+            return self.klass == klass
+        wanted = re.sub(r"\{\*\w*\}|\(\.\*\)|\*\w*", "*", self.path)
+        same = exactly and "*" not in wanted and wanted.count("/") != path.strip("/").count("/")
+        return self.method in ("", method) and not same and bool(_applies(Mw(wanted, "", "", 0), path))
+
+
+@dataclass
+class _NestMiddleware:
+    mw: Mw
+    root: str
+    targets: Optional[List[_NestTarget]]  # None: could not be read
+    excluded: Optional[List[_NestTarget]]
+
+
+_APPLIES_MIDDLEWARE = re.compile(r"\.\s*apply\s*\(")
+_CHAINED = re.compile(r"\s*\.\s*(exclude|forRoutes)\s*\(")
+
+
+def _nest_targets(p: _Project, f: JsFile, open_idx: int, close: int) -> Optional[List[_NestTarget]]:
+    out: List[_NestTarget] = []
+    for span in lexer.split_args(f.skel, open_idx, close):
+        text = _arg_text(f, span).strip()
+        if re.fullmatch(r"[A-Z][\w$]*", text) and _const_span(f, text) is None:
+            out.append(_NestTarget(klass=f.imports.get(text, (None, text))[1] if f.imports.get(text, ("", "*"))[1] not in ("*", "default") else text))
+            continue
+        options = _object_spans(f, span)
+        path = _text_of(p, f, options["path"]) if "path" in options else None if options else _text_of(p, f, span)
+        if path is None:
+            return None
+        method = re.search(r"\.\s*(\w+)\s*$", f.code[slice(*options["method"])]) if "method" in options else None
+        out.append(_NestTarget(path=path.strip("/"), method="" if method is None or method.group(1) == "ALL" else method.group(1)))
+    return out
+
+
+def _nest_middleware(p: _Project) -> List[_NestMiddleware]:
+    """What modules apply with ``consumer.apply(A, B).exclude(...).forRoutes(...)``."""
+    out: List[_NestMiddleware] = []
+    for path, f in p.files.items():
+        if "MiddlewareConsumer" not in f.code:
+            continue
+        with guard(p.errors, path, "NestJS extraction"):
+            for _, open_idx, close in lexer.iter_calls(f.skel, _APPLIES_MIDDLEWARE):
+                targets: Optional[List[_NestTarget]] = []
+                excluded: Optional[List[_NestTarget]] = []
+                call, end = _CHAINED.match(f.skel, close + 1), close
+                while call and end > 0:
+                    end = lexer.find_matching(f.skel, call.end() - 1)
+                    found = _nest_targets(p, f, call.end() - 1, end) if end > 0 else None
+                    if call.group(1) == "exclude":
+                        excluded = None if excluded is None or found is None else excluded + found
+                    else:
+                        targets = found
+                    call = _CHAINED.match(f.skel, end + 1)
+                for span in lexer.split_args(f.skel, open_idx, close):
+                    mw = Mw("", re.sub(r"\s+", " ", _arg_text(f, span)).strip()[:120], path, f.line(span[0]), shared=True)
+                    out.append(_NestMiddleware(mw, _nest_root(p, path), targets, excluded))
+    return out
+
+
+def _consumed(middleware: Sequence[_NestMiddleware], klass: str, method: str, path: str) -> Iterator[Mw]:
+    """The middleware that a module applies to a handler."""
+    for item in middleware:
+        if item.excluded is not None and any(t.covers(klass, method, path, exactly=True) for t in item.excluded):
+            continue
+        if item.targets is None or item.excluded is None:
+            yield replace(item.mw, condition="runs for some routes only")
+        elif any(t.covers(klass, method, path) for t in item.targets):
+            yield item.mw
+
+
 def _value_end_of_object(skel: str, start: int) -> int:
     """End of the object literal that ``start`` is in."""
     k = start
@@ -2470,13 +2570,14 @@ def _composed_routes(p: _Project) -> Set[str]:
 def _nest(p: _Project, b: _Builder) -> None:
     guards = _global_guards(p)
     composed = _composed_routes(p)
+    middleware = _nest_middleware(p)
     for path, f in p.files.items():
         if "@Controller" in f.code:
             with guard(p.errors, path, "NestJS extraction"):
                 root = _nest_root(p, path)
                 applied = [replace(g.mw, shared=True, condition="" if g.root == root else "a global guard of another package")
                            for g in guards if g.root == root or g.library]
-                _nest_file(p, b, path, f, applied, composed)
+                _nest_file(p, b, path, f, applied, composed, [m for m in middleware if m.root == root])
     if p.unread_handlers:
         p.notes.append(f"{len(p.unread_handlers)} NestJS handlers could not be read (first: {p.unread_handlers[0]}).")
 
@@ -2509,10 +2610,65 @@ def _nest_paths(p: _Project, f: JsFile, open_idx: int, close: int) -> List[str]:
     return [path.text if path.sure else _join(path.text, "(dynamic)") for path in paths or [_Path("")]]
 
 
+# A guard that asks the Reflector what a handler declares, and lets the caller through when that is nothing.
+_READS_METADATA = re.compile(r"\breflector\s*\.\s*get\w*\s*(?:<[^()]{0,200}>\s*)?\(\s*(['\"]?)([\w$.-]+)\1")
+_NOTHING_DECLARED = re.compile(
+    r"\bif\s*\(\s*(?:!\s*[\w$.]+|[\w$.?]+\s*===?\s*(?:undefined|null)|!?\s*[\w$.?]+\s*\.\s*length(?:\s*===?\s*0)?)[^{};]{0,200}\)\s*\{?\s*return\s+true\b|\breturn\s*!\s*[\w$.]+\s*\|\|")
+_DECLARING_GUARD = re.compile(r"(?i)^(?:roles?|permissions?|scopes?|acl|abilit(?:y|ies)|polic(?:y|ies))Guard$")
+_DECLARES = re.compile(r"(?i)^(?:has|require[sd]?)?_?(?:roles?|permissions?|scopes?)|permission|polic|ability|^acl$")
+
+
+def _wanted_metadata(p: _Project, f: JsFile, guard_name: str) -> Optional[Set[str]]:
+    """The keys of the metadata without which a guard lets everyone through; None when it needs none."""
+    fn = p._guard_method(f, guard_name)
+    if fn is None:
+        return set() if _DECLARING_GUARD.match(guard_name) else None
+    g = p.files[fn.file]
+    if not _NOTHING_DECLARED.search(g.skel, fn.body_start, fn.body_end):
+        return None
+    keys = {m.group(2) for m in _READS_METADATA.finditer(g.code, fn.body_start, fn.body_end)}
+    for key in sorted(keys):
+        found = p.imported(g, key) or (g, key)
+        value = _const_span(*found)
+        text = lexer.string_literal(found[0].code, *value) if value else None
+        keys |= {text} if text else set()
+    return keys or None
+
+
+def _decorator_parts(p: _Project, f: JsFile, name: str, args: str, depth: int = 0) -> List[Tuple[str, str]]:
+    """A decorator and those that its definition applies. An argument that it only passes on counts when it was given one."""
+    parts = [(name, args)]
+    found = p.imported(f, name) or (f, name)
+    fn = found[0].funcs.get(found[1])
+    if fn is None or depth > 2:
+        return parts
+    g = p.files[fn.file]
+    for m, open_idx, close in lexer.iter_calls(g.skel[: fn.body_end], _PLAIN_CALL, fn.body_start):
+        inner = g.code[open_idx + 1: close]
+        if m.group(1) == "applyDecorators":
+            continue
+        if not args.strip() and fn.params and re.search(r"(?<![\w$])(?:" + "|".join(re.escape(name) for name in fn.params) + r")(?![\w$])", inner):
+            continue
+        parts += _decorator_parts(p, g, m.group(1), inner, depth + 1) if m.group(1) != name else []
+    return parts
+
+
+def _declares(p: _Project, f: JsFile, parts: Sequence[Tuple[str, str]], wanted: Set[str]) -> bool:
+    """Whether the decorators of a handler, or of its class, set the metadata that a guard looks for."""
+    for name, args in parts:
+        key = _split_top(args)[0].strip().strip("'\"`") if name == "SetMetadata" and args.strip() else name
+        if key in wanted or not wanted and _DECLARES.search(key):
+            return True
+        if name != "SetMetadata" and (_DECLARES.search(name) or name == "Auth" and args.strip()) and p.imported(f, name) is None and name not in f.funcs:
+            return True  # from a package
+    return False
+
+
 _NEST_CLASS = re.compile(r"\bclass\b[^{;@]{0,500}\{")
 
 
-def _nest_file(p: _Project, b: _Builder, path: str, f: JsFile, global_guards: Sequence[Mw], composed: Set[str]) -> None:
+def _nest_file(p: _Project, b: _Builder, path: str, f: JsFile, global_guards: Sequence[Mw], composed: Set[str],
+               middleware: Sequence[_NestMiddleware]) -> None:
     for cm in re.finditer(r"@Controller\s*\(", f.skel):
         close = lexer.find_matching(f.skel, cm.end() - 1)
         klass = _NEST_CLASS.search(f.skel, close) if close > 0 else None
@@ -2574,13 +2730,20 @@ def _nest_file(p: _Project, b: _Builder, path: str, f: JsFile, global_guards: Se
                 elif re.search(r"(?i)user|auth|principal|session|identity|actor", deco):
                     identity.append(var)
             mws = list(global_guards) + [Mw("", n, path, fn.line) for n in names]
+            parts = [part for name, args in decos for part in _decorator_parts(p, f, name, args)]
+            for i, mw in enumerate(mws):
+                wanted = _wanted_metadata(p, p.files.get(mw.file, f), mw.name)
+                if wanted is not None and not _declares(p, f, parts, wanted):
+                    mws[i] = replace(mw, undeclared=True)
             body, via, unresolved = b.analyze_handler(fn, id_params=id_params, identity_vars=identity,
                                                       request_vars=req_vars, validated_vars=validated)
+            class_name = re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)").match(f.skel, klass.start())
             for prefix in prefixes:
                 for subpath in _nest_paths(p, f, o, c):
+                    route = re.sub(r"/+$", "", _join(prefix, subpath)) or "/"
                     b.out.append(b.make(
-                        kind="http", method=method, path=re.sub(r"/+$", "", _join(prefix, subpath)) or "/", framework="nestjs", file=path,
-                        line=f.line(hm.start()), end_line=fn.end_line, handler=fn.name, mws=mws, body=body, via=via, unresolved_calls=unresolved,
+                        kind="http", method=method, path=route, framework="nestjs", file=path, line=f.line(hm.start()), end_line=fn.end_line, handler=fn.name,
+                        mws=[*_consumed(middleware, class_name.group(1) if class_name else "", method, route), *mws], body=body, via=via, unresolved_calls=unresolved,
                         chain_resolved=True, id_params=id_params, force_authn=("public", ["@Public() decorator"]) if public else None,
                     ))
 
