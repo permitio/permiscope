@@ -338,6 +338,8 @@ class _Issue:
     ttl_how: str = ""
     never: bool = False
     no_exp: bool = False
+    exp_unknown: bool = False  # nothing here sets an expiry, but code that was not followed may
+    encrypted: bool = False
     note: str = ""
 
 
@@ -530,6 +532,8 @@ def _nextauth_issues(ctx: ScanContext, f: Any) -> List[_Issue]:
     else:
         issue.ttl, issue.ttl_how = 30 * _DAY, "default"
         issue.note = "NextAuth's default `session.maxAge`"
+    # Auth.js encrypts its session token; a project that replaces `jwt.encode` usually signs a readable one.
+    issue.encrypted = re.search(r"\bjwt\s*:\s*\{(?:[^{}]|\{[^{}]*\})*?\bencode\b", f.code) is None
     for cm in _NEXTAUTH_CLAIM.finditer(f.code):
         issue.claims.append((cm.group(1) or cm.group(2), cm.group(3).strip()))
     for rm in re.finditer(r"return\s*(\{)\s*\.\.\.\s*token\s*,", f.skel):
@@ -971,12 +975,8 @@ def _max_ttl(ctx: ScanContext) -> Tuple[Optional[float], bool]:
     return (max(ttls) if ttls else None), never
 
 
-def _expiry_phrase(ttl: Optional[float], never: bool) -> str:
-    if never:
-        return "never expires"
-    if ttl is not None:
-        return f"expires (up to {_human(ttl)})"
-    return "expires"
+def _expiry_phrase(ttl: Optional[float]) -> str:
+    return f"expires (up to {_human(ttl)})" if ttl is not None else "expires"
 
 
 # ---------------------------------------------------------------------------
@@ -1130,14 +1130,14 @@ def _token_001(ctx: ScanContext) -> Iterator[Finding]:
         if not many and not (one and long_lived):
             continue
         carried = names(many + one)
-        expiry = ("never expires" if issue.never or issue.no_exp else
-                  f"expires in {_human(issue.ttl)}" if issue.ttl is not None else "expires")
+        until = ("indefinitely, because the token never expires" if issue.never or issue.no_exp else
+                 f"until the token expires in {_human(issue.ttl)}" if issue.ttl is not None else "until the token expires")
         parts = [f"This token carries {carried}. Those values are copied in when the token is issued, so a removed "
-                 f"role, a revoked permission, or an offboarded user keeps that access until the token {expiry}."]
+                 f"role, a revoked permission, or an offboarded user keeps that access {until}."]
         if many:
             parts.append("Every role, group, or permission a user gains makes every token and request bigger (browsers "
-                         "drop cookies over 4 KB and many servers reject headers over 8 KB), and anyone holding the "
-                         "token can read your authorization model.")
+                         "drop cookies over 4 KB and many servers reject headers over 8 KB)"
+                         + ("." if issue.encrypted else ", and anyone holding the token can read your authorization model."))
         if issue.note:
             parts.append(issue.note + ".")
         severe = bool(many) and (issue.never or issue.no_exp or (issue.ttl is not None and issue.ttl > _DAY))
@@ -1457,11 +1457,11 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
         if not _CLEARS_COOKIE.search(code) or _SERVER_LOGOUT.search(code):
             continue
         what = "signed token" if bearer else "session"
+        lasts = "never expires" if never else f"stays valid until it {_expiry_phrase(ttl)}"
         yield ctx.finding(
             M005, path, line,
-            f"Logout only deletes the cookie. The {what} itself stays valid until it "
-            f"{_expiry_phrase(ttl, never)}, so a copy taken before logout (from another device, a log, or an attacker) "
-            "keeps working.",
+            f"Logout only deletes the cookie. The {what} itself {lasts}, so a copy taken before logout (from another device, a "
+            "log, or an attacker) keeps working.",
             confidence="medium", severity="medium" if long_lived else None,
             evidence=["logout clears the cookie with no server-side invalidation"],
         )
@@ -1480,15 +1480,15 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
         message = (
             f"Self-contained tokens are issued here{others} with no per-token revocation (no token version, "
             "deny-list, or session store). Requests re-check account status (so deleting or disabling an account "
-            f"ends its tokens), but logout, a password reset, or a leaked token cannot be revoked before it "
-            f"{_expiry_phrase(ttl, never)}."
+            "ends its tokens), but after logout, a password reset, or a leak, nothing can revoke a token "
+            + ("that never expires." if never else f"before it {_expiry_phrase(ttl)}.")
         )
         evidence.append("per-request account status lookup observed (mitigates deactivation, not logout or token theft)")
     else:
         message = (
             f"Self-contained tokens are issued here{others} but nothing in the code can revoke one: no token version, "
-            f"deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token before "
-            f"it {_expiry_phrase(ttl, never)}."
+            "deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token "
+            + ("that never expires." if never else f"before it {_expiry_phrase(ttl)}.")
         )
     yield ctx.finding(
         M005, first.path, first.line,
@@ -1626,7 +1626,8 @@ def _token_006(ctx: ScanContext) -> Iterator[Finding]:
         return
     ttl, never = _max_ttl(ctx)
     tenant_claims = any(_TENANT_CLAIM.match(_claim_key(k)) for i in bearer for k, _ in i.claims)
-    until = (f"until their token {_expiry_phrase(ttl, never)}" if bearer else "until their session expires")
+    until = ("until their session expires" if not bearer else "indefinitely, because their token never expires" if never else
+             f"until their token {_expiry_phrase(ttl)}")
     shown = 0
     for path, line, kind, code in sites:
         if _REVOKES.search(code):

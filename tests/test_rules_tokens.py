@@ -139,6 +139,36 @@ class AuthzClaimsTests(_Base):
         self.assertEqual(1, len(hits(result, "PSC-TOKEN-001")))
 
 
+class WordingTests(_Base):
+    def test_a_token_that_never_expires_is_not_said_to_expire(self):
+        issue = "import jwt from 'jsonwebtoken';\nexport const issue = (user) => jwt.sign({ sub: user.id, roles: user.roles, org_id: user.orgId }, KEY%s);\n"
+        logout = "export function logout(req, res) {\n  res.clearCookie('token');\n  res.end();\n}\n"
+        offboard = "export const disable = (id) => prisma.user.update({ where: { id }, data: { active: false } });\n"
+        for options in ("", ", { expiresIn: '30d' }"):
+            never = not options
+            for files in ({"src/t.ts": issue % options}, {"src/t.ts": issue % options, "src/o.ts": logout + offboard}):
+                for rule_id in ("PSC-TOKEN-001", "PSC-TOKEN-005", "PSC-TOKEN-006"):
+                    for f in hits(self.scan(files), rule_id):
+                        with self.subTest(rule=rule_id, options=options, message=f.message):
+                            self.assertNotRegex(f.message, r"(?:before|until)[^.,]*never")
+                            self.assertRegex(f.message, "never expire" if never else "expires")
+        seen = {f.rule_id for f in self.scan({"src/t.ts": issue % "", "src/o.ts": logout + offboard}).findings}
+        self.assertLessEqual({"PSC-TOKEN-001", "PSC-TOKEN-005", "PSC-TOKEN-006"}, seen)
+
+    def test_only_a_readable_token_is_called_readable(self):
+        options = ("import NextAuth from 'next-auth';\nexport const authOptions = {\n  session: { strategy: 'jwt' },\n%s"
+                   "  callbacks: { async jwt({ token, user }) { token.roles = user.roles; return token; } },\n};\n")
+        readable = "can read your authorization model"
+        for extra, expected in (("", False), ("  jwt: { maxAge: 3600 },\n", False),
+                                ("  jwt: { encode: async ({ token }) => sign(token, KEY), decode },\n", True),
+                                ("  jwt: { async encode({ token }) { return sign(token, KEY); } },\n", True)):
+            with self.subTest(extra=extra):
+                found = hits(self.scan({"src/auth.ts": options % extra}), "PSC-TOKEN-001")
+                self.assertEqual([expected], [readable in f.message for f in found])
+        signed = hits(self.scan({"src/t.ts": sign("{ sub: user.id, roles: user.roles }", "{ expiresIn: '1h' }")}), "PSC-TOKEN-001")
+        self.assertIn(readable, signed[0].message)
+
+
 class LifetimeTests(_Base):
     def test_days_long_access_token(self):
         result = self.scan({"src/tokens.ts": sign("{ sub: user.id }", "{ expiresIn: '7d' }")})
