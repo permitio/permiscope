@@ -14,7 +14,7 @@ import re
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import catalog, lexer
 from .config import Config
@@ -29,6 +29,7 @@ from .signals import (
     BodyAnalysis,
     Hit,
     _names_in_pattern,
+    _value_of,
     analyze_body,
     classify_name,
     classify_names,
@@ -987,6 +988,263 @@ def _applies(mw: Mw, path: str) -> Optional[bool]:
     actual = [seg for seg in path.lower().split("/") if seg]
     return len(wanted) <= len(actual) and all(
         w == a or w.startswith(":") or w in ("*", "(.*)") or re.fullmatch(r"\{[\w$]+\}", w) is not None for w, a in zip(wanted, actual))
+
+
+_PATH_EXPR = re.compile(r"(?:newURL\(.*\)|[\w$.]+)\.(?:pathname|originalUrl|routerPath)|pathname")
+_PATH_OF_REQUEST = re.compile(r"(?:c\.req|ctx|ctx\.request|context\.req|event|req|request|req\.raw|request\.raw)\.(?:path|url)")
+_ABOUT_A_PATH = re.compile(r"\b(?:pathname|originalUrl|routerPath)\b|\b(?:req|request|ctx|event|raw)\s*\.\s*(?:path|url)\b")
+_PATH_CALL = re.compile(r"(.+?)\s*\??\.\s*(startsWith|endsWith|includes|has|some|match|test)\s*\((.*)\)\s*$", re.S)
+_ARROW_OF_ONE = re.compile(r"\s*\(?\s*([A-Za-z_$][\w$]*)\s*(?::[^()=]*)?\)?\s*=>\s*", re.S)
+_SITE = re.compile(r"\breturn\b|\bthrow\b|(?<![\w$.])next\s*\(|\b40[13]\b|\bredirect\s*\(|(?<![\w$.])[A-Za-z_$][\w$]*\s*\(")
+_REFUSES_REQUEST = re.compile(r"\bredirect\s*\(|\b40[13]\b|(?i:unauthori[sz]ed|unauthenticated|forbidden)|\bthrow\b|(?<![\w$.])next\s*\(\s*[^)\s]")
+_FUNCTION_BODY = re.compile(r"(?:\bfunction\b[^(){}]{0,100}\([^(){}]{0,300}\)|(?:\([^(){}]{0,300}\)|(?<![\w$])[A-Za-z_$][\w$]*)\s*=>)\s*\{")
+_ANSWERS = re.compile(r"\bnew\s+(?:Next)?Response\b|\b(?:Next)?Response\s*\.\s*json\b|\.\s*(?:json|send|end|text|html|rewrite)\s*\(")
+
+
+class _PathChecks:
+    """Whether middleware that checks the caller does so on one path, as its own conditions on the path tell.
+
+    A condition is True, False, "?" when it is about the path but cannot be read, or None when it is about something else.
+    """
+
+    def __init__(self, p: "_Project", path: str, full: str) -> None:
+        self.p, self.path, self.full = p, path, full
+
+    def made(self, fn: Func, depth: int = 0) -> Optional[bool]:
+        """True or False, or None when it cannot be known. Middleware without conditions on the path checks every one."""
+        g = self.p.files[fn.file]
+        doubt = refused = False
+        done = fn.body_start
+        for m in _SITE.finditer(g.skel, fn.body_start, fn.body_end):
+            if m.start() < done:
+                continue
+            word = m.group().rstrip("( \t\n")
+            end = _value_end(g.skel, m.start(), fn.body_end)
+            text = g.code[m.start(): end]
+            called = re.match(r"(?:return\s+)?(?:await\s+)?([A-Za-z_$][\w$]*)\s*\(", text)
+            callee = called.group(1) if called and called.group(1) not in ("next", "redirect", "if", "switch", "while", "for") else ""
+            helper = self.p.resolve_func(g, callee) if callee and depth < 3 else None
+            if helper is not None and not _REFUSES_REQUEST.search(self.p.files[helper.file].code, helper.body_start, helper.body_end):
+                helper = None
+            if word not in ("return", "throw", "next") and not helper and not _REFUSES_REQUEST.match(text):
+                continue
+            if not helper and not _REFUSES_REQUEST.search(text) and self._in_a_callback(g, fn, m.start()):
+                continue
+            done = end if word in ("return", "throw") else m.end()
+            holds = self._reached(g, fn, m.start())
+            if holds is False:
+                refused = refused or bool(helper) or bool(_REFUSES_REQUEST.search(text))
+            elif helper is not None:
+                refused = True
+                inner = self.made(helper, depth + 1)
+                if inner and holds != "?":
+                    return None if doubt else True
+                doubt = doubt or inner is None or holds == "?"
+            elif _REFUSES_REQUEST.search(text) or callee and classify_name(callee) != "none":
+                refused = True
+                if holds != "?":
+                    return None if doubt else True
+                doubt = True
+            elif holds == "?":
+                doubt = doubt or not _ANSWERS.search(text)
+            elif holds and not _ANSWERS.search(text):
+                return None if doubt and refused else False
+        return None if doubt else not refused
+
+    @staticmethod
+    def _in_a_callback(g: JsFile, fn: Func, at: int) -> bool:
+        """Whether a statement belongs to a function inside the middleware that is not middleware itself."""
+        for m in _FUNCTION_BODY.finditer(g.skel, fn.body_start + 1, at):
+            if at < lexer.find_matching(g.skel, m.end() - 1) and not re.search(r"\bnext\b", m.group()) and not re.search(
+                    r"\breturn\s+(?:async\s*)?$", g.skel[max(fn.body_start, m.start() - 20): m.start()]):
+                return True
+        return False
+
+    def _reached(self, g: JsFile, fn: Func, at: int) -> object:
+        """Whether the conditions around a statement hold."""
+        found: List[object] = []
+        for m in re.compile(r"\bif\s*\(").finditer(g.skel, fn.body_start, at):
+            close = lexer.find_matching(g.skel, m.end() - 1)
+            if not 0 < close < at:
+                continue
+            then_end = _statement_end(g.skel, close + 1, fn.body_end)
+            other = re.compile(r"\s*else\b").match(g.skel, then_end, fn.body_end)
+            if at < then_end:
+                found.append(self.holds(g, fn, g.code[m.end(): close], m.start(), {}))
+            elif other and at < _statement_end(g.skel, other.end(), fn.body_end):
+                found.append(_not(self.holds(g, fn, g.code[m.end(): close], m.start(), {})))
+        for m in re.compile(r"\bswitch\s*\(").finditer(g.skel, fn.body_start, at):
+            close = lexer.find_matching(g.skel, m.end() - 1)
+            if 0 < close < at < _statement_end(g.skel, close + 1, fn.body_end):
+                found.append("?" if self._text(g, fn, g.code[m.end(): close], m.start(), {}) is not None else None)
+        return _all_of(found) if found else True
+
+    def holds(self, g: JsFile, fn: Optional[Func], expr: str, at: int, env: Dict[str, str], depth: int = 0) -> object:
+        """What a condition comes to. ``env`` has the strings that parameters stand for."""
+        expr = expr.strip()
+        skel = lexer.skeleton_js(expr)
+        while skel[:1] == "(" and lexer.find_matching(skel, 0) == len(skel) - 1:
+            expr = expr[1:-1].strip()
+            skel = lexer.skeleton_js(expr)
+        for operator, combine in (("||", _any_of), ("&&", _all_of)):
+            parts = _split_operator(expr, skel, operator)
+            if len(parts) > 1:
+                return combine([self.holds(g, fn, part, at, env, depth) for part in parts])
+        if skel[:1] == "!" and skel[1:2] != "=":
+            return _not(self.holds(g, fn, expr[1:], at, env, depth))
+        if depth > 6:
+            return "?"
+        known = self._atom(g, fn, expr, skel, at, env, depth)
+        if known is not None:
+            return known
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+            value = _value_of(g.code, g.skel, expr, at) if fn else ""
+            return self.holds(g, fn, value, at, env, depth + 1) if value and value != expr and value not in ("true", "false") else None
+        return "?" if _ABOUT_A_PATH.search(skel) or any(re.search(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", skel) for name in env) else None
+
+    def _atom(self, g: JsFile, fn: Optional[Func], expr: str, skel: str, at: int, env: Dict[str, str], depth: int) -> object:
+        def text(part: str) -> Optional[str]:
+            return self._text(g, fn, part, at, env)
+
+        for operator in ("===", "!==", "==", "!="):
+            sides = _split_operator(expr, skel, operator)
+            if len(sides) == 2:
+                left, right = text(sides[0]), text(sides[1])
+                return None if left is None or right is None else (left == right) == (operator[0] == "=")
+        call = _PATH_CALL.fullmatch(expr)
+        if call:
+            receiver, method, args = call.groups()
+            subject, argument = text(receiver), text(args)
+            if method in ("test", "match"):
+                pattern, value = (receiver, argument) if method == "test" else (args, subject)
+                return _regex_holds(pattern.strip(), value) if value is not None and pattern.strip()[:1] == "/" else None
+            if subject is not None and method in ("startsWith", "endsWith", "includes"):
+                return None if argument is None else getattr(subject, {"startsWith": "startswith", "endsWith": "endswith", "includes": "__contains__"}[method])(argument)
+            items = self._items(g, fn, receiver.strip(), at) if argument is not None or method == "some" else None
+            if items is None:
+                return None
+            if method in ("includes", "has"):
+                return argument in items
+            arrow = _ARROW_OF_ONE.match(args) if method == "some" else None
+            if arrow:
+                return _any_of([self.holds(g, fn, args[arrow.end():], at, {**env, arrow.group(1): item}, depth + 1) for item in items])
+            return None
+        named = re.fullmatch(r"([A-Za-z_$][\w$]*)\s*\((.*)\)", expr, re.S)
+        if not named:
+            return None
+        if named.group(1) == "Boolean":
+            return self.holds(g, fn, named.group(2), at, env, depth + 1)
+        helper = self.p.resolve_func(g, named.group(1))
+        if helper is None:
+            h, local = self.p.imported(g, named.group(1)) or (g, named.group(1))
+            made = re.search(rf"\b{re.escape(local)}\s*=\s*createRouteMatcher\s*\(\s*(\[[^\]]*\]|['\"`][^'\"`]*['\"`])", h.code)
+            patterns = _string_items(made.group(1)) if made else None
+            hits = [_matcher_covers(pattern, self.full) for pattern in patterns or []]
+            return (True if True in hits else "?" if None in hits else False) if patterns is not None else None
+        h = self.p.files[helper.file]
+        body = h.code[helper.body_start: helper.body_end].strip()
+        returned = re.fullmatch(r"\{\s*return\b(.*?);?\s*\}", body, re.S) if body[:1] == "{" else re.fullmatch(r"(.*)", body, re.S)
+        if returned is None or ";" in lexer.skeleton_js(returned.group(1)):
+            return None
+        given = {name: value for name, value in zip(helper.params, map(text, _split_top(named.group(2)))) if value is not None}
+        return self.holds(h, None, returned.group(1), 0, given, depth + 1)
+
+    def _text(self, g: JsFile, fn: Optional[Func], expr: str, at: int, env: Dict[str, str], depth: int = 0) -> Optional[str]:
+        """The string that an expression stands for, with the path itself for ``req.nextUrl.pathname``."""
+        expr = re.sub(r"\s*\??\.\s*(?:toLowerCase\s*\(\s*\)|split\s*\(\s*['\"]\?['\"]\s*\)\s*\[\s*0\s*\])\s*$", "", expr.strip())
+        literal = lexer.string_literal(expr, 0, len(expr))
+        if literal is not None:
+            return literal
+        if expr in env:
+            return env[expr]
+        compact = re.sub(r"\s|[?!](?=\.)|^await\b", "", expr)
+        if _PATH_EXPR.fullmatch(compact):
+            return self.full
+        if _PATH_OF_REQUEST.fullmatch(compact):
+            return self.path
+        template = re.fullmatch(r"`((?:[^`$\\]|\$\{[^{}]*\})*)`", expr)
+        pieces = re.split(r"\$\{([^{}]*)\}", template.group(1)) if template else []
+        if template or depth > 4:
+            values = [piece if i % 2 == 0 else self._text(g, fn, piece, at, env, depth + 1) for i, piece in enumerate(pieces)]
+            return "".join(v for v in values if v is not None) if template and None not in values else None
+        parts = _split_operator(expr, lexer.skeleton_js(expr), "+")
+        if len(parts) > 1:
+            values = [self._text(g, fn, part, at, env, depth + 1) for part in parts]
+            return "".join(v for v in values if v is not None) if None not in values else None
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+            return None
+        value = _value_of(g.code, g.skel, expr, at) if fn else ""
+        if value:
+            compact = re.sub(r"\s|[?!](?=\.)", "", value)
+            if expr in ("path", "url") and (compact in ("req", "request", "c.req", "ctx") or compact.endswith("nextUrl")):
+                return self.path
+            return self._text(g, fn, value, at, env, depth + 1) if value != expr else None
+        h, local = self.p.imported(g, expr) or (g, expr)
+        span = _const_span(h, local)
+        return _text_of(self.p, h, span) if span else None
+
+    def _items(self, g: JsFile, fn: Optional[Func], expr: str, at: int) -> Optional[List[str]]:
+        """The strings in a list or a ``Set`` that is written out, here or in a constant."""
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+            h, local = self.p.imported(g, expr) or (g, expr)
+            span = _const_span(h, local)
+            expr = h.code[span[0]: span[1]].strip() if span else ""
+        made = re.fullmatch(r"new\s+Set\s*(?:<[^()]*>\s*)?\((.*)\)", expr, re.S)
+        expr = re.sub(r"\s+as\s+const\s*$", "", made.group(1) if made else expr).strip()
+        return _string_items(expr) if expr[:1] == "[" else None
+
+
+def _not(value: object) -> object:
+    return not value if isinstance(value, bool) else value
+
+
+def _all_of(values: Sequence[object]) -> object:
+    return False if False in values else "?" if "?" in values else None if None in values else True
+
+
+def _any_of(values: Sequence[object]) -> object:
+    return True if True in values else "?" if "?" in values else None if None in values else False
+
+
+def _regex_holds(pattern: str, path: str) -> object:
+    """Whether a regular expression literal matches a path. It belongs to the scanned code, so it is read and never run."""
+    start = _regex_path(pattern)
+    if start.sure:
+        return path.startswith(start.text)
+    if start.text and not path.startswith(start.text) or re.match(r"/(?:\(\??:?)?\\\.", pattern) and "." not in path:
+        return False
+    return "?"
+
+
+def _split_operator(text: str, skel: str, operator: str) -> List[str]:
+    """``text`` cut at an operator that is outside every bracket."""
+    out, start, k = [], 0, 0
+    while k < len(skel):
+        if skel[k] in "([{":
+            k = max(k, lexer.find_matching(skel, k))
+        elif skel.startswith(operator, k):
+            out.append(text[start:k])
+            start = k = k + len(operator)
+            continue
+        k += 1
+    return [*out, text[start:]]
+
+
+def _statement_end(skel: str, at: int, limit: int) -> int:
+    """End of the statement that starts at ``at``: a block, an ``if`` with its ``else``, or an expression."""
+    while at < limit and skel[at].isspace():
+        at += 1
+    if skel[at: at + 1] == "{":
+        close = lexer.find_matching(skel, at)
+        return close + 1 if close > 0 else limit
+    m = re.compile(r"if\s*\(").match(skel, at)
+    close = lexer.find_matching(skel, m.end() - 1) if m else -1
+    if close < 0:
+        end = _value_end(skel, at, limit)
+        return end + 1 if skel[end: end + 1] == ";" else end
+    end = _statement_end(skel, close + 1, limit)
+    other = re.compile(r"\s*else\b").match(skel, end, limit)
+    return _statement_end(skel, other.end(), limit) if other else end
 
 
 _MAX_REEXPORTS = 8
@@ -2346,8 +2604,9 @@ def _express_family(p: _Project, b: _Builder) -> None:
                 applicable: List[Mw] = []
                 for mw in active(offset):
                     runs = _applies(mw, full) if mw.method in ("", item.method) else False
-                    if runs is not False:
-                        applicable.append(mw if runs else replace(mw, condition=mw.condition or "runs for some paths only"))
+                    checks = p.checks_path(p.files.get(mw.file, f), mw, full, regs.framework == "express") if runs is not False else False
+                    if checks is not False:
+                        applicable.append(mw if runs and checks else replace(mw, condition=mw.condition or "runs for some paths only"))
                 applicable += item.middleware
                 later = [u for u in my_uses if u.offset > offset and _applies(placed(u.mw, base), full) and u.mw.method in ("", item.method)]
                 key = (item.method, full, item.file + str(item.line))
@@ -2846,6 +3105,7 @@ class _NextMiddleware:
     understood: bool = True
     only: Optional[List[str]] = None  # Clerk: routes its protect() call is limited to
     exempt: Optional[List[str]] = None  # Clerk: routes its protect() call leaves out
+    checks_path: Optional[Callable[[str], Optional[bool]]] = None  # what its own conditions on the path come to
 
     def covers(self, route_path: str) -> Tuple[str, List[str]]:
         if self.auth == "none":
@@ -2863,6 +3123,9 @@ class _NextMiddleware:
         if covered is not False and self.exempt is not None:
             left_out = any_of(self.exempt)
             covered = False if left_out else None if left_out is None else covered
+        if covered is not False and self.checks_path is not None:
+            checked = self.checks_path(path)
+            covered = False if checked is False else None if checked is None else covered
         if covered is False:
             return "none", []
         if covered is None or not self.understood or self.auth == "unknown":
@@ -2936,8 +3199,11 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
                 mw.exempt = patterns
             else:
                 mw.only = patterns
-    elif _MW_WRAPPER.search(code) or (_MW_REJECT.search(code) and (_MW_CHECK.search(code) or AUTHN_CALL.search(code))):
+    elif _MW_WRAPPER.search(code):
         mw.auth = "enforced"
+    elif _MW_REJECT.search(code) and (_MW_CHECK.search(code) or AUTHN_CALL.search(code)):
+        mw.auth = "enforced"
+        mw.checks_path = (lambda path: _PathChecks(p, path, path).made(exported)) if exported else None
     elif _MW_AUTHJS.search(code):
         # Auth.js attaches the session; it rejects only through an `authorized` callback in its configuration.
         configs = [g.code for g in p.files.values() if re.search(r"\bNextAuth\s*\(", g.code)]

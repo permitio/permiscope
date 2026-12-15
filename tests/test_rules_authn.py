@@ -1587,5 +1587,35 @@ class AuthnRules(unittest.TestCase):
         self.assertTrue(standards.REFS["cwe:639"].url.startswith("https://cwe.mitre.org/"))
 
 
+class UnauthenticatedChanges(unittest.TestCase):
+    """PSC-AUTHN-011 reports a change that nobody has to log in for, and not one that is checked in another way."""
+
+    SAVE = "await prisma.note.create({ data: { text: 'x' } });"
+    NEXT = {"app/api/notes/route.ts": f"export async function POST(req) {{\n  {SAVE}\n  return Response.json({{}});\n}}\n"}
+
+    def found(self, files):
+        return [f.entrypoint for f in hits(scan_files(files), "PSC-AUTHN-011")]
+
+    def express(self, setup, body=""):
+        return {"app.js": f"const express = require('express');\nconst app = express();\n{setup}\napp.post('/notes', async (req, res) => {{\n  {body}{self.SAVE}\n  res.end();\n}});\n"}
+
+    def test_next_middleware(self):
+        mw = "import { NextResponse } from 'next/server';\nexport function middleware(req) {\n  if (%s!req.cookies.get('session')) return NextResponse.redirect(new URL('/login', req.url));\n  return NextResponse.next();\n}\n"
+        nested = {"src/" + path: text for path, text in self.NEXT.items()}
+        for files in ({**self.NEXT, "middleware.ts": mw % ""}, {**nested, "src/middleware.ts": mw % ""}, {**self.NEXT, "middleware.ts": mw % "req.nextUrl.pathname !== '/login' && "}):
+            self.assertEqual([], self.found(files))
+        self.assertEqual(["POST /api/notes"], self.found({**self.NEXT, "middleware.ts": mw % "req.nextUrl.pathname.startsWith('/dashboard') && "}))
+
+    def test_a_secret_in_a_header(self):
+        for check, expected in (("if (req.headers['x-api-key'] !== process.env.API_KEY) return res.status(401).end();\n  ", []), ("if (!req.headers['x-api-key']) return res.status(401).end();\n  ", ["POST /notes"])):
+            self.assertEqual(expected, self.found(self.express("", check)))
+
+    def test_middleware_that_lets_guests_through(self):
+        guest = "app.use(async (req, res, next) => {\n  const session = await getSession(req);\n  if (!session) { req.user = null; %s }\n  req.user = session.user; next();\n});"
+        self.assertEqual(["POST /notes"], self.found(self.express(guest % "return next();")))
+        self.assertEqual([], self.found(self.express(guest % "return res.status(401).end();")))
+        self.assertEqual(["POST /notes"], self.found(self.express("app.use(optionalAuth);")))
+
+
 if __name__ == "__main__":
     unittest.main()

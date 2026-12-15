@@ -1550,6 +1550,77 @@ class ChecksByHelpers(unittest.TestCase):
         self.assertEqual(["none"] * 2, self.both("const n = await load(req); if (!n) return res.status(404).end();", helper, self.LOAD))
 
 
+class PathConditions(unittest.TestCase):
+    """Middleware that checks some paths only."""
+
+    def next(self, body, head="", path="app/api/a/route.ts"):
+        mw = ("import { NextResponse } from 'next/server';\n" + head + "export function middleware(req) {\n  const { pathname } = req.nextUrl;\n  const token = req.cookies.get('session');\n  "
+              + body + "\n  return NextResponse.next();\n}\n")
+        return entrypoints({"middleware.ts": mw, path: "export async function POST() { await prisma.note.create({ data: { t: 'x' } }); }\n"})[0].authn
+
+    LOGIN = "return NextResponse.redirect(new URL('/login', req.url));"
+    PASS = "return NextResponse.next();"
+
+    def test_paths_that_are_let_through(self):
+        for body, head in ((f"if (pathname.startsWith('/dashboard') && !token) {{ {self.LOGIN} }}", ""), (f"if (req.nextUrl.pathname.startsWith('/dashboard')) {{ if (!token) {self.LOGIN} }}", ""),
+                           (f"if (pathname.startsWith('/api')) {self.PASS} if (!token) {self.LOGIN}", ""), (f"if (pathname === '/api/a') return; if (!token) {self.LOGIN}", ""),
+                           (f"if (PUBLIC.some((p) => pathname.startsWith(p))) {self.PASS} if (!token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/a'];\n"),
+                           (f"if (!PUBLIC.includes(pathname) && !token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/a'];\n"), (f"if (token || PUBLIC.has(pathname)) {self.PASS} {self.LOGIN}", "const PUBLIC = new Set(['/api/a']);\n"),
+                           (f"const open = pathname.startsWith('/api'); if (!open && !token) {self.LOGIN}", ""), (f"if (isOpen(pathname)) {self.PASS} if (!token) {self.LOGIN}", "const isOpen = (p) => p === '/' || p.startsWith('/api/');\n"),
+                           (f"if (isOpen(req)) {self.PASS} if (!token) {self.LOGIN}", "function isOpen(request) { return request.nextUrl.pathname.startsWith('/api/'); }\n"),
+                           (f"if (/^\\/dashboard/.test(pathname) && !token) {self.LOGIN}", ""), (f"if (pathname.startsWith('/app')) {{ if (!token) {self.LOGIN} }} else {{ {self.PASS} }}", ""),
+                           (f"if (pathname.startsWith('/api')) {{ {self.PASS} }} else if (!token) {{ {self.LOGIN} }}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("none", self.next(body, head))
+
+    def test_paths_that_are_checked(self):
+        for body, head in ((f"if (pathname.startsWith('/api') && !token) {self.LOGIN}", ""), (f"if (pathname.startsWith('/_next') || pathname.includes('.')) {self.PASS} if (!token) {self.LOGIN}", ""),
+                           (f"if (pathname === '/login') {{ if (token) return NextResponse.redirect(new URL('/', req.url)); {self.PASS} }} if (!token) {self.LOGIN}", ""),
+                           (f"if (/\\.(png|svg)$/.test(pathname)) {self.PASS} if (!token) {self.LOGIN}", ""), (f"if (PUBLIC.some((p) => pathname === p || pathname.startsWith(`${{p}}/`))) {self.PASS} if (!token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/auth'];\n"),
+                           (f"const names = OPEN.map((p) => {{ return p.trim(); }}); if (names.length > 9 && pathname === '/x') {self.PASS} if (!token) {self.LOGIN}", ""),
+                           (f"if (!token && pathname !== '/login') {self.LOGIN}", ""), (f"if (token) {self.PASS} {self.LOGIN}", ""), (f"if (pathname.startsWith('/app')) {{ if (!token) {self.LOGIN} }} else if (!token) {{ return new NextResponse(null, {{ status: 401 }}); }}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("enforced", self.next(body, head))
+
+    def test_paths_that_cannot_be_read(self):
+        for body, head in ((f"if (isOpen(pathname)) {self.PASS} if (!token) {self.LOGIN}", "import { isOpen } from '@acme/paths';\n"), (f"if (OPEN.includes(pathname)) {self.PASS} if (!token) {self.LOGIN}", "import { OPEN } from '@acme/paths';\n"),
+                           (f"switch (pathname) {{ case '/login': {self.PASS} }} if (!token) {self.LOGIN}", ""), (f"if (process.env.OPEN.split(',').includes(pathname)) {self.PASS} if (!token) {self.LOGIN}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("unknown", self.next(body, head))
+
+    def test_a_check_in_another_file(self):
+        session = ("export async function updateSession(request) {\n  const { data: { user } } = await supabase.auth.getUser();\n"
+                   "  if (!user && %s) {\n    const url = request.nextUrl.clone(); url.pathname = '/login'; return NextResponse.redirect(url);\n  }\n  return NextResponse.next({ request });\n}\n")
+        for condition, authn in (("!request.nextUrl.pathname.startsWith('/login')", "enforced"), ("!request.nextUrl.pathname.startsWith('/api')", "none")):
+            files = {"middleware.ts": "import { updateSession } from '@/lib/session';\nexport async function middleware(request) {\n  return await updateSession(request);\n}\n",
+                     "lib/session.ts": session % condition, "app/api/a/route.ts": "export async function POST() { await prisma.note.create({ data: { t: 'x' } }); }\n"}
+            with self.subTest(condition=condition):
+                self.assertEqual([authn], [e.authn for e in entrypoints(files)])
+
+    def express(self, middleware, routes=("/open/notes", "/closed/notes"), use="app.use(%s);\n"):
+        source = "const express = require('express');\nconst app = express();\n" + use % middleware + "".join(f"app.post('{r}', async (req, res) => {{ await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }});\n" for r in routes)
+        return [e.authn for e in entrypoints({"app.js": source})]
+
+    def test_express(self):
+        for condition, refuse in (("req.path.startsWith('/open')", "return requireAuth(req, res, next);"), ("req.path.startsWith('/open')", "if (!req.user) return res.status(401).end(); next();"),
+                                  ("['/open/notes'].includes(req.path)", "return requireAuth(req, res, next);"), ("req.originalUrl.startsWith('/open')", "if (!req.user) return res.status(401).end(); next();")):
+            with self.subTest(condition=condition, refuse=refuse):
+                self.assertEqual(["none", "enforced"], self.express(f"(req, res, next) => {{ if ({condition}) return next(); {refuse} }}"))
+        self.assertEqual(["enforced", "enforced"], self.express("(req, res, next) => { if (req.path === '/health') return next(); return requireAuth(req, res, next); }"))
+        self.assertEqual(["unknown", "unknown"], self.express("(req, res, next) => { if (OPEN.test(req.path)) return next(); return requireAuth(req, res, next); }"))
+
+    def test_middleware_made_by_a_function(self):
+        made = "((open) => { return (req, res, next) => { if (req.path.startsWith('/open')) return next(); return requireAuth(req, res, next); }; })()"
+        self.assertEqual("none", self.express("gate()", use=f"const gate = {made[1:-3]};\napp.use(%s);\n")[0])
+        hook = "(req, res, next) => { if (req.path === '/x') return next(); jwt.verify(req.headers.authorization, KEY, (err, user) => { if (err) return res.sendStatus(401); req.user = user; next(); }); }"
+        self.assertEqual(["enforced", "enforced"], self.express(hook))
+
+    def test_a_path_below_a_mount(self):
+        gate = "(req, res, next) => { if (%s.startsWith('/open')) return next(); if (!req.user) return res.status(401).end(); next(); }"
+        self.assertEqual(["none", "enforced"], self.express(gate % "req.path", ("/api/open", "/api/closed"), "app.use('/api', %s);\n"))
+        self.assertEqual(["enforced", "enforced"], self.express(gate % "req.originalUrl", ("/api/open", "/api/closed"), "app.use('/api', %s);\n"))
+
+
 class NestDeclarations(unittest.TestCase):
     """A guard that asks the Reflector which role a handler wants lets everyone in where none is declared."""
 
