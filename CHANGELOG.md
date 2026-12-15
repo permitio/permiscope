@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Examples
+
+- The secure Next.js app runs on Next.js 15, and the example apps no longer declare versions with known vulnerabilities, except the ones that are planted bugs
+- The secure Django app limits requests per user and sign-in attempts per address
+
 ## 0.5.0 — 2026-12-15
 
 ### Releases and contributors
@@ -266,8 +273,6 @@ Regenerate a baseline that holds one of these, or the finding shows up as new on
 
 - `expected.json` names every accurate finding that is not a planted bug, one by one, and a secure twin must have no open finding at any confidence. Five accurate findings became labels (Express 59, FastAPI 41, Flask 27, Next.js 16, Django REST Framework 12)
 - The secure FastAPI and Next.js apps end tokens on sign-out
-- The secure Next.js app runs on Next.js 15, and the example apps no longer declare versions with known vulnerabilities, except the ones that are planted bugs
-- The secure Django app limits requests per user and sign-in attempts per address
 
 ### Docs and site
 
