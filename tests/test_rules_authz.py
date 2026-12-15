@@ -1261,5 +1261,61 @@ class AuthzRules(unittest.TestCase):
         self.assertEqual([], hits(nest, "PSC-AUTHN-011"))
 
 
+class ControllerInAnotherFile(unittest.TestCase):
+    """A finding in a handler that the route file only names is reported where the handler is."""
+
+    ROUTES = ("const express = require('express');\nconst { remove } = require('./controller');\nconst app = express();\n"
+              "app.use((req, res, next) => { if (!req.user) return res.status(401).end(); next(); });\napp.delete('/notes/:id', remove);\n")
+    CONTROLLER = "\n" * 8 + "exports.remove = async (req, res) => {\n  %s\n  await prisma.note.delete({ where: { id: req.params.id } });\n  res.end();\n};\n"
+
+    def test_location_and_suppression(self):
+        for comment, status in (("// deletes the note", "open"), ("// permiscope-ignore PSC-AUTHZ-001 -- shared notes", "suppressed")):
+            with self.subTest(comment=comment):
+                found = hits(scan_files({"routes.js": self.ROUTES, "controller.js": self.CONTROLLER % comment}), "PSC-AUTHZ-001")
+                self.assertEqual([("controller.js", 11, status)], [(f.location.path, f.location.line, f.status) for f in found])
+                self.assertIn("prisma.note.delete", found[0].location.snippet)
+
+    def test_a_service_next_to_the_controller(self):
+        service = ("const drop = async (id) => {\n  await prisma.note.delete({ where: { id } });\n};\n"
+                   "exports.remove = async (req, res) => {\n  await drop(req.params.id);\n  res.end();\n};\n")
+        self.assertEqual([("controller.js", 2)], [(f.location.path, f.location.line) for f in hits(scan_files({"routes.js": self.ROUTES, "controller.js": service}), "PSC-AUTHZ-001")])
+
+    def test_a_handler_that_a_route_file_passes_on(self):
+        files = {"app/api/notes/[id]/route.ts": "export { DELETE } from '@/lib/handler';\n",
+                 "lib/handler.ts": "\n\nexport async function DELETE(req, { params }) {\n  await prisma.note.delete({ where: { id: params.id } });\n}\n"}
+        self.assertEqual([("lib/handler.ts", 4)], [(f.location.path, f.location.line) for f in hits(scan_files(files), "PSC-AUTHZ-001")])
+
+
+class ChecksThatCount(unittest.TestCase):
+    """Role and tenant checks that the rules on roles and object access must see, next to similar code that they must not."""
+
+    def found(self, rule, files):
+        return [f.entrypoint for f in hits(scan_files(files), rule)]
+
+    def test_a_role_in_a_list(self):
+        route = ("const app = require('express')();\napp.use(requireAuth);\napp.delete('/admin/users/:id', async (req, res) => {\n  if (!['admin', 'owner'].includes(%s)) return res.status(403).end();\n"
+                 "  await prisma.user.delete({ where: { id: req.params.id } });\n  res.end();\n});\n")
+        self.assertEqual([], self.found("PSC-AUTHZ-003", {"app.js": route % "req.user.role"}))
+        self.assertEqual(["DELETE /admin/users/:id"], self.found("PSC-AUTHZ-003", {"app.js": route % "req.body.role"}))
+
+    def test_the_tenant_of_the_caller(self):
+        route = ("from fastapi import APIRouter, Depends, HTTPException\nrouter = APIRouter()\n\n@router.get('/orgs/{org_id}/invoices')\ndef invoices(org_id: str, user=Depends(get_current_user), db=Depends(get_db)):\n"
+                 "    if %s:\n        raise HTTPException(403)\n    return db.query(Invoice).filter(Invoice.org_id == org_id).all()\n")
+        for condition in ("org_id != user.org_id", "user.org_id != org_id", "org_id not in user.org_ids"):
+            with self.subTest(condition=condition):
+                self.assertEqual([], self.found("PSC-AUTHZ-005", {"main.py": route % condition}))
+        for condition in ("user.org_id is None", "user.org_id == 'acme'", "org_id not in ALLOWED"):
+            with self.subTest(condition=condition):
+                self.assertEqual(["GET /orgs/{org_id}/invoices"], self.found("PSC-AUTHZ-005", {"main.py": route % condition}))
+
+    def test_a_nest_handler_without_a_role(self):
+        guard = ("@Injectable()\nexport class RolesGuard implements CanActivate {\n  canActivate(context) {\n    const roles = this.reflector.get('roles', context.getHandler());\n    if (!roles) return true;\n"
+                 "    return roles.includes(context.switchToHttp().getRequest().user.role);\n  }\n}\n")
+        controller = ("import { RolesGuard } from './roles.guard';\n@UseGuards(AuthGuard('jwt'), RolesGuard)\n@Controller('admin/users')\nexport class Users {\n  %s@Post(':id/ban')\n"
+                      "  ban(@Param('id') id: string) { return prisma.user.update({ where: { id }, data: { banned: true } }); }\n}\n")
+        for declared, expected in (("", ["POST /admin/users/:id/ban"]), ("@Roles('admin') ", [])):
+            self.assertEqual(expected, self.found("PSC-AUTHZ-003", {"src/roles.guard.ts": guard, "src/users.controller.ts": controller % declared}))
+
+
 if __name__ == "__main__":
     unittest.main()
