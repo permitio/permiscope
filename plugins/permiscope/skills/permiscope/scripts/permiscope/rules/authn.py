@@ -893,6 +893,31 @@ _PY_COOKIE_SETTING = re.compile(
 _PY_HTTPS_ONLY = re.compile(r"\bhttps_only\s*=\s*False\b")
 
 
+_ENVIRONMENT_WORDS = {"test": "test", "tests": "test", "testing": "test", "dev": "dev", "develop": "dev", "development": "dev",
+                      "local": "dev"}
+
+
+def _py_environment(mod: Any, line: int) -> Tuple[str, str]:
+    """``("test" or "dev", what says so)`` when the class around a setting, or its file, is named for that environment."""
+    def kind(name: str) -> str:
+        return next((_ENVIRONMENT_WORDS[w] for w in _words(name) if w in _ENVIRONMENT_WORDS), "")
+
+    for node in ast.walk(mod.tree):
+        if isinstance(node, ast.ClassDef) and node.lineno <= line <= (node.end_lineno or node.lineno) and kind(node.name):
+            return kind(node.name), f"`{node.name}`"
+    parts = mod.path.split("/")
+    stem = parts[-2] if parts[-1] == "__init__.py" and len(parts) > 1 else parts[-1][:-len(".py")]
+    return kind(stem), f"`{mod.path}`"
+
+
+def _py_setting_certainty(mod: Any, line: int) -> Dict[str, Any]:
+    """How sure a setting reaches production."""
+    environment, where = _py_environment(mod, line)
+    if not environment:
+        return {"confidence": "high"}
+    return {"confidence": "low", "assumptions": [f"Assumes a deployment could load {where}, which is named for tests or development."]}
+
+
 # Double-submit CSRF cookies are read by the page's own script, so they cannot be HttpOnly.
 _CSRF_COOKIE = re.compile(r"(?i)csrf|xsrf")
 
@@ -934,11 +959,13 @@ def _authn_006(ctx: ScanContext) -> Iterator[Finding]:
     for mod in py_modules(ctx):
         code = ctx.code(mod.path)
         for m in _PY_COOKIE_SETTING.finditer(code):
-            yield ctx.finding(M006, mod.path, ctx.line_of(mod.path, m.start()),
-                              f"`{m.group(1)} = False`: " + _cookie_message(m.group(1)), confidence="high")
+            line = ctx.line_of(mod.path, m.start())
+            yield ctx.finding(M006, mod.path, line, f"`{m.group(1)} = False`: " + _cookie_message(m.group(1)),
+                              **_py_setting_certainty(mod, line))
         for m in _PY_HTTPS_ONLY.finditer(code):
-            yield ctx.finding(M006, mod.path, ctx.line_of(mod.path, m.start()),
-                              "`SessionMiddleware(https_only=False)`: " + _cookie_message("https_only"), confidence="high")
+            line = ctx.line_of(mod.path, m.start())
+            yield ctx.finding(M006, mod.path, line, "`SessionMiddleware(https_only=False)`: " + _cookie_message("https_only"),
+                              **_py_setting_certainty(mod, line))
         for node in ast.walk(mod.tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_cookie"):
                 continue
@@ -1038,8 +1065,11 @@ def _authn_007(ctx: ScanContext) -> Iterator[Finding]:
                     yield ctx.finding(M007, mod.path, dec.lineno, exempt.format(node.name), confidence=confidence)
         code = ctx.code(mod.path)
         for m in _WTF_OFF.finditer(code):
-            yield ctx.finding(M007, mod.path, ctx.line_of(mod.path, m.start()),
-                              "Flask-WTF CSRF protection is disabled for the whole app.", confidence="high")
+            line = ctx.line_of(mod.path, m.start())
+            environment, where = _py_environment(mod, line)
+            if environment != "test":  # form tests need it off
+                yield ctx.finding(M007, mod.path, line, "Flask-WTF CSRF protection is disabled for the whole app"
+                                  + (f" when it runs with {where}." if environment else "."), **_py_setting_certainty(mod, line))
         for m in _ENFORCE_CSRF_NOOP.finditer(code):
             yield ctx.finding(M007, mod.path, ctx.line_of(mod.path, m.start()),
                               "`enforce_csrf` is overridden to do nothing, disabling CSRF checks for session-authenticated API calls.",

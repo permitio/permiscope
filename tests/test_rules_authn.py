@@ -1603,6 +1603,30 @@ class AuthnRules(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(reported, bool(hits(self._scan({"src/a.ts": line + "\n"}), "PSC-AUTHN-004")))
 
+    def test_settings_of_a_test_or_development_configuration(self):
+        def found(files, rule_id):
+            return [(f.location.line, f.confidence, bool(f.assumptions)) for f in hits(self._scan(files), rule_id)]
+
+        off, insecure = "    WTF_CSRF_ENABLED = False\n", "    SESSION_COOKIE_SECURE = False\n"
+        low, high = [(2, "low", True)], [(2, "high", False)]
+        for name, csrf, cookie in (
+            ("TestingConfig", [], low), ("TestConfig", [], low), ("DevelopmentConfig", low, low), ("LocalConfig", low, low),
+            ("Config", high, high), ("ProductionConfig", high, high),
+            # Words that only contain the name of an environment.
+            ("LatestConfig", high, high), ("DeviceConfig", high, high), ("LocaleConfig", high, high),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(csrf, found({"app/config.py": f"class {name}:\n{off}"}, "PSC-AUTHN-007"))
+                self.assertEqual(cookie, found({"app/config.py": f"class {name}(Config):\n{insecure}"}, "PSC-AUTHN-006"))
+        # A debug switch is often set in the base configuration, so it says nothing about the environment.
+        self.assertEqual([(3, "high", False)], found({"app/config.py": f"class Config:\n    DEBUG = True\n{off}"}, "PSC-AUTHN-007"))
+        low, high = [(1, "low", True)], [(1, "high", False)]
+        for path, csrf, cookie in (("config/testing.py", [], low), ("config/development/__init__.py", low, low),
+                                   ("config/production.py", high, high)):
+            with self.subTest(path=path):
+                self.assertEqual(csrf, found({path: off.strip() + "\n"}, "PSC-AUTHN-007"))
+                self.assertEqual(cookie, found({path: insecure.strip() + "\n"}, "PSC-AUTHN-006"))
+
     def test_standard_labels(self):
         self.assertEqual("OWASP ASVS v5.0.0-8.2.2", standards.label("asvs:8.2.2"))
         self.assertEqual("CWE-639", standards.label("cwe:639"))
