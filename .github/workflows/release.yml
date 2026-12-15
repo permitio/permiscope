@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read # the result of CI
       contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +42,18 @@ jobs:
           enable-cache: false
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # The tests below run on one system; CI ran them on every supported one.
+      - name: CI passed on main for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          passed="$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success --json databaseId --jq length)"
+          if ! [ "$passed" -gt 0 ]; then
+            echo "::error title=Release::CI has not passed on main for $commit. Once it has, re-run this workflow."
+            exit 1
+          fi
       - name: The tag matches the code, CHANGELOG.md, and the documented pins
         run: python scripts/set_version.py --check "$GITHUB_REF_NAME"
       - name: Unit tests and example evaluation
