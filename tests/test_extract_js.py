@@ -1331,5 +1331,22 @@ class NextLayouts(unittest.TestCase):
         self.assertEqual("none", self.authn("apps/admin/middleware.ts", "apps/admin/app/api/a/route.ts", route)[route][1])
 
 
+class BareImports(unittest.TestCase):
+    """`import { keep } from 'middlewares/keep'` with a `baseUrl` in tsconfig.json."""
+
+    def authn(self, files, spec="middlewares/keep"):
+        app = f"import express from 'express';\nimport {{ gate }} from '{spec}';\nconst app = express();\napp.post('/notes', gate, async (req, res) => {{ res.end(); }});\n"
+        return entrypoints({"api/src/app.ts": app, **files})[0].authn
+
+    def test_base_url(self):
+        gate = {"api/src/middlewares/keep.ts": GATE.replace("exports.gate", "export const gate")}
+        config = '{\n  // paths\n  "compilerOptions": { "baseUrl": "%s" }\n}\n'
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "src"}))
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "./src"}))
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "."}, "src/middlewares/keep"))
+        self.assertEqual("none", self.authn({**gate, "api/tsconfig.json": config % "src"}, "left-pad"), "a package that is not in the project")
+        self.assertEqual("none", self.authn({**gate, "web/tsconfig.json": config % "src"}), "the configuration of another package")
+
+
 if __name__ == "__main__":
     unittest.main()

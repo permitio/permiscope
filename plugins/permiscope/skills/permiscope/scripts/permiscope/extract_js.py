@@ -160,6 +160,21 @@ class JsResult:
 # ---------------------------------------------------------------------------
 
 
+_BASE_URL = re.compile(r"(?m)^(?!\s*//)[^\n]*?\"baseUrl\"\s*:\s*\"([^\"]*)\"")
+
+
+def _base_urls(from_path: str, files: FileSet) -> Iterator[str]:
+    """The ``baseUrl`` of each tsconfig.json above a file, innermost first: where its bare imports are looked up before packages."""
+    parts = from_path.split("/")[:-1]
+    for i in range(len(parts), -1, -1):
+        top = "/".join(parts[:i])
+        for name in ("tsconfig.json", "jsconfig.json"):
+            path = posixpath.join(top, name)
+            found = _BASE_URL.search(files.text(path)) if files.exists(path) else None
+            if found:
+                yield posixpath.join(top, found.group(1))
+
+
 def _resolve_module(from_path: str, spec: str, files: FileSet) -> Optional[str]:
     candidates_roots: List[str] = []
     if spec.startswith("."):
@@ -172,6 +187,8 @@ def _resolve_module(from_path: str, spec: str, files: FileSet) -> Optional[str]:
             if i == 0 or any(files.exists(posixpath.join(top, m)) for m in ("package.json", "tsconfig.json", "jsconfig.json")):
                 rests = [spec] if spec.startswith("src/") else ["src/" + spec[2:], spec[2:]]
                 candidates_roots += [posixpath.join(top, rest) for rest in rests]
+    if not spec.startswith((".", "/")):
+        candidates_roots += [posixpath.normpath(posixpath.join(base, spec)) for base in _base_urls(from_path, files)]
     for root in candidates_roots:
         root = re.sub(r"\.(?:js|mjs|cjs)$", "", root)
         for cand in (
@@ -540,7 +557,8 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
                 else:
                     orig = local = part
                 f.imports[local] = (target, orig)
-        _note_package(f, spec, list(f.imports)[local_names:])
+        if target is None:
+            _note_package(f, spec, list(f.imports)[local_names:])
     for m in _REQUIRE.finditer(code):
         lhs, spec, member = m.group(1), m.group(2), m.group(3)
         target = _resolve_module(path, spec, files)
@@ -557,7 +575,8 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
                 f.imports[local] = (target, orig)
         else:
             f.imports[lhs] = (target, member.strip(" .") if member else "default")
-        _note_package(f, spec, list(f.imports)[local_names:])
+        if target is None:
+            _note_package(f, spec, list(f.imports)[local_names:])
 
     # functions
     for m in _FUNC_DECL.finditer(skel):
