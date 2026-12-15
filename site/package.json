@@ -31,7 +31,7 @@
   "devDependencies": {
     "@astrojs/check": "0.9.12",
     "oxlint": "1.97.0",
-    "typescript": "6.0.3"
+    "typescript": "7.0.2"
   },
   "overrides": {
     "css-what": "8.1.0"
