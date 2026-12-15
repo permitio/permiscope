@@ -223,5 +223,30 @@ class Distribution(unittest.TestCase):
                     self.assertIn(call.group(1).strip(), ('"git"', "git"))
 
 
+class DocumentedWorkflows(unittest.TestCase):
+    def test_every_workflow_that_uploads_sarif_can_do_it_in_a_private_repository(self):
+        uploads = re.compile(r"uses: (?:permitio/permiscope|github/codeql-action/upload-sarif)@")
+        skill = PLUGIN / "skills" / "permiscope"
+        pages = [ROOT / "README.md", ROOT / "docs" / "ci.md", skill / "references" / "ci-cd.md", skill / "assets" / "github-workflow.yml",
+                 ROOT / "site" / "src" / "pages" / "index.astro", ROOT / "site" / "src" / "content" / "docs" / "docs" / "guides" / "ci-cd.md"]
+        for path in pages:
+            text = re.sub(r"<[^<>]*>", "", path.read_text(encoding="utf-8"))
+            blocks = re.findall(r"```yaml\n(.*?)```", text, re.S) if path.suffix == ".md" else [text]
+            uploading = [b for b in blocks if uploads.search(b)]
+            self.assertTrue(uploading, path)
+            for block in uploading:
+                with self.subTest(path=str(path.relative_to(ROOT)), block=block[:60]):
+                    for permission in ("contents: read", "security-events: write", "actions: read"):
+                        self.assertIn(permission, block)
+
+
+class RepositoryLinks(unittest.TestCase):
+    def test_relative_links_in_the_docs_folder_resolve(self):
+        for path in [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *sorted((ROOT / "docs").rglob("*.md"))]:
+            for target in re.findall(r"\]\((?!https?:|mailto:|#)([^)#\s]+)", path.read_text(encoding="utf-8")):
+                with self.subTest(path=str(path.relative_to(ROOT)), target=target):
+                    self.assertTrue((path.parent / target).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -242,7 +242,9 @@ class AuthDesignMode(unittest.TestCase):
     def test_every_page_that_states_the_default_names_its_exceptions(self):
         pages = [SKILL_MD, SKILL / "references" / "permit-patterns.md",
                  ROOT / "site" / "src" / "content" / "docs" / "docs" / "guides" / "auth-design.md",
-                 ROOT / "site" / "src" / "content" / "docs" / "docs" / "guides" / "permit.md", ROOT / "README.md"]
+                 ROOT / "site" / "src" / "content" / "docs" / "docs" / "guides" / "permit.md", ROOT / "README.md",
+                 ROOT / "site" / "src" / "content" / "docs" / "docs" / "project" / "faq.md",
+                 ROOT / "site" / "src" / "content" / "docs" / "docs" / "index.mdx"]
         for path in pages:
             text = _flat(re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", path.read_text(encoding="utf-8")).replace("**", ""))
             with self.subTest(path=str(path.relative_to(ROOT))):

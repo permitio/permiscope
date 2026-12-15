@@ -1,6 +1,9 @@
+import importlib.util
 import json
 import re
+import sys
 import unittest
+from unittest import mock
 
 from tests.helpers import ROOT
 
@@ -90,6 +93,46 @@ class Site(unittest.TestCase):
                 source = (ROOT / app / path).read_text(encoding="utf-8").splitlines()[int(line) - 1]
                 labels = json.loads((ROOT / app / "expected.json").read_text(encoding="utf-8"))["expected"]
                 self.assertTrue(any(e["rule"] == rule and e["file"] == path and e["contains"] in source for e in labels), source)
+
+
+class PublishedFigures(unittest.TestCase):
+    GUIDES = DOCS / "docs"
+
+    def test_totals_count_only_open_source_projects(self):
+        spec = importlib.util.spec_from_file_location("export_data", SITE / "scripts" / "export_data.py")
+        export = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", list(sys.path)):
+            spec.loader.exec_module(export)
+        with mock.patch.object(export, "fixtures", return_value=[]):
+            data = export.benchmarks()
+        real = json.loads((ROOT / "reports" / "real-world.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: real["totals"][k] for k in ("targets", "files", "entrypoints", "findings")}, data["totals"])
+        self.assertEqual({**real["goldfish"], "targets": real["totals"]["targets"]}, data["goldfish"])
+        self.assertTrue(data["published"], "the in-repository examples are still listed, separately")
+
+    def test_rounded_figures_in_prose_match_the_calibration(self):
+        c = json.loads((ROOT / "reports" / "calibration.json").read_text(encoding="utf-8"))
+        faq = (self.GUIDES / "project" / "faq.md").read_text(encoding="utf-8")
+        ci = (self.GUIDES / "guides" / "ci-cd.md").read_text(encoding="utf-8")
+        self.assertIn(f"judged findings from {c['repositories']} open-source repositories", faq)
+        for text, sentence, value, low, high in (
+            (faq, "fewer than one finding in five was real", c["population_base_rate"], 0.15, 0.2),
+            (faq, "about seven in ten were real", c["at_cutoff"]["precision"], 0.65, 0.75),
+            (ci, "kept about seven in ten real findings", c["at_cutoff"]["recall"], 0.65, 0.75),
+            (ci, "hiding about four-fifths of the output", 1 - c["at_cutoff"]["kept_share"], 0.75, 0.85),
+            (ci, "nearly all of the planted bugs", c["examples"]["recall_at_cutoff"], 0.95, 1.0),
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, text)
+                self.assertTrue(low <= value <= high, f"the calibration says {value}")
+
+    def test_judged_categories_are_described_as_judged(self):
+        judged = json.loads((ROOT / "reports" / "calibration.json").read_text(encoding="utf-8"))["by_category"]
+        text = (self.GUIDES / "concepts" / "findings.md").read_text(encoding="utf-8")
+        sentence = re.search(r"The judged findings are ([^.]*) findings", text).group(1)
+        names = {"agentic": "agent", "mcp": "MCP"}
+        self.assertEqual([], [c for c in judged if names.get(c, c) not in sentence])
+        self.assertNotIn("tokens", judged, "findings.md says that no token finding was judged")
 
 
 if __name__ == "__main__":

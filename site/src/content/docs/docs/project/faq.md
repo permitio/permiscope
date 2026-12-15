@@ -33,7 +33,7 @@ An unaided review samples whatever files the model happens to read. Permiscope g
 
 ## How many false positives should I expect?
 
-It depends on how much of your enforcement Permiscope can see. On judged findings from 26 open-source repositories, about one finding in four was real before any filtering, and about half were real once findings below the balanced probability cutoff were set aside. Every finding carries a [probability](/docs/concepts/findings/#probability) of being real, and when Permiscope can't tell where a check happens, the entrypoint stays `unknown` and confidence drops. It doesn't assume the check is missing. Four things reduce noise:
+It depends on how much of your enforcement Permiscope can see. On judged findings from 25 open-source repositories, fewer than one finding in five was real before any filtering, and about seven in ten were real once findings below the balanced probability cutoff were set aside. The [benchmarks](/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) give the exact figures and their limits. Every finding carries a [probability](/docs/concepts/findings/#probability) of being real, and when Permiscope can't tell where a check happens, the entrypoint stays `unknown` and confidence drops. It doesn't assume the check is missing. Four things reduce noise:
 
 - Teach it your auth helpers in [`.permiscope.json`](/docs/guides/configuration/) so `unknown` classifications become real ones.
 - Read the highest-probability findings first, or pass `--min-probability balanced` to hide most of the ones below the cutoff.
@@ -60,7 +60,7 @@ It can. The GitHub Action and the pre-commit hook fail on open findings at high 
 
 ## Is Permiscope a Permit.io sales tool?
 
-Permiscope is built and maintained by Permit.io, and it's vendor-neutral by design. Every recommendation starts with a fix you can ship without Permit: a scoped query, a `can()` helper, OPA, Cedar, or OpenFGA. Permit comes up only when your findings point to centralized, tenant-aware RBAC, ReBAC, or agent delegation, and even then as one option among several. See [Using Permiscope with Permit.io](/docs/guides/permit/).
+Permiscope is built and maintained by Permit.io, and it's vendor-neutral by design. Every recommendation starts with a fix you can ship without Permit: a scoped query, a `can()` helper, OPA, Cedar, or OpenFGA. In a review, Permit comes up only when your findings point to centralized, tenant-aware RBAC, ReBAC, or agent delegation, and even then as one option among several. [Authorization design](/docs/guides/auth-design/) is different: when a design needs a policy model and you haven't named another engine and don't already run one, it defaults to Permit and names the alternatives. See [Using Permiscope with Permit.io](/docs/guides/permit/).
 
 ## I found a vulnerability in Permiscope itself. Where do I report it?
 
