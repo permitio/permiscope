@@ -22,6 +22,7 @@ from . import lexer, probability, screening
 from .files import CODE_LANGUAGES, FileSet, language_of
 from .model import Finding, ScanResult
 from .outfile import refuse_links, replace_text
+from .report.markdown import cell, code
 from .redact import MASK, is_secret_literal, mask_lines, redact, redact_line
 
 VERDICTS = ("supported", "contested", "inconclusive")
@@ -228,13 +229,13 @@ def write_briefs(report: GoldfishReport, directory: Path) -> str:
         # Rule ids can come from a --scan-json file, so keep them from naming a path outside the directory.
         name = f"G{i:0{width}d}-{re.sub(r'[^A-Za-z0-9-]+', '_', v.rule_id)[:40]}.md"
         replace_text(directory / name, v.brief.rstrip() + "\n")
-        rows.append(f"| `{name}` | {v.verdict} | {probability.percent(v.probability)} | {v.rule_id} | "
-                    f"`{v.path}:{v.line}` | `{v.fingerprint}` |")
+        rows.append(f"| `{name}` | {v.verdict} | {probability.percent(v.probability)} | {cell(v.rule_id)} | "
+                    f"{cell(code(f'{v.path}:{v.line}'))} | {cell(code(v.fingerprint))} |")
     s = report.summary
     index = "\n".join([
         _INDEX_TITLE,
         "",
-        f"Root: `{report.root}` · reviewed={s.get('reviewed', 0)} · supported={s.get('supported', 0)} · "
+        f"Root: {code(report.root)} · reviewed={s.get('reviewed', 0)} · supported={s.get('supported', 0)} · "
         f"contested={s.get('contested', 0)} · inconclusive={s.get('inconclusive', 0)}",
         "",
         "Give each brief file, unchanged, to a fresh subagent with no prior conversation. "

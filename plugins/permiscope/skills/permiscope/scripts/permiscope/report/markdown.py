@@ -34,6 +34,27 @@ SECTION_HEADINGS = [
 ]
 
 
+# A code span, or a character that could start a link, an image, or markup outside one.
+_MARKUP = re.compile(r"\\[\s\S]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|[\[<]")
+
+
+def code(text: str) -> str:
+    """A code span that a backtick in ``text`` cannot end."""
+    ticks = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+    return f"{ticks} {text} {ticks}" if len(ticks) > 1 else f"`{text}`"
+
+
+def prose(text: str) -> str:
+    """Text that quotes the repository: code spans stay, and what could become a link, an image, or HTML is escaped."""
+    return _MARKUP.sub(lambda m: "\\" + m.group() if m.group() in "[<" else m.group(), text)
+
+
+def cell(markdown: str) -> str:
+    """Markdown for one table cell. GitHub splits a row at ``|`` even inside a code span, and drops the backslash of
+    ``\\|``; backslashes that are already there are doubled so that they cannot escape ours."""
+    return re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + "\\|", markdown)
+
+
 def render(result: ScanResult, *, verbose: bool = False, limit: Optional[int] = None) -> str:
     open_f = result.open_findings()
     shown = open_f if limit is None else open_f[:limit]
@@ -41,7 +62,7 @@ def render(result: ScanResult, *, verbose: bool = False, limit: Optional[int] = 
         "# Permiscope report",
         "",
         f"**Tool:** {result.tool.get('name')} {result.tool.get('version')}  ",
-        f"**Root:** `{result.root}`  ",
+        f"**Root:** {code(result.root)}  ",
         f"**Scanned at:** {result.scanned_at}  ",
         "",
         f"> {DISCLAIMER}",
@@ -111,7 +132,7 @@ def render(result: ScanResult, *, verbose: bool = False, limit: Optional[int] = 
 def _posture_table(result: ScanResult) -> str:
     rows = ["| Area | Rating | Rationale |", "|---|---|---|"]
     for p in result.posture:
-        rows.append(f"| {p.area} | **{p.rating}** | {p.rationale} |")
+        rows.append(f"| {p.area} | **{p.rating}** | {cell(prose(p.rationale))} |")
     if not result.posture:
         rows.append("| — | — | No posture computed |")
     return "\n".join(rows)
@@ -144,7 +165,7 @@ def _top_findings(findings: List[Finding]) -> str:
     for f in findings:
         odds = _probability_text(f)
         lines.append(
-            f"- **{f.severity}** `{f.rule_id}` {f.title} — `{f.location.path}:{f.location.line}` "
+            f"- **{f.severity}** `{f.rule_id}` {f.title} — {code(f'{f.location.path}:{f.location.line}')} "
             f"({f.confidence} confidence" + (f", probability {odds}" if odds else "") + ")"
         )
     return "\n".join(lines)
@@ -177,30 +198,30 @@ def _finding_md(f: Finding) -> str:
         "",
         f"**Rule:** `{f.rule_id}` · **Kind:** {f.kind} · **Confidence:** {f.confidence}"
         + (f" · **Probability:** {_probability_text(f)}" if f.probability is not None else "") + "  ",
-        f"**Location:** `{f.location.path}:{f.location.line}`"
-        + (f" · **Entrypoint:** `{f.entrypoint}`" if f.entrypoint else ""),
+        f"**Location:** {code(f'{f.location.path}:{f.location.line}')}"
+        + (f" · **Entrypoint:** {code(f.entrypoint)}" if f.entrypoint else ""),
         "",
-        f.message,
+        prose(f.message),
         "",
     ]
     if f.location.snippet:
         fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", f.location.snippet)), default=0))
         lines += [fence, f.location.snippet, fence, ""]
     if f.review:
-        by = f" by {f.review['reviewer']}" if f.review.get("reviewer") else ""
-        lines.append(f"**Review:** {f.review['verdict']}{by}" + (f": {f.review['note']}" if f.review.get("note") else ""))
+        by = f" by {prose(f.review['reviewer'])}" if f.review.get("reviewer") else ""
+        lines.append(f"**Review:** {f.review['verdict']}{by}" + (f": {prose(f.review['note'])}" if f.review.get("note") else ""))
         lines.append("")
     if f.evidence:
         lines.append("**Evidence:**")
-        lines.extend(f"- {e}" for e in f.evidence[:8])
+        lines.extend(f"- {prose(e)}" for e in f.evidence[:8])
         lines.append("")
     if f.screening:
         lines.append("**Counter-evidence:**")
-        lines.extend(f"- {s.get('detail', '')}" for s in f.screening[:6])
+        lines.extend(f"- {prose(s.get('detail', ''))}" for s in f.screening[:6])
         lines.append("")
     if f.assumptions:
         lines.append("**Assumptions:**")
-        lines.extend(f"- {a}" for a in f.assumptions)
+        lines.extend(f"- {prose(a)}" for a in f.assumptions)
         lines.append("")
     if f.agentic_impact:
         lines.append(f"**Agentic impact:** {f.agentic_impact}")
@@ -222,7 +243,7 @@ def _entrypoint_matrix(result: ScanResult) -> str:
     rows = ["| Entrypoint | Kind | AuthN | AuthZ | File |", "|---|---|---|---|---|"]
     for e in result.entrypoints[:80]:
         rows.append(
-            f"| `{e.id}` | {e.kind} | {e.authn} | {e.authz} | `{e.file}:{e.line}` |"
+            f"| {cell(code(e.id))} | {e.kind} | {e.authn} | {e.authz} | {cell(code(f'{e.file}:{e.line}'))} |"
         )
     if len(result.entrypoints) > 80:
         rows.append(f"| … | | | | {len(result.entrypoints) - 80} more |")
@@ -238,13 +259,13 @@ def _agentic(result: ScanResult) -> str:
     ]
     for row in result.agentic_delta:
         lines.append(
-            f"| {row.control} | {row.current} | {row.agentic_exposure} | {row.recommendation} |"
+            "| " + " | ".join(cell(prose(x)) for x in (row.control, row.current, row.agentic_exposure, row.recommendation)) + " |"
         )
     if result.mcp_servers:
         lines += ["", "**MCP servers**", ""]
         for s in result.mcp_servers:
             lines.append(
-                f"- `{s.file}:{s.line}` sdk={s.sdk} transport={s.transport} "
+                f"- {code(f'{s.file}:{s.line}')} sdk={s.sdk} transport={s.transport} "
                 f"auth={s.auth} audience_validated={s.audience_validated} "
                 f"tools={len(s.tools)}"
             )
@@ -252,7 +273,7 @@ def _agentic(result: ScanResult) -> str:
     if agentic:
         lines += ["", "**Agentic / MCP findings**", ""]
         lines.extend(
-            f"- `{f.rule_id}` {f.title} (`{f.location.path}:{f.location.line}`)"
+            f"- `{f.rule_id}` {f.title} ({code(f'{f.location.path}:{f.location.line}')})"
             for f in agentic[:20]
         )
     return "\n".join(lines)
@@ -263,7 +284,7 @@ def _performance(result: ScanResult, findings: List[Finding]) -> str:
     arch = [f for f in findings if f.kind == "architectural-risk"]
     bits = []
     if result.signals.rate_limiting:
-        bits.append("Rate limiting observed: " + ", ".join(result.signals.rate_limiting[:5]))
+        bits.append("Rate limiting observed: " + prose(", ".join(result.signals.rate_limiting[:5])))
     else:
         bits.append("No rate-limiting library or configuration was observed.")
     if perf:
@@ -323,9 +344,9 @@ def _coverage(result: ScanResult) -> str:
         f"- Suppressed: {c.suppressed or '{}'}",
     ]
     for note in c.notes:
-        lines.append(f"- Note: {note}")
+        lines.append(f"- Note: {prose(note)}")
     for err in c.parse_errors[:10]:
-        lines.append(f"- Parse: {err}")
+        lines.append(f"- Parse: {prose(err)}")
     return "\n".join(lines)
 
 

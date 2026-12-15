@@ -9,6 +9,7 @@ from typing import Collection, Deque, Dict, Iterable, List, Mapping, Optional, S
 
 from . import probability
 from .model import Entrypoint, Finding, ScanResult
+from .report.markdown import code, prose
 from .screening import SECRET_RULES
 
 
@@ -218,9 +219,9 @@ def _md(diff: DiffResult) -> str:
         f"- Resolved: **{len(diff.resolved_findings)}**",
         f"- Newly suppressed: **{len(diff.newly_suppressed)}** ({diff.suppressed} in total)",
         f"- Weakened entrypoints: **{len(diff.weakened_entrypoints)}**",
-        f"- New roles: {', '.join(f'`{r}`' for r in diff.new_roles) or '—'}",
+        f"- New roles: {', '.join(code(r) for r in diff.new_roles) or '—'}",
         "",
-        *([_NOT_ANALYZED.format(len(diff.not_analyzed)), "", *(f"- `{e}`" for e in diff.not_analyzed[:_SHOWN]), ""]
+        *([_NOT_ANALYZED.format(len(diff.not_analyzed)), "", *(f"- {code(e)}" for e in diff.not_analyzed[:_SHOWN]), ""]
           if diff.not_analyzed else []),
         "## New findings",
         "",
@@ -230,17 +231,17 @@ def _md(diff: DiffResult) -> str:
     if not diff.new_findings:
         lines.append("_None_")
     for f in diff.new_findings:
-        lines.append(f"- `{f.rule_id}` **{f.severity}** `{f.location.path}:{f.location.line}` — {f.title} "
+        lines.append(f"- `{f.rule_id}` **{f.severity}** {code(f'{f.location.path}:{f.location.line}')} — {f.title} "
                      f"(probability {probability.percent(probability.effective(f))})")
     if diff.newly_suppressed:
         lines += ["", "## Newly suppressed findings", ""]
         for f in diff.newly_suppressed:
-            lines.append(f"- `{f.rule_id}` **{f.severity}** `{f.location.path}:{f.location.line}` — {f.title} "
-                         f"({f.suppression})")
+            lines.append(f"- `{f.rule_id}` **{f.severity}** {code(f'{f.location.path}:{f.location.line}')} — {f.title} "
+                         f"({prose(f.suppression or '')})")
     if diff.weakened_entrypoints:
         lines += ["", "## Weakened entrypoints", ""]
         for w in diff.weakened_entrypoints:
-            lines.append(f"- `{w['id']}` — {w['change']}")
+            lines.append(f"- {code(w['id'])} — {prose(w['change'])}")
     return "\n".join(lines) + "\n"
 
 
