@@ -685,6 +685,8 @@ class _NoCredential:
                 _call_name(node) == "request.authorization" or bool(IDENTITY_TOKEN.fullmatch(_call_name(node))))
         held = container.split(".")[-1].lower()
         name = _str(key) or (_call_name(key) if isinstance(key, (ast.Name, ast.Attribute)) else "")
+        if isinstance(key, ast.Constant) and isinstance(key.value, bytes):  # ASGI scope headers
+            name = key.value.decode("latin-1")
         if not name or _NOT_CREDENTIAL.search(name):
             return False
         return held == "cookies" or (held == "session" and _str(key) is not None) or (

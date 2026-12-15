@@ -29,7 +29,7 @@ from .extract_js import (
     extract_js,
 )
 from .extract_js import _Project as _JsProject
-from .extract_py import PyModule, _body_code, _call_name, _kw, _PyBuilder, _PyProject, _str
+from .extract_py import PyModule, _body_checks, _body_code, _call_name, _kw, _PyBuilder, _PyProject, _str
 from .files import FileSet, guard, is_test_path
 from .model import Entrypoint, Location, McpServer
 from .signals import (
@@ -39,6 +39,7 @@ from .signals import (
     PRIVILEGED_CREDENTIAL,
     SENSITIVE_MODEL,
     BodyAnalysis,
+    name_words,
     summarize_authz,
 )
 
@@ -132,6 +133,7 @@ _PY_LOW_LEVEL = ((re.compile(r"\bStreamableHTTPSessionManager\s*\("), "streamabl
                  (re.compile(r"\bstdio_server\s*\("), "stdio"))
 _PY_RUNS = {"run", "run_async", "run_stdio_async", "streamable_http_app", "http_app", "sse_app", "run_streamable_http_async", "run_sse_async",
             "run_http_async"}
+_AUTH_MIDDLEWARE_WORDS = {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}
 _JS_ASSIGNMENT = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
 
@@ -704,6 +706,7 @@ class _Py:
         self.servers: Dict[Tuple[str, str], McpServer] = {}
         self.calls: Dict[Tuple[str, str], Tuple[PyModule, ast.Call]] = {}
         self.unread: List[str] = []
+        self.parents: Dict[int, Dict[int, ast.AST]] = {}  # module -> its syntax tree, upwards
         self.factories: Dict[Tuple[str, str], str] = {}  # function that makes a server -> key of that server
         self.local: Dict[int, Dict[str, Optional[McpServer]]] = {}  # function -> servers in scope; None for one that is passed in
 
@@ -854,23 +857,25 @@ class _Py:
             srv.auth = "not-applicable"
             srv.origin_validation = "not-applicable"
             return
-        auth_node = _kw(call, "token_verifier") or _kw(call, "auth") or _kw(call, "auth_server_provider")
-        if auth_node is not None and not (isinstance(auth_node, ast.Constant) and auth_node.value is None):
+        auth_mod, auth_node = mod, _kw(call, "token_verifier") or _kw(call, "auth") or _kw(call, "auth_server_provider")
+        if auth_node is None or (isinstance(auth_node, ast.Constant) and auth_node.value is None):
+            auth_mod, auth_node = self._assigned_auth(srv) or (mod, None)
+        if auth_node is not None:
             srv.auth = "enforced"
             srv.auth_line = auth_node.lineno
             verifier_src = ""
             target = _call_name(auth_node) if isinstance(auth_node, ast.Call) else ""
-            klass = mod.classes.get(target.split(".")[-1]) if target else None
+            klass = auth_mod.classes.get(target.split(".")[-1]) if target else None
             if klass is not None:
-                verifier_src = mod.seg(klass)
+                verifier_src = auth_mod.seg(klass)
             srv.audience_validated = bool(
-                re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src)
+                re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
                 or re.search(r"\baudience\s*=|['\"]aud['\"]|check_resource_allowed\s*\(", verifier_src)
             )
             srv.evidence.append("token verification configured")
         elif srv.transport in ("streamable-http", "sse"):
-            srv.auth = "none"
-            srv.evidence.append("no token_verifier/auth configured")
+            srv.auth, evidence = self._middleware_auth(srv, var, mod, runs)
+            srv.evidence += evidence or ["no token_verifier/auth configured"]
         sec = _kw(call, "transport_security")
         sec_src = mod.seg(sec) if sec is not None else ""
         if re.search(r"enable_dns_rebinding_protection\s*=\s*False", sec_src):
@@ -882,6 +887,111 @@ class _Py:
         else:
             srv.origin_validation = "unknown"
             srv.evidence.append("no transport_security; recent MCP Python SDKs protect localhost hosts by default")
+
+    def _assigned_auth(self, srv: McpServer) -> Optional[Tuple[PyModule, ast.AST]]:
+        """The value of ``mcp.auth = JWTVerifier(...)``."""
+        for mod in self.p.modules.values():
+            for node in ast.walk(mod.tree) if mod.tree is not None and ".auth" in mod.src else ():
+                if isinstance(node, ast.Assign) and not (isinstance(node.value, ast.Constant) and node.value.value is None):
+                    for t in node.targets:
+                        if isinstance(t, ast.Attribute) and t.attr == "auth" and self._server_of(mod, _call_name(t.value)) is srv:
+                            return mod, node.value
+        return None
+
+    def _middleware_auth(self, srv: McpServer, var: str, mod: PyModule, runs: Sequence[Tuple[str, PyModule, ast.Call]]) -> Tuple[str, List[str]]:
+        """(authentication, evidence) of the HTTP middleware around a server: that of its least protected way in."""
+        own = self._middleware_on(mod, var.rpartition(":")[2], set())
+        results = []
+        for method, rmod, node in runs:
+            if "stdio" in method or (method in ("run", "run_async") and self._transport(
+                    rmod, _kw(node, "transport") or (node.args[0] if node.args else None)) == "stdio"):
+                continue
+            verdict, evidence = "none", []
+            for authn, ev in own + self._middleware_around(rmod, node, set()):
+                if authn == "enforced" or (authn == "unknown" and verdict == "none"):
+                    verdict, evidence = authn, [ev]
+            results.append((verdict, evidence))
+        return min(results, key=lambda r: ("none", "unknown", "enforced").index(r[0]), default=("none", []))
+
+    def _middleware_around(self, mod: PyModule, node: ast.AST, seen: Set[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """Verdicts on the middleware that a request passes before it gets to the ASGI application ``node``: middleware
+        it is made with, wrappers, and the applications it is assigned to or mounted in."""
+        if id(mod) not in self.parents:
+            self.parents[id(mod)] = {id(c): n for n in ast.walk(mod.tree) for c in ast.iter_child_nodes(n)}  # type: ignore[arg-type]
+        parents = self.parents[id(mod)]
+        out = self._middleware_list(mod, _kw(node, "middleware")) if isinstance(node, ast.Call) else []
+        child, parent = node, parents.get(id(node))
+        while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            if isinstance(parent, ast.Call) and child is not parent.func:
+                name = _call_name(parent)
+                last = name.split(".")[-1]
+                if last == "mount" and "." in name:
+                    return out + self._middleware_on(mod, name.rpartition(".")[0], seen)
+                out += self._middleware_list(mod, _kw(parent, "middleware"))
+                if last not in ("Mount", "Host", "Starlette", "FastAPI", "Router") and (parent.args and child is parent.args[0] or isinstance(child, ast.keyword)):
+                    out += self._middleware_verdict(mod, parent.func)
+            elif isinstance(parent, (ast.Assign, ast.AnnAssign)):
+                for t in parent.targets if isinstance(parent, ast.Assign) else [parent.target]:
+                    out += self._middleware_on(mod, _call_name(t), seen)
+            child, parent = parent, parents.get(id(parent))
+        return out
+
+    def _middleware_on(self, mod: PyModule, var: str, seen: Set[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """Verdicts on the middleware added to the application ``var``, here or where it is imported or mounted."""
+        home, local = self.p.resolve_symbol(mod, var)
+        key = (home.path, local) if home and local else (mod.path, var)
+        if not var or key in seen or len(seen) > 8:
+            return []
+        seen.add(key)
+        out: List[Tuple[str, str]] = []
+        for m in self.p.modules.values():
+            names = {var} if m is mod else {n for n in m.imports if n.split(".")[0] in m.imports and self.p.resolve_symbol(m, n) == (home, local)} if home else set()
+            for node in ast.walk(m.tree) if m.tree is not None and names else ():
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_middleware" and node.args:
+                    if _call_name(node.func.value) in names:
+                        out += self._middleware_verdict(m, node.args[0])
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for d in node.decorator_list:
+                        if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "middleware" and _call_name(d.func.value) in names:
+                            out += self._function_verdict(m, node, node.name)
+                elif isinstance(node, ast.Call):
+                    for arg in list(node.args) + [k.value for k in node.keywords]:
+                        if isinstance(arg, (ast.Name, ast.Attribute)) and _call_name(arg) in names:
+                            out += self._middleware_around(m, arg, seen)
+        return out
+
+    def _middleware_list(self, mod: PyModule, node: Optional[ast.AST]) -> List[Tuple[str, str]]:
+        """``[Middleware(BearerAuth, ...), ...]``, or the name of such a list."""
+        if isinstance(node, ast.Name):
+            found = next((n.value for n in ast.walk(mod.tree) if isinstance(n, ast.Assign) and any(_call_name(t) == node.id for t in n.targets)), None)  # type: ignore[arg-type]
+            home, local = (mod, node.id) if found is not None else self.p.resolve_symbol(mod, node.id)
+            node = found if found is not None else home.values.get(local) if home and local else None
+            mod = home or mod
+        out: List[Tuple[str, str]] = []
+        for e in node.elts if isinstance(node, (ast.List, ast.Tuple)) else []:
+            wrapped = isinstance(e, ast.Call) and _call_name(e).split(".")[-1] == "Middleware" and e.args
+            out += self._middleware_verdict(mod, e.args[0] if wrapped else e)  # type: ignore[attr-defined]
+        return out
+
+    def _middleware_verdict(self, mod: PyModule, node: ast.AST) -> List[Tuple[str, str]]:
+        """What a middleware class or function does; its name counts only when the scan does not have its code."""
+        name = _call_name(node)
+        fmod, fn = self.p.resolve_func(mod, name)
+        for method in ("dispatch", "__call__", "on_request", "on_message", "on_call_tool"):
+            if fn is None:
+                fmod, fn = self.p.resolve_func(mod, f"{name}.{method}")
+        if fmod is not None and fn is not None:
+            return self._function_verdict(fmod, fn, name)
+        if set(name_words(name.split(".")[-1])) & _AUTH_MIDDLEWARE_WORDS:
+            return [("unknown", f"HTTP middleware {name} may authenticate ({mod.path}:{node.lineno})")]  # type: ignore[attr-defined]
+        return []
+
+    def _function_verdict(self, mod: PyModule, fn: ast.AST, label: str) -> List[Tuple[str, str]]:
+        found = [(authn, ev[0]) for authn, _, ev in _body_checks(self.p, mod, fn, f"HTTP middleware {label}")]
+        code, _ = _body_code(mod, fn)
+        if not found and re.search(r"\b401\b|HTTP_401", code):
+            found = [("unknown", f"HTTP middleware {label} may authenticate ({mod.path}:{fn.lineno})")]  # type: ignore[attr-defined]
+        return found
 
     def _only_server(self) -> Optional[McpServer]:
         return next(iter(self.servers.values())) if len(self.servers) == 1 else None
