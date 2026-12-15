@@ -5,7 +5,7 @@ pydantic>=2.7
 email-validator>=2.1
 python-multipart>=0.0.9
 pyjwt>=2.8
-python-jose==3.3.0
+python-jose==3.5.0
 passlib>=1.7.4
 requests>=2.32
 boto3>=1.35
