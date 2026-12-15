@@ -958,27 +958,36 @@ def _web_routes(p: _PyProject, b: "_PyBuilder") -> None:
 class _Hooks:
     """What runs before every request of an application (``app``) or of one blueprint (``own``)."""
 
-    app: Dict[_Router, List[Tuple[PyModule, ast.AST]]] = field(default_factory=dict)
-    own: Dict[_Router, List[Tuple[PyModule, ast.AST]]] = field(default_factory=dict)
+    app: Dict[_Router, List["_Hook"]] = field(default_factory=dict)
+    own: Dict[_Router, List["_Hook"]] = field(default_factory=dict)
     middleware: Dict[_Router, List[str]] = field(default_factory=dict)  # evidence that HTTP middleware may authenticate
 
 
+@dataclass
+class _Hook:
+    """A function registered with ``before_request``, and the decorators that wrapped it before that."""
+
+    mod: PyModule
+    fn: Optional[ast.AST]
+    decorators: List[Tuple[PyModule, ast.AST]] = field(default_factory=list)
+
+
 def _module_hooks(p: _PyProject, mod: PyModule, hooks: _Hooks) -> None:
-    def add(call: str, owner_mod: PyModule, fn: ast.AST) -> None:
+    def add(call: str, hook: _Hook) -> None:
         var, _, kind = call.rpartition(".")
         m, local = p.resolve_symbol(mod, var)
         key = (m.path, local) if m and local else (mod.path, var)
         ctor = m.objects.get(local, ("",))[0] if m and local else ""
         # `current_app` hooks and unknown receivers belong to the application of this module.
         target = hooks.app if kind == "before_app_request" or ctor in ("Flask", "Quart") or var == "app" else hooks.own
-        target.setdefault(key, []).append((owner_mod, fn))
+        target.setdefault(key, []).append(hook)
 
     for node in ast.walk(mod.tree):  # type: ignore[arg-type]
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for d in node.decorator_list:
+            for i, d in enumerate(node.decorator_list):
                 name = _call_name(d)
                 if name.endswith((".before_request", ".before_app_request")):
-                    add(name, mod, node)
+                    add(name, _Hook(mod, node, [(mod, below) for below in node.decorator_list[i + 1:]]))
                 elif name.endswith(".middleware") and isinstance(d, ast.Call) and d.args and _str(d.args[0]) == "http":
                     code, off = _body_code(mod, node)
                     body = analyze_body(code, "python", id_params=[], identity_vars=[], line_offset=off, config=p.config)
@@ -987,15 +996,27 @@ def _module_hooks(p: _PyProject, mod: PyModule, hooks: _Hooks) -> None:
                             f"HTTP middleware {node.name} may authenticate ({mod.path}:{node.lineno})")
         elif isinstance(node, ast.Call) and node.args:
             name = _call_name(node)
-            if name.endswith((".before_request", ".before_app_request")) and not isinstance(node.args[0], ast.Call):
-                fmod, fn = p.resolve_func(mod, _call_name(node.args[0]))
+            if name.endswith((".before_request", ".before_app_request")):
+                wrappers, target = _unwrap(mod, node.args[0])
+                fmod, fn = p.resolve_func(mod, _call_name(target))
                 if fmod is not None and fn is not None:
-                    add(name, fmod, fn)
+                    add(name, _Hook(fmod, fn, wrappers + [(fmod, d) for d in fn.decorator_list]))  # type: ignore[attr-defined]
+                elif wrappers:
+                    add(name, _Hook(mod, None, wrappers))
             elif name.endswith(".add_middleware"):
                 klass = _call_name(node.args[0])
                 if set(name_words(klass)) & {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}:
                     hooks.middleware.setdefault((mod.path, name.rpartition(".")[0]), []).append(
                         f"HTTP middleware {klass} may authenticate ({mod.path}:{node.lineno})")
+
+
+def _unwrap(mod: PyModule, node: ast.AST) -> Tuple[List[Tuple[PyModule, ast.AST]], ast.AST]:
+    """The decorators applied as calls in ``login_required(limit(5)(view))``, and what they wrap."""
+    wrappers: List[Tuple[PyModule, ast.AST]] = []
+    while isinstance(node, ast.Call) and not _call_name(node).endswith(".as_view") and node.args:
+        wrappers.append((mod, node.func))
+        node = node.args[0]
+    return wrappers, node
 
 
 @dataclass
@@ -1063,10 +1084,7 @@ def _call_registrations(web: _Web, mod: PyModule, call: ast.Call, var: str, verb
         view = _kw(call, "endpoint" if verb == "add_api_route" else "view_func") or (call.args[at] if len(call.args) > at else None)
     if view is None or not paths:
         return
-    applied: List[Tuple[PyModule, ast.AST]] = []
-    while isinstance(view, ast.Call) and not _call_name(view).endswith(".as_view") and view.args:
-        applied.append((mod, view.func))
-        view = view.args[0]
+    applied, view = _unwrap(mod, view)
     name = _call_name(view)
     name = name[: -len(".as_view")] if name.endswith(".as_view") else name
     cmod, local = web.p.resolve_symbol(mod, name)
@@ -1136,7 +1154,7 @@ def _emit_routes(web: _Web, reg: _Registration) -> None:
                 _emit_web(web, reg, method, path, inherited + own_deps, before, resolved, maybe)
 
 
-def _emit_web(web: _Web, reg: _Registration, method: str, path: str, router_deps: List[_Dep], hooks: List[Tuple[PyModule, ast.AST]],
+def _emit_web(web: _Web, reg: _Registration, method: str, path: str, router_deps: List[_Dep], hooks: List[_Hook],
               resolved: bool, maybe: Sequence[str]) -> None:
     p, b, mod, fn, deco, kind = web.p, web.b, reg.fn_mod, reg.fn, reg.call, reg.kind
     info = _DepInfo()
@@ -1163,9 +1181,13 @@ def _emit_web(web: _Web, reg: _Registration, method: str, path: str, router_deps
         label = _decorator_label(dmod, d)
         info.names.append(label)
         _merge_dep(info, *_classify_dep(p, dmod, label, decorator=True))
-    for hmod, hook in hooks:
-        for verdict in _body_checks(p, hmod, hook, f"before_request {hook.name}"):  # type: ignore[attr-defined]
+    for hook in hooks:
+        label = f"before_request {getattr(hook.fn, 'name', '(lambda)')}"
+        for verdict in _body_checks(p, hook.mod, hook.fn, label) if hook.fn is not None else []:
             _merge_dep(info, *verdict)
+        for dmod, d in hook.decorators:
+            a, z, ev = _classify_dep(p, dmod, _decorator_label(dmod, d), decorator=True)
+            _merge_dep(info, a, z, [f"{label}: {e}" for e in ev])
     for evidence in maybe:
         _merge_dep(info, "unknown", "none", [evidence])
 

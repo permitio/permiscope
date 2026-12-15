@@ -293,6 +293,18 @@ class FlaskChecks(unittest.TestCase):
         own = guard.replace("before_app_request", "before_request")
         self.assertEqual("none", authn_of({"app.py": with_guard, "routes.py": routes, "guards.py": own})["/users/<int:id>"])
 
+    def test_decorators_of_a_hook(self):
+        head = "from flask import Blueprint, Flask\nfrom flask_login import login_required\napp = Flask(__name__)\nbp = Blueprint('b', __name__)\n"
+        tail = "app.register_blueprint(bp)\n" + self.ROUTE.format(var="bp", under="")
+        hook = "def before():\n    \"\"\"Protect every endpoint.\"\"\"\n"
+        for source, want in (
+                ("@bp.before_request\n@login_required\n" + hook, "enforced"), ("@login_required\n@bp.before_request\n" + hook, "none"),
+                ("@bp.before_request\n@cache.cached(60)\n" + hook, "none"), ("bp.before_request(login_required(lambda: None))\n", "enforced"),
+                ("@login_required\n" + hook + "bp.before_request(before)\n", "enforced"), (hook + "bp.before_request(timed(before))\n", "none"),
+                ("@app.before_request\n@login_required\n" + hook, "enforced")):
+            with self.subTest(source=source):
+                self.assertEqual(want, authn_of({"app.py": head + source + tail})["/users/<int:id>"])
+
     def test_methods_as_a_string_or_a_constant(self):
         tmp = write_tree(temp_dir("psc-py-"), {"app.py": (
             "from flask import Flask\napp = Flask(__name__)\nM = ['DELETE', 'PUT']\n"
