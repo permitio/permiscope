@@ -1849,7 +1849,10 @@ class HooksOnAPath(unittest.TestCase):
     def test_express_middleware_that_checks_some_paths(self):
         app = ("const app = require('express')();\napp.use((req, res, next) => {\n  if (%sreq.headers['x-api-key'] !== process.env.API_KEY) return res.sendStatus(401);\n  next();\n});\n"
                "app.post('/orders', async (req, res) => { await prisma.order.create({ data: { a: 1 } }); res.end(); });\n")
-        authn = lambda condition: [e.authn for e in scan_files({"app.js": app % condition}).entrypoints]
+
+        def authn(condition):
+            return [e.authn for e in scan_files({"app.js": app % condition}).entrypoints]
+
         self.assertEqual(["enforced"], authn(""))
         self.assertNotEqual(["enforced"], authn("req.path.startsWith('/admin') && "))
 
