@@ -10,6 +10,7 @@ The repository was recreated on 2026-12-14 and is still internal, with no tag or
 
 - **Name clash.** An unrelated project ("Permiscope", a governance sidecar) owns `permiscope` on PyPI (since 2026-12-01) and on npm (since 2026-02-02). Our PyPI distribution is `permit-permiscope`; the command it installs is still `permiscope`. Nothing here publishes to npm: `npx skills add` installs the skill from GitHub.
 - **Rechecked:** Anthropic's portal steps and private-repository rules, OpenAI's skills-only package rules, and Cursor's manual review queue still match what is written below.
+- **Anthropic validator, run 2026-12-15 on `main` @ 7256ead from a personal (unverified) claude.ai org:** one blocking issue, because the directory takes scripts (`permiscope.py` and the engine) only from a **Verified organization**. Submit from a Verified Permit.io org. It also flagged as "will be refused" the engine's own detection patterns: example hosts and `${ENV}` strings in `redact.py`, `rules/authn.py`, and `rules/tokens.py`, and `rules/authz.py` read as an image. These are false positives from a scanner that contains attack patterns; appeal them with that explanation. Warnings about download-and-run text and credential names in `references/*.md` don't block a first version. The missing icon is fixed by `.claude-plugin/icon.png`.
 - **The site is live** at `https://permiscope.permit.io`, so every manifest's `homepage`, the Codex `websiteURL`, and the Codex `privacyPolicyURL` point at it now.
 
 
