@@ -327,6 +327,44 @@ class DiffAgainstGit(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual((1, 2), (data["below_minimum"], len(data["new_findings"])))
 
+    def test_cli_compares_with_the_merge_base_of_a_branch_that_is_behind(self):
+        from tests.test_cli import git, run_cli
+        tmp = write_tree(temp_dir("psc-diff-"), {**HEAD_APP, ".permiscope.json": '{"public_paths": ["/health"]}'})
+        git(tmp, "init", "-q", "-b", "trunk")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        git(tmp, "switch", "-q", "-c", "feature")
+        write_tree(tmp, {"README.md": "hi\n"})
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "docs")
+        git(tmp, "switch", "-q", "trunk")
+        write_tree(tmp, {**BASE_APP, ".permiscope.json": "{}"})
+        git(tmp, "commit", "-q", "-am", "fix the routes and drop a setting")
+        git(tmp, "switch", "-q", "feature")
+        code, out, err = run_cli("diff", str(tmp), "--base", "trunk", "--fail-on", "low")
+        self.assertEqual((0, ""), (code, err), out)
+        self.assertIn("New findings: 0\n", out)
+        self.assertIn("Weakened entrypoints: 0\n", out, "the settings come from the merge base too")
+        write_tree(tmp, {"src/more.js": HEAD_APP["src/app.js"]})
+        self.assertEqual(1, run_cli("diff", str(tmp), "--base", "trunk", "--fail-on", "high")[0],
+                         "what the branch itself adds is still new")
+
+    def test_cli_compares_with_the_ref_itself_when_there_is_no_merge_base(self):
+        from tests.test_cli import git, run_cli
+        tmp = write_tree(temp_dir("psc-diff-"), BASE_APP)
+        git(tmp, "init", "-q", "-b", "trunk")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        git(tmp, "switch", "-q", "--orphan", "other")
+        write_tree(tmp, HEAD_APP)
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "unrelated history")
+        code, out, err = run_cli("diff", str(tmp), "--base", "trunk", "--fail-on", "high")
+        self.assertEqual(1, code)
+        self.assertIn("New findings: 3", out)
+        self.assertIn("no merge base of trunk and HEAD", err)
+        self.assertEqual("", run_cli("diff", str(tmp), "--base", "trunk", "-q")[2])
+
     def test_unknown_base_ref_is_a_usage_error(self):
         from tests.test_cli import run_cli
         tmp, _ = _commit_pair(BASE_APP, HEAD_APP)

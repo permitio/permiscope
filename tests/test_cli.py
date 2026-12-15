@@ -513,6 +513,54 @@ class Commands(unittest.TestCase):
         self.assertEqual((0, ""), (proc.returncode, proc.stderr))
         self.assertNotIn(literal, proc.stdout)
 
+    def test_verdicts_change_the_posture_of_the_areas_they_cover(self):
+        tmp = write_tree(temp_dir("psc-cli-"), {
+            "package.json": '{"dependencies":{"express":"4.18.2","jsonwebtoken":"9.0.2"}}',
+            "auth.js": ("const jwt = require('jsonwebtoken');\nmodule.exports = (req, res, next) => {\n"
+                        "  try { req.user = jwt.verify(req.headers.authorization, process.env.PUBLIC, "
+                        "{ algorithms: ['RS256'], audience: 'a', issuer: 'b' }); next(); }\n"
+                        "  catch { res.sendStatus(401); }\n};\n"),
+            "server.js": ("const express = require('express');\nconst requireAuth = require('./auth');\nconst app = express();\n"
+                          "app.use(requireAuth);\napp.get('/invoices/:id', async (req, res) => {\n"
+                          "  res.json(await prisma.invoice.findUnique({ where: { id: req.params.id } }));\n});\n")})
+        saved = tmp / ".permiscope" / "scan.json"
+        self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(saved))[0])
+        found = json.loads(saved.read_text(encoding="utf-8"))["findings"]
+        self.assertEqual(["PSC-AUTHZ-001"], [f["rule_id"] for f in found if f["severity"] in ("critical", "high")])
+        bola = next(f["fingerprint"] for f in found if f["rule_id"] == "PSC-AUTHZ-001")
+
+        def posture(*args, verdict=None):
+            if verdict:
+                path = tmp / ".permiscope" / "verdicts.json"
+                path.write_text(json.dumps({"verdicts": [{"fingerprint": bola, **verdict}]}), encoding="utf-8")
+                args += ("--verdicts", str(path))
+            code, out, err = run_cli(*args, "--format", "json")
+            self.assertEqual(0, code, err)
+            return {p["area"]: p["rating"] for p in json.loads(out)["posture"]}
+
+        dismissed, confirmed = {"verdict": "dismissed", "probability": 0.05}, {"verdict": "confirmed", "probability": 0.95}
+        for command in (("scan", str(tmp)), ("report", str(saved))):
+            with self.subTest(command=command[0]):
+                before = posture(*command)
+                self.assertEqual("at-risk", before["authorization"])
+                self.assertEqual({**before, "authorization": "needs-attention"}, posture(*command, verdict=dismissed))
+                self.assertEqual(before, posture(*command, verdict=confirmed))
+                # A filter hides findings from the report, not from the posture.
+                for extra in (("--rule", "mcp"), ("--min-severity", "critical"), ("--min-probability", "0.99")):
+                    self.assertEqual(before, posture(*command, *extra), extra)
+                    self.assertEqual(before, posture(*command, *extra, verdict=confirmed), extra)
+                    self.assertEqual("needs-attention", posture(*command, *extra, verdict=dismissed)["authorization"], extra)
+
+    def test_limit_must_be_at_least_one(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        for command in (("scan", str(tmp)), ("goldfish", str(tmp)), ("report", "saved.json")):
+            for value in ("0", "-1", "two"):
+                with self.subTest(command=command[0], value=value):
+                    code, out, err = run_cli(*command, "--limit", value)
+                    self.assertEqual((2, ""), (code, out))
+                    self.assertIn("a whole number of 1 or more", err)
+        self.assertEqual(0, run_cli("scan", str(tmp), "--limit", "1")[0])
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.

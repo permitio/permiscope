@@ -14,7 +14,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Set
 
 from . import __version__, outfile
 from .config import CONFIG_FILENAME, Config, ConfigError, load_config, parse_config
@@ -320,6 +320,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         config = config.without_project_settings()
     files = FileSet.from_directory(root, config)
     result = engine.scan(root, config=config, fileset=files, baseline=baseline, suppress=not args.no_suppress)
+    _apply_review(result, verdicts, args)
     if args.changed_since:
         changed = changed_files(root, args.changed_since)
         if changed is None:
@@ -339,7 +340,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             f"inconclusive={g.summary.get('inconclusive', 0)} "
             "(see `permiscope goldfish` for isolated briefs)."
         )
-    _apply_review(result, verdicts, args)
+    _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
@@ -485,8 +486,9 @@ def cmd_report(args: argparse.Namespace) -> int:
     result = _load_scan_json(args.scan_json)
     if result is None:
         return EXIT_USAGE
-    _apply_filters(result, selectors, args.min_severity)
     _apply_review(result, verdicts, args)
+    _apply_filters(result, selectors, args.min_severity)
+    _apply_min_probability(result, args.min_probability)
     _deliver(result, args, html_opts)
     return _gate(result.open_findings(), args.fail_on, args.min_confidence)
 
@@ -528,8 +530,9 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
             return EXIT_USAGE
     else:
         result = engine.scan(root, config=config, fileset=files)
-    _apply_filters(result, selectors, None)
     _apply_review(result, {}, args)
+    _apply_filters(result, selectors, None)
+    _apply_min_probability(result, args.min_probability)
 
     report = goldfish.review(
         result, files, limit=args.limit, min_severity=args.min_severity, apply=args.apply,
@@ -674,7 +677,8 @@ def _load_review(args: argparse.Namespace) -> Optional[dict]:
 
 
 def _apply_review(result: ScanResult, verdicts: dict, args: argparse.Namespace) -> None:
-    """Score findings from older scan JSON, attach review verdicts, then apply ``--min-probability``."""
+    """Score findings from older scan JSON, then attach review verdicts and rate the areas they cover again. Runs before
+    any filter, because the posture reflects every finding."""
     from . import probability
     from .verdicts import apply_verdicts
 
@@ -689,7 +693,17 @@ def _apply_review(result: ScanResult, verdicts: dict, args: argparse.Namespace) 
         if stray:
             _info(args, f"note: {len(stray)} verdict(s) match no finding in this scan (fixed, filtered out, or "
                         f"from another scan): {', '.join(stray[:3])}{' …' if len(stray) > 3 else ''}")
-    _apply_min_probability(result, args.min_probability)
+        _rate_again(result, {"agentic" if f.category == "mcp" else f.category
+                             for f in result.findings if f.fingerprint in verdicts})
+
+
+def _rate_again(result: ScanResult, areas: Set[str]) -> None:
+    """Only these areas: a saved scan may have been filtered, and then knows too little about the others."""
+    from .assess import posture
+
+    rated = {p.area: p for p in posture(findings=result.findings, entrypoints=result.entrypoints, coverage=result.coverage,
+                                        inventory=result.inventory, signals=result.signals)}
+    result.posture = [rated.get(p.area, p) if p.area in areas else p for p in result.posture]
 
 
 def _apply_min_probability(result: ScanResult, minimum: Optional[float]) -> None:
