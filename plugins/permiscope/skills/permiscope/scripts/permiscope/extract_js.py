@@ -2395,10 +2395,10 @@ def _next_path(segment_path: str) -> str:
     return "/" + "/".join(parts)
 
 
-def _next_root(path: str) -> Optional[str]:
-    """Directory of the Next.js app that serves ``path`` ("" or "apps/web/")."""
-    m = re.match(r"((?:.*?/)?)(?:src/)?(?:app|pages)/", path)
-    return m.group(1) if m else None
+def _next_roots(path: str) -> List[str]:
+    """Directories that may be the Next.js app that serves ``path`` ("" or "apps/web/"), outermost first. A folder called
+    ``app`` can also be a package, or a part of a URL."""
+    return [re.sub(r"(?:^|(?<=/))src/$", "", path[: m.start()]) for m in re.finditer(r"(?:(?<=/)|^)(?:app|pages)/", path)]
 
 
 _MAX_WILDCARDS = 4
@@ -2619,7 +2619,7 @@ def _string_items(text: str) -> Optional[List[str]]:
 
 
 def _next(p: _Project, b: _Builder) -> Optional[str]:
-    roots = {_next_root(path) for path in p.files}
+    roots = {root for path in p.files for root in _next_roots(path)}
     middlewares: Dict[str, _NextMiddleware] = {}
     for path, f in sorted(p.files.items()):
         m = _NEXT_MIDDLEWARE.match(path)
@@ -2628,14 +2628,14 @@ def _next(p: _Project, b: _Builder) -> Optional[str]:
                 middlewares.setdefault(m.group(1), _next_middleware(p, f))
     for path, f in sorted(p.files.items()):
         with guard(p.errors, path, "Next.js extraction"):
-            _next_file(p, b, path, f, middlewares.get(_next_root(path) or ""))
+            _next_file(p, b, path, f, next((middlewares[root] for root in _next_roots(path) if root in middlewares), None))
     return next((mw.file for _, mw in sorted(middlewares.items()) if mw.auth == "enforced"), None)
 
 
 def _next_file(p: _Project, b: _Builder, path: str, f: JsFile, middleware: Optional[_NextMiddleware]) -> None:
     route = _NEXT_ROUTE.search(path)
     page = _NEXT_PAGES_API.search(path) if not route else None
-    if route and "/pages/" not in "/" + path:
+    if route and "/pages/" not in "/" + path[: route.start() + 1]:
         _next_route_handlers(p, b, path, f, _next_path(route.group(1)), middleware)
     elif page:
         _next_api_page(p, b, path, f, _next_path(re.sub(r"/index$", "", page.group(1))), middleware)

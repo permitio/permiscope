@@ -1300,5 +1300,36 @@ class Robustness(_Base):
         self.assertEqual("enforced", eps["POST /items/b"].authn)
 
 
+GATE = "exports.gate = (req, res, next) => { if (!req.user) return res.status(401).end(); next(); };\n"
+
+
+class NextLayouts(unittest.TestCase):
+    """Which middleware and which URL belong to a route file."""
+
+    MIDDLEWARE = NextMiddleware.COOKIE
+    ROUTE = NextMiddleware.ROUTE
+
+    def authn(self, *paths):
+        return {e.file: (e.path, e.authn) for e in entrypoints({path: self.MIDDLEWARE if "middleware" in path else self.ROUTE for path in paths})}
+
+    def test_where_the_app_is(self):
+        for top, root in (("src/", "src/"), ("", ""), ("apps/web/src/", "apps/web/src/"), ("apps/app/", "apps/app/"), ("frontend/app/src/", "frontend/app/src/")):
+            with self.subTest(top=top):
+                route = f"{root}app/api/notes/route.ts"
+                self.assertEqual("enforced", self.authn(f"{top}middleware.ts", route)[route][1])
+        page = {"src/middleware.ts": self.MIDDLEWARE, "src/pages/api/a.ts": "export default async function handler(req, res) { res.end(); }\n"}
+        self.assertEqual(["enforced"], [e.authn for e in entrypoints(page)])
+
+    def test_a_url_with_a_segment_called_app_or_pages(self):
+        got = self.authn("middleware.ts", "app/api/app/route.ts", "app/api/pages/[id]/route.ts", "src/app/api/pages/route.ts")
+        self.assertEqual({"app/api/app/route.ts": ("/api/app", "enforced"), "app/api/pages/[id]/route.ts": ("/api/pages/:id", "enforced"),
+                          "src/app/api/pages/route.ts": ("/api/pages", "enforced")}, got)
+        self.assertEqual({}, self.authn("pages/app/x/route.ts"))
+
+    def test_the_middleware_of_another_app(self):
+        route = "apps/web/app/api/notes/route.ts"
+        self.assertEqual("none", self.authn("apps/admin/middleware.ts", "apps/admin/app/api/a/route.ts", route)[route][1])
+
+
 if __name__ == "__main__":
     unittest.main()
