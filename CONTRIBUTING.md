@@ -27,12 +27,14 @@ The engine uses only the Python ≥ 3.9 standard library, so there is nothing to
 
 The linters and build tools are the `dev` group in `pyproject.toml`, with versions and hashes in `uv.lock`. `make` runs them through [uv](https://docs.astral.sh/uv/) or pipx, whichever you have. After changing the group, run `uv lock` with uv 0.12.19 or later.
 
+The type checker runs with every rule at error. `[[tool.ty.overrides]]` in `pyproject.toml` lists the files that broke a rule before it was added: when you fix a file, remove its line, and add none.
+
 | Command | What it does |
 |---|---|
 | `make test` | Unit tests |
 | `make coverage` | Unit tests with line coverage, least-covered engine modules first (needs uv or pipx) |
 | `make eval` | Recall and precision on `examples/`; fails below 90% recall, below 80% precision, or on any finding in a secure app |
-| `make lint` | Every hook in `.pre-commit-config.yaml` on every file: file hygiene, ruff, typos, actionlint, zizmor, gitleaks, `uv lock --check`, and the Agent Skills validator (needs uv or pipx) |
+| `make lint` | Every hook in `.pre-commit-config.yaml` on every file: file hygiene, ruff, ty (types), typos, actionlint, zizmor, gitleaks, `uv lock --check`, and the Agent Skills validator (needs uv or pipx) |
 | `make hooks` | Run those hooks before each of your commits (they need uv 0.12.19 or later) |
 | `make docs` | Regenerate `docs/rules.md` and the site data (uses `python3.12`, or uv to get it) |
 | `make check` | `make lint`, `make test`, and `make eval`, plus a check that the site data is current |

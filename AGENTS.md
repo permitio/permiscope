@@ -143,6 +143,7 @@ Run `make docs` to refresh the sample on the site. Changing the CSS or JS change
 
 - Job names are required checks, so don't rename one. A new CI job goes into the `needs` of the `CI` job, with its own `permissions`, a `timeout-minutes`, and a versioned runner image.
 - Pin every action to a commit with its release in a comment, and every hook the same way with `# frozen:`. Dependabot moves both.
+- Type errors fail the `ty` hook. The `[[tool.ty.overrides]]` lists in `pyproject.toml` name the files that broke a rule before the check was added; remove a file once it passes, and add none.
 - Developer tools go in `pyproject.toml`'s `dev` group and `uv.lock` (`uv lock`), never under `plugins/`.
 - Logic longer than a few lines goes in `.github/scripts/`, in standard-library Python, with tests in `tests/test_workflows.py`. A check that found nothing to look at has to fail.
 - Build a fake credential from two strings, or list its value in `.gitleaks.toml`; CI scans every commit of a pull request.
