@@ -42,7 +42,7 @@ export function sessionCookieOptions() {
 
 /** Returns the signed-in user for the current request, or null. Call it in every handler and action. */
 export async function auth(): Promise<Session | null> {
-  const token = cookies().get(SESSION_COOKIE)?.value;
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
   const key = sessionKey();

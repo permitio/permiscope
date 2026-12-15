@@ -17,7 +17,7 @@ export interface TokenSubject {
 
 export function issueAccessToken(
   user: TokenSubject,
-  options: { audience?: string; expiresIn?: string } = {},
+  options: { audience?: string; expiresIn?: jwt.SignOptions['expiresIn'] } = {},
 ): string {
   return jwt.sign({ email: user.email, role: user.role, orgId: user.orgId }, config.jwt.secret, {
     algorithm: 'HS256',

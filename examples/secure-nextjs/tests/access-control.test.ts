@@ -14,7 +14,7 @@ vi.mock('@/lib/db', () => ({
     user: { update: vi.fn() },
   },
 }));
-vi.mock('next/headers', () => ({ cookies: () => ({ delete: vi.fn() }) }));
+vi.mock('next/headers', () => ({ cookies: async () => ({ delete: vi.fn() }) }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -59,8 +59,8 @@ describe('route handlers check the session themselves', () => {
       headers: { 'x-middleware-subrequest': 'middleware' },
     });
 
-    expect((await GET(forged, { params: { id: DOC_ID } })).status).toBe(401);
-    expect((await DELETE(forged, { params: { id: DOC_ID } })).status).toBe(401);
+    expect((await GET(forged, { params: Promise.resolve({ id: DOC_ID }) })).status).toBe(401);
+    expect((await DELETE(forged, { params: Promise.resolve({ id: DOC_ID }) })).status).toBe(401);
     expect((await LIST(new Request('http://localhost/api/documents'))).status).toBe(401);
     expect((await POST(jsonRequest('http://localhost/api/documents', { title: 'x' }))).status).toBe(401);
     expect(prisma.document.findFirst).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe('documents are scoped to the caller workspace', () => {
   it("returns 404 for another workspace's document", async () => {
     vi.mocked(prisma.document.findFirst).mockResolvedValue(null);
 
-    const response = await GET(new Request(`http://localhost/api/documents/${DOC_ID}`), { params: { id: DOC_ID } });
+    const response = await GET(new Request(`http://localhost/api/documents/${DOC_ID}`), { params: Promise.resolve({ id: DOC_ID }) });
 
     expect(response.status).toBe(404);
     expect(prisma.document.findFirst).toHaveBeenCalledWith(
@@ -98,7 +98,7 @@ describe('documents are scoped to the caller workspace', () => {
   it("members cannot delete someone else's document", async () => {
     vi.mocked(prisma.document.deleteMany).mockResolvedValue({ count: 0 });
 
-    const response = await DELETE(new Request(`http://localhost/api/documents/${DOC_ID}`), { params: { id: DOC_ID } });
+    const response = await DELETE(new Request(`http://localhost/api/documents/${DOC_ID}`), { params: Promise.resolve({ id: DOC_ID }) });
 
     expect(response.status).toBe(404);
     expect(prisma.document.deleteMany).toHaveBeenCalledWith({

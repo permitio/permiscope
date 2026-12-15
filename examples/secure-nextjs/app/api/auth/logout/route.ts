@@ -13,6 +13,7 @@ export async function POST() {
   // Ends every session issued so far, not only the cookie in this browser.
   await prisma.user.update({ where: { id: session.user.id }, data: { tokenVersion: { increment: 1 } } });
   await recordAudit(session, 'auth.sign-out', session.user.id);
-  cookies().delete(SESSION_COOKIE);
+  const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE);
   return NextResponse.json({ ok: true });
 }
