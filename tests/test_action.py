@@ -49,7 +49,7 @@ class ScanStep(unittest.TestCase):
         write_tree(self.workspace, {f"{name}.py": planted for name in ("json", "posixpath", "os", "argparse", "permiscope")})
         proc, outputs = self.run_step()
         self.assertEqual(0, proc.returncode, proc.stderr)
-        self.assertEqual({"json", "sarif", "open-findings", "category"}, set(outputs))
+        self.assertEqual({"json", "sarif", "upload", "open-findings", "category"}, set(outputs))
         gate, _ = self.run_step("Gate", SCAN_JSON=outputs["json"], FAIL_ON="high", MIN_CONFIDENCE="low")
         self.assertEqual(1, gate.returncode, gate.stderr)
         self.assertFalse(marker.exists())
@@ -69,6 +69,35 @@ class ScanStep(unittest.TestCase):
             results = json.load(fh)["runs"][0]["results"]
         self.assertTrue(results)
         self.assertEqual({"svc/app.js"}, {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in results})
+
+    def test_a_directory_name_is_encoded_once_in_sarif_paths(self):
+        write_tree(self.workspace, {"my #svc/c#/app.js": APP})
+        proc, outputs = self.run_step(SCAN_PATH="my #svc")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        for key in ("sarif", "upload"):
+            with open(outputs[key], encoding="utf-8") as fh:
+                results = json.load(fh)["runs"][0]["results"]
+            self.assertEqual({"my%20%23svc/c%23/app.js"},
+                             {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in results})
+
+    def test_suppressed_findings_are_kept_in_the_sarif_output_and_left_out_of_the_upload(self):
+        marked = APP.replace("app.delete", "// permiscope-ignore -- reviewed\napp.delete")
+        write_tree(self.workspace, {"svc/app.js": marked})
+        _, outputs = self.run_step()
+        runs = {}
+        for key in ("sarif", "upload"):
+            with open(outputs[key], encoding="utf-8") as fh:
+                runs[key] = json.load(fh)["runs"][0]
+        hidden = [r for r in runs["sarif"]["results"] if "suppressions" in r]
+        self.assertTrue(hidden)
+        self.assertEqual([r for r in runs["sarif"]["results"] if "suppressions" not in r], runs["upload"]["results"])
+        self.assertTrue(runs["upload"]["results"], "open findings are still uploaded")
+        notes = [n["message"]["text"] for n in runs["upload"]["invocations"][0]["toolExecutionNotifications"]]
+        self.assertTrue(any(n.startswith(f"{len(hidden)} suppressed or baselined finding(s) are not in this file") for n in notes), notes)
+
+    def test_the_upload_step_takes_the_file_without_suppressed_findings(self):
+        step = re.search(r"- name: Upload SARIF\n(.*?)\n    - name: ", ACTION, re.S).group(1)
+        self.assertIn("sarif_file: ${{ steps.scan.outputs.upload }}", step)
 
     def test_paths_that_leave_the_workspace_or_hold_control_characters_are_rejected(self):
         write_tree(self.tmp, {"outside/app.js": APP, "outside/baseline.json": "{}"})
