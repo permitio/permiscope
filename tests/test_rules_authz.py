@@ -577,6 +577,40 @@ class AuthzRules(unittest.TestCase):
                 self.assertEqual(1, len(me(query)))
         self.assertEqual([], me("User.findById(req.user.id)", "res.json(toPublicUser(user));"))
 
+    def _exposed(self, *statements):
+        body = "".join(f"  {s}\n" for s in statements)
+        return hits(self._scan(express(f"app.get('/api/me', async (req, res) => {{\n{body}}});\n")), "PSC-AUTHZ-008")
+
+    def test_a_user_record_sent_inside_an_object(self):
+        read = "const user = await prisma.user.findUnique({ where: { id: req.user.id } });"
+        for send, reported in (("res.json(user);", True), ("res.json({ user });", True), ("res.json({ user, ok: true });", True),
+                               ("res.status(200).json({ user });", True), ("res.json({ ok: true, user });", True),
+                               ("res.json({ user: user });", True), ("return Response.json({ user });", True),
+                               ("res.json({ user: publicView(user) });", False), ("res.json({ user: { id: user.id } });", False),
+                               ("res.json({ userId });", False), ("res.json({ user: user.name });", False)):
+            with self.subTest(send=send):
+                self.assertEqual(reported, bool(self._exposed(read, send)))
+
+    def test_a_password_removed_before_the_response_is_not_claimed(self):
+        mongoose = "const user = await User.findById(req.user.id);"
+        lean, prisma = "const user = await User.findById(req.user.id).lean();", "const user = await prisma.user.findUnique({ where: { id } });"
+        for statements, removed in (
+            ((mongoose, "user.password = undefined;", "res.json(user);"), True),
+            ((prisma, "delete user.passwordHash;", "res.json({ user });"), True),
+            ((lean, "delete user.password;", "res.json(user);"), True),
+            # `delete` does not take a field out of a Mongoose document's JSON.
+            ((mongoose, "delete user.password;", "res.json(user);"), False),
+            ((mongoose, "if (hide) user.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "if (hide) {", "user.password = undefined;", "}", "res.json(user);"), False),
+            ((mongoose, "other.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "user.nickname = undefined;", "res.json(user);"), False),
+            ((mongoose, "res.json(user);", "user.password = undefined;"), False),
+        ):
+            with self.subTest(statements=statements):
+                found = self._exposed(*statements)
+                self.assertEqual(["low" if removed else "medium"], [f.confidence for f in found])
+                self.assertEqual(not removed, "so password hashes" in found[0].message)
+
     def test_cached_permission_sets_and_render_checks_are_fine(self):
         cached = {"src/perms.ts": "export async function permissionsFor(user) {\n  const key = `permissions:${user.id}`;\n"
                                   "  const hit = await redis.get(key);\n  if (hit) return JSON.parse(hit);\n"

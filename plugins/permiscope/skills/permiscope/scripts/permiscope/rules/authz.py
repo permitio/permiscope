@@ -1026,9 +1026,30 @@ def _returned(code: str, var: str) -> bool:
     v = re.escape(var)
     whole = rf"{v}\s*[,)}}]"
     return re.search(
-        rf"\b(?:json|send)\s*\(\s*(?:{whole}|\{{[^;]*?(?:[{{,]\s*{whole}|:\s*{whole}))"
+        rf"\b(?:json|send)\s*\(\s*(?:{whole}|\{{\s*{whole}|\{{[^;]*?(?:[{{,]\s*{whole}|:\s*{whole}))"
         rf"|\breturn\s+{v}\s*;?\s*$|\b(?:Response|NextResponse)\s*\.\s*json\s*\(\s*{whole}",
         code, re.M) is not None
+
+
+_REMOVES_FIELD = re.compile(r"(?<![\w$.])(delete\s+)?([\w$]+)\s*(?:\.\s*([\w$]+)|\[\s*['\"]([\w$]+)['\"]\s*\])(\s*=\s*(?:undefined|null)\b)?")
+_PASSWORD_FIELD = re.compile(r"(?i)passw|pwd|hash")
+# Reads that give a plain object. `delete` does not take a field out of the JSON of a Mongoose or Sequelize record.
+_PLAIN_RECORD = re.compile(r"findUnique|findFirst|findMany|\.\s*(?:lean|toObject)\s*\(|\bselect\s*\(")
+
+
+def _password_removed(f: Any, op: DataOp, var: str) -> str:
+    """The password field that is always taken off the record between the read and the response, if one is."""
+    read = f.lines.line_start(op.line)
+    end, blocks = js_scopes(f, read)[0][1], openers(f.skel, read, 12)
+    for m in _REMOVES_FIELD.finditer(f.code, read, end):
+        field = m.group(3) or m.group(4)
+        taken = bool(m.group(5)) or (bool(m.group(1)) and _PLAIN_RECORD.search(op.text) is not None)
+        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or openers(f.skel, m.start(), 1) != blocks[:1]:
+            continue
+        line_start = f.code.rfind("\n", 0, m.start()) + 1
+        if re.search(r"(?:^|[;{}])\s*$", f.code[line_start:m.start()]) and not _returned(f.code[read:m.start()], var):
+            return field
+    return ""
 
 
 @rule(M008)
@@ -1055,6 +1076,14 @@ def _authz_008(ctx: ScanContext) -> Iterator[Finding]:
                                  ctx.line_text(ep.file, op.line)[: ctx.line_text(ep.file, op.line).find(op.text[:12])])
             direct = re.search(r"\b(?:json|send)\s*\(\s*(?:await\s+)?" + re.escape(op.text[:20]), code)
             if not (direct or (assigned and _returned(code, assigned.group(1)))):
+                continue
+            removed = _password_removed(ctx.js_files[ep.file], op, assigned.group(1)) if assigned and not direct else ""
+            if removed:
+                yield ctx.finding(M008, ep.file, op.line,
+                                  f"`{ep.id}` returns the full `{op.model}` record after removing `{removed}`, so any other private "
+                                  "field, such as a token or a privilege flag, still reaches the client.",
+                                  confidence="low", evidence=[_op_evidence(op)], entrypoint=ep.id,
+                                  assumptions=["Assumes the record has other fields the client should not see."])
                 continue
             what = "a related user record (`include: { …: true }`)" if related else f"the full `{op.model}` record"
             yield ctx.finding(M008, ep.file, op.line,
