@@ -1707,6 +1707,8 @@ _ENTRA = re.compile(r"login\.microsoftonline\.com|@azure/msal|\bmsal\b|passport-
                     r"PublicClientApplication|\bsts\.windows\.net\b")
 _GROUPS_READ = re.compile(r"\b(?:claims|idTokenClaims|tokenClaims|payload|decoded|profile|account|token|user|jwt|idToken|id_token|"
                           r"info|principal)\s*(?:[?!]?\.\s*groups\b|\[\s*['\"]groups['\"]\s*\])|\.\s*get\s*\(\s*['\"]groups['\"]")
+# `request.user.groups.filter(...)`: Django's relation to the app's own groups. In JavaScript `.filter(` reads the claim's array.
+_DJANGO_GROUPS = re.compile(r"\s*\.\s*(?:filter|exclude|all|values|values_list|exists|first|order_by|add|remove|set|clear)\s*\(")
 _OVERAGE = re.compile(r"_claim_names|_claim_sources|\bhasgroups\b|\boverage\b|getMemberGroups|checkMemberGroups|getMemberObjects|"
                       r"transitiveMemberOf|/memberOf\b|groupMembershipClaims")
 
@@ -1714,6 +1716,7 @@ _OVERAGE = re.compile(r"_claim_names|_claim_sources|\bhasgroups\b|\boverage\b|ge
 @rule(M008)
 def _token_008(ctx: ScanContext) -> Iterator[Finding]:
     paths = ctx.paths(JS | PY | CONFIG_LANGS)
+    copied = any("django_auth_adfs" in ctx.code(p) for p in paths)
     if not any(_ENTRA.search(ctx.code(p)) for p in paths) and not any(
             "msal" in lib.name or "azure" in lib.name for lib in ctx.inventory.libraries):
         return
@@ -1721,13 +1724,17 @@ def _token_008(ctx: ScanContext) -> Iterator[Finding]:
         return
     shown = 0
     for path, line, m in ctx.grep(_GROUPS_READ, JS | PY):
+        local = path in ctx.py_modules and m.group(0).endswith("groups") and _DJANGO_GROUPS.match(ctx.code(path), m.end()) is not None
+        if local and not copied:
+            continue
         yield ctx.finding(
             M008, path, line,
             "Group membership is read from the token's `groups` claim. Microsoft Entra ID leaves that claim out when a "
             "user is in more than 200 groups (150 in SAML tokens, 6 in implicit-flow tokens) and sends an overage "
             "pointer instead, so for those users this check sees no groups: they are denied, or allowed if a missing "
             "claim is treated as unrestricted.",
-            confidence="high",
+            confidence="medium" if local else "high",
+            assumptions=["Assumes django_auth_adfs fills these Django groups from the claim at sign-in."] if local else (),
         )
         shown += 1
         if shown >= 5:

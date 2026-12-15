@@ -629,6 +629,20 @@ class GroupOverageTests(_Base):
         handled = GROUPS + "export const hasOverage = (c) => Boolean(c._claim_names?.groups);\n"
         self.assertEqual([], hits(self.scan({"src/authz.ts": handled}), "PSC-TOKEN-008"))
 
+    def test_django_groups_are_the_apps_own(self):
+        msal = {"app/mail.py": "import msal\n"}
+        for line, reported in (
+            ("request.user.groups.filter(name='finance').exists()", False), ("user.groups.values_list('name', flat=True)", False),
+            ("user.groups.all()", False), ("claims['groups']", True), ("user.groups", True), ("claims.get('groups', [])", True)):
+            with self.subTest(line=line):
+                files = {**msal, "app/views.py": f"def check(request, user, claims):\n    return {line}\n"}
+                self.assertEqual(reported, bool(hits(self.scan(files), "PSC-TOKEN-008")))
+        array = GROUPS.replace("claims.groups.includes(process.env.FINANCE_ADMINS_GROUP)", "user.groups.filter((g) => g === ADMINS).length > 0")
+        self.assertEqual(1, len(hits(self.scan({"src/authz.ts": array}), "PSC-TOKEN-008")))
+        adfs = hits(self.scan({"app/settings.py": "INSTALLED_APPS = ['django_auth_adfs']\n",
+                               "app/views.py": "def check(user):\n    return user.groups.filter(name='finance').exists()\n"}), "PSC-TOKEN-008")
+        self.assertEqual([("medium", True)], [(f.confidence, bool(f.assumptions)) for f in adfs])
+
     def test_not_entra(self):
         plain = GROUPS.replace("import { ConfidentialClientApplication } from '@azure/msal-node';\n", "")
         self.assertEqual([], hits(self.scan({"src/authz.ts": plain}), "PSC-TOKEN-008"))
