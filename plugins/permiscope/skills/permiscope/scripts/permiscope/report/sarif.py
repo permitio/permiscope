@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Dict
+from urllib.parse import quote
 
 from .. import __version__, probability
 from ..model import Finding, ScanResult
@@ -26,7 +27,7 @@ def render(result: ScanResult) -> str:
             "help": {"text": meta.remediation, "markdown": meta.remediation},
             "helpUri": HELP_URI_BASE + meta.id.lower(),
             "properties": {
-                "tags": [meta.category, meta.kind, *meta.topics],
+                "tags": list(dict.fromkeys([meta.category, meta.kind, *meta.topics])),  # the schema wants unique tags
                 "security-severity": _SEV_SCORE.get(meta.severity, "5.0"),
                 "problem.severity": meta.severity,
             },
@@ -68,7 +69,7 @@ def _result(f: Finding) -> Dict[str, Any]:
         "message": {"text": f"{f.title}: {f.message}"},
         "locations": [{
             "physicalLocation": {
-                "artifactLocation": {"uri": f.location.path},
+                "artifactLocation": {"uri": quote(f.location.path)},
                 "region": {
                     "startLine": max(1, f.location.line),
                     **({"endLine": f.location.end_line} if f.location.end_line else {}),
@@ -93,6 +94,6 @@ def _result(f: Finding) -> Dict[str, Any]:
         item["suppressions"] = [{
             "kind": kind,
             "status": "accepted",
-            "comment": f.suppression or f.status,
+            "justification": f.suppression or f.status,
         }]
     return item

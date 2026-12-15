@@ -62,6 +62,28 @@ class Formats(unittest.TestCase):
         self.assertTrue(results)
         self.assertTrue(all("partialFingerprints" in r for r in results))
 
+    def test_sarif_meets_the_schema_rules_that_code_scanning_rejects_a_file_for(self):
+        app = {**INVOICES_APP, "src/app.js": INVOICES_APP["src/app.js"].replace(
+            "app.get('/inv", "// permiscope-ignore PSC-AUTHZ-001 -- reviewed\napp.get('/inv").replace(
+            "{ id: req.params.id } });", "{ id: req.params.id } }); // permiscope-ignore PSC-AUTHZ-001 -- reviewed")}
+        run = json.loads(render(scan_files(app), "sarif"))["runs"][0]
+        for rule in run["tool"]["driver"]["rules"]:
+            tags = rule["properties"]["tags"]
+            self.assertEqual(len(set(tags)), len(tags), f"{rule['id']}: tags must be unique")
+        suppressions = [s for r in run["results"] for s in r.get("suppressions", ())]
+        self.assertEqual([{"kind": "inSource", "status": "accepted", "justification": "inline: reviewed"}], suppressions)
+
+    def test_sarif_locations_are_uri_references(self):
+        route = ("import { prisma } from '@/lib/prisma';\n"
+                 "export async function GET(req: Request, { params }: { params: { id: string } }) {\n"
+                 "  return Response.json(await prisma.order.findUnique({ where: { id: params.id } }));\n}\n")
+        result = scan_files({"package.json": '{"dependencies":{"next":"14"}}', "app/api/c#/[id]/route.ts": route,
+                             "app/api/100% é/[id]/route.ts": route, "app/api/plain-1_a/~x/route.ts": route})
+        uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                for r in json.loads(render(result, "sarif"))["runs"][0]["results"]}
+        self.assertEqual({"app/api/c%23/%5Bid%5D/route.ts", "app/api/100%25%20%C3%A9/%5Bid%5D/route.ts",
+                          "app/api/plain-1_a/~x/route.ts"}, uris)
+
     def test_agent_limit_keeps_instructions_and_explains_omission(self):
         self.assertGreater(len(self.result.open_findings()), 1)
         out = render(self.result, "agent", limit=1)
