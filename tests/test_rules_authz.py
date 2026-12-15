@@ -1183,5 +1183,39 @@ class AuthzRules(unittest.TestCase):
         self.assertEqual([], hits(nest, "PSC-AUTHN-011"))
 
 
+class PythonIdentityAndHelpers(unittest.TestCase):
+    """Who the caller is, and checks that a Python helper makes."""
+
+    JWT_APP = (
+        "from flask import Flask, abort\nfrom flask_jwt_extended import get_current_user, get_jwt, get_jwt_identity, jwt_required\n"
+        "app = Flask(__name__)\n@app.delete('/orders/<int:order_id>')\n@jwt_required()\ndef remove(order_id):\n{body}\n    db.session.delete(order)\n    return '', 204\n")
+
+    def flask_jwt(self, body):
+        result = scan_files({"app.py": self.JWT_APP.format(body=textwrap.indent(body, "    "))})
+        return len(hits(result, "PSC-AUTHZ-001"))
+
+    def test_flask_jwt_extended_identity(self):
+        compare = "order = Order.query.get_or_404(order_id)\nif order.{field} != {caller}:\n    abort(403)"
+        for body in (
+                "user_id = get_jwt_identity()\norder = Order.query.filter_by(id=order_id, user_id=user_id).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_jwt_identity()).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_current_user().id).first_or_404()",
+                compare.format(field="user_id", caller="get_jwt_identity()"), compare.format(field="user_id", caller="get_jwt()['sub']"),
+                "claims = get_jwt()\n" + compare.format(field="tenant_id", caller="claims['tenant_id']")):
+            with self.subTest(body=body):
+                self.assertEqual(0, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_without_a_check(self):
+        for body in ("order = Order.query.get_or_404(order_id)", "log(get_jwt_identity())\norder = Order.query.get_or_404(order_id)",
+                     "order = Order.query.filter_by(id=order_id, region=get_jwt()['region']).first_or_404()"):
+            with self.subTest(body=body):
+                self.assertEqual(1, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_list(self):
+        app = self.JWT_APP.split("@app.delete")[0] + "@app.get('/orders')\n@jwt_required()\ndef mine():\n    return Order.query{query}.all()\n"
+        self.assertEqual([], hits(scan_files({"app.py": app.format(query=".filter_by(user_id=get_jwt_identity())")}), "PSC-AUTHZ-002"))
+        self.assertEqual(1, len(hits(scan_files({"app.py": app.format(query="")}), "PSC-AUTHZ-002")))
+
+
 if __name__ == "__main__":
     unittest.main()
