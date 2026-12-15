@@ -1483,5 +1483,35 @@ class UserViewSet(viewsets.{base}):
             self.assertEqual([], self.scan(**case), case)
 
 
+class JavaScriptHelperAnswers(unittest.TestCase):
+    """A helper that compares the owner counts when the handler may act on its answer."""
+
+    HELPER = "const owns = (order, userId) => order.userId === userId;\n"
+
+    def found(self, body, helper=HELPER):
+        app = ("const app = require('express')();\napp.use(requireAuth);\n" + helper + "app.delete('/orders/:id', async (req, res) => {\n"
+               "  const order = await prisma.order.findUnique({ where: { id: req.params.id } });\n" + body +
+               "\n  await prisma.order.delete({ where: { id: order.id } });\n  res.end();\n});\n")
+        return len(hits(scan_files({"app.js": app}), "PSC-AUTHZ-001"))
+
+    def test_the_answer_is_used(self):
+        refuse = " return res.status(403).end();"
+        for body in ("  if (!owns(order, req.user.id))" + refuse, "  const mine = owns(order, req.user.id);\n  if (!mine)" + refuse,
+                     "  const mine = owns(order, req.user.id);\n  console.log(mine);\n  if (!mine)" + refuse,
+                     "  const allowed = owns(order, req.user.id) || req.user.isAdmin;\n  if (!allowed)" + refuse, "  assert(owns(order, req.user.id));"):
+            with self.subTest(body=body):
+                self.assertEqual(0, self.found(body))
+
+    def test_the_answer_is_only_logged(self):
+        for body in ("  owns(order, req.user.id);", "  console.log(owns(order, req.user.id));", "  const mine = owns(order, req.user.id);\n  console.log(mine);",
+                     "  const mine = owns(order, req.user.id);\n  logger.info('mine', { mine });", "  const mine = owns(order, req.user.id);"):
+            with self.subTest(body=body):
+                self.assertLess(0, self.found(body))
+
+    def test_a_block_body(self):
+        block = "const owns = (order, userId) => { return order.userId === userId; };\n"
+        self.assertEqual(0, self.found("  if (!owns(order, req.user.id)) return res.status(403).end();", block))
+
+
 if __name__ == "__main__":
     unittest.main()

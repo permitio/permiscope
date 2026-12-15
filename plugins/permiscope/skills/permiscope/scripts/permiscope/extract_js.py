@@ -2213,6 +2213,32 @@ class _Refusal:
     identifies: bool = False  # returns what it found for the caller's credential, for its own caller to test
 
 
+_LOGS = re.compile(r"(?<![\w$])(?:console|log|logger)\s*\.\s*\w+\s*\(")
+
+
+def _answer_is_unused(f: JsFile, fn: Func, name: str, line: int) -> bool:
+    """Whether the answer of a helper called at ``line`` is dropped, or only logged. When the use is unclear, it is not."""
+    skel = f.skel[fn.body_start: fn.body_end]
+    logged = [(m.end() - 1, lexer.find_matching(skel, m.end() - 1)) for m in _LOGS.finditer(skel)]
+    calls = [m for m in re.finditer(r"(?<![\w$.])" + re.escape(name) + r"\s*\(", skel) if f.line(fn.body_start + m.start()) == line]
+
+    def only_logged(at: int) -> bool:
+        return any(a < at < b for a, b in logged)
+
+    def unused(call: "re.Match[str]") -> bool:
+        before = skel[skel.rfind("\n", 0, call.start()) + 1: call.start()]
+        if re.fullmatch(r"\s*(?:await\s+)?(?:void\s+)?", before) or only_logged(call.start()):
+            return True
+        kept = re.search(r"(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:await\s+)?$", before)
+        close = lexer.find_matching(skel, call.end() - 1)
+        if kept is None or close < 0 or not re.match(r"[ \t]*(?:;|\n|$)", skel[close + 1:]):
+            return False
+        uses = re.finditer(r"(?<![\w$.])" + re.escape(kept.group(1)) + r"(?![\w$])", f.code[fn.body_start + close + 1: fn.body_end])
+        return all(only_logged(close + 1 + use.start()) for use in uses)
+
+    return bool(calls) and all(unused(call) for call in calls)
+
+
 def _guard_uses(f: JsFile, fn: Func) -> List[_GuardUse]:
     """Calls whose result an ``if`` acts on by leaving, and other calls that may throw."""
     start, end = fn.body_start, fn.body_end
@@ -2370,11 +2396,9 @@ class _Builder:
                 evidence += sub_evidence
                 unresolved = unresolved or sub_unresolved
             else:
-                at = code.split("\n")[line - f.line(fn.body_start)] if 0 <= line - f.line(fn.body_start) < code.count("\n") + 1 else ""
-                unread = bool(re.match(r"\s*(?:await\s+)?(?:void\s+)?" + re.escape(name) + r"\s*\(", at))
                 sub = analyze_body(
                     g.code[target.body_start: target.body_end], "javascript", id_params=id_like, identity_vars=ident_like,
-                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=unread,
+                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=_answer_is_unused(f, fn, name, line),
                 )
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles or sub.authn or sub.unread_checks:
                 evidence.append(f"via {target.name} ({target.file}:{target.line})")

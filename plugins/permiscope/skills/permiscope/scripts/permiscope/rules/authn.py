@@ -646,6 +646,8 @@ def _authn_003(ctx: ScanContext) -> Iterator[Finding]:
 # PSC-AUTHN-004 Hardcoded or fallback signing/session secret
 # ---------------------------------------------------------------------------
 
+# A key given as bytes: what matters is the literal inside.
+_JS_KEY_BYTES = re.compile(r"\s*(?:Buffer\s*\.\s*from|(?:crypto\s*\.\s*)?createSecretKey|new\s+TextEncoder\(\s*\)\s*\.\s*encode)\s*\(")
 M004 = _meta(
     4, "Hardcoded or fallback signing/session secret", "vulnerability", "high", "credentials", "cwe:798 asvs:V13",
     "A signing, session, or API secret is a literal in source (or the fallback when an environment variable is unset).",
@@ -826,6 +828,10 @@ def _authn_004(ctx: ScanContext) -> Iterator[Finding]:
                 if len(spans) < 2:
                     continue
                 value = lexer.string_literal(f.code, *spans[1])
+                as_bytes = _JS_KEY_BYTES.match(f.skel, *spans[1]) if value is None else None
+                if as_bytes:
+                    args = lexer.split_args(f.skel, as_bytes.end() - 1, lexer.find_matching(f.skel, as_bytes.end() - 1))
+                    value = lexer.string_literal(f.code, *args[0]) if args else None
                 if value is not None and _secret_value(value, "strong"):
                     yield found(f.path, f.line(m.start()), "JWT signing key", "strong", value)
                 keys.add(f.code[spans[1][0]:spans[1][1]].strip())

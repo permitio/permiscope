@@ -132,7 +132,7 @@ class Time(unittest.TestCase):
     def test_hostile_schema_files(self):
         chain = "".join(f"model M{i} {{\n a M{i + 1} @relation(fields: [x])\n}}\n" for i in range(15_000)) + "model M15000 {\n userId Int\n}\n"
         for path, text in (
-            ("p.prisma", "model A {\n" * 20_000 + "}\n" * 20_000), ("p.prisma", "/*\n" * 60_000),
+            ("p.prisma", "model A {\n" * 20_000), ("p.prisma", "model A {\n" * 20_000 + "}\n" * 20_000), ("p.prisma", "/*\n" * 60_000),
             ("p.prisma", padded("model A {\n a B " + "@relation(fields:[" * 15_000 + "\n}")),
             ("p.prisma", padded("model A {\n " + "@@id([" * 40_000 + "\n}")), ("p.prisma", chain),
             ("s.sql", "CREATE TABLE a (" * 30_000), ("s.sql", "CREATE TABLE a (\n" * 20_000 + ")\n" * 20_000), ("s.sql", "/*\n" * 100_000),

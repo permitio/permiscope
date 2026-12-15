@@ -1834,5 +1834,25 @@ class StubHandlers(unittest.TestCase):
             self.assertEqual(count, len(self.found({"app.py": source})), source)
 
 
+class KeysAsBytes(unittest.TestCase):
+    def test_a_literal_inside_a_conversion(self):
+        code = "const jwt = require('jsonwebtoken');\njwt.sign({ id }, %s, { expiresIn: '1h' });\n"
+        for key, expected in (("Buffer.from('made-up-signing-value-123', 'utf8')", 1), ("new TextEncoder().encode('made-up-signing-value-123')", 1),
+                              ("crypto.createSecretKey('made-up-signing-value-123', 'utf8')", 1), ("Buffer.from(process.env.JWT_KEY, 'base64')", 0), ("keyFrom('made-up-signing-value-123')", 0)):
+            with self.subTest(key=key):
+                found = hits(scan_files({"app.js": code % key}), "PSC-AUTHN-004")
+                self.assertEqual(expected, len(found))
+                self.assertNotIn("made-up-signing-value-123", str([f.to_dict() for f in found]))
+
+
+class HooksOnAPath(unittest.TestCase):
+    def test_express_middleware_that_checks_some_paths(self):
+        app = ("const app = require('express')();\napp.use((req, res, next) => {\n  if (%sreq.headers['x-api-key'] !== process.env.API_KEY) return res.sendStatus(401);\n  next();\n});\n"
+               "app.post('/orders', async (req, res) => { await prisma.order.create({ data: { a: 1 } }); res.end(); });\n")
+        authn = lambda condition: [e.authn for e in scan_files({"app.js": app % condition}).entrypoints]
+        self.assertEqual(["enforced"], authn(""))
+        self.assertNotEqual(["enforced"], authn("req.path.startsWith('/admin') && "))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -97,7 +97,7 @@ def render(result: ScanResult, *, color: bool = False, verbose: bool = False,
     lines.append("")
     root = shlex.quote(result.root)
     lines.append(c("Next steps", "bold"))
-    lines.append(f"  · {command} explain <RULE_ID>    details, verification steps, and fix guidance")
+    lines.append(f"  · {command} explain <RULE_ID>    details, fix guidance, and suggested tests")
     lines.append(f"  · {command} scan {root} --format html -o .permiscope/report.html")
     lines.append(f"  · {command} scan {root} --format md -o .permiscope/report.md")
     lines.append(f"  · {command} scan {root} --format sarif -o permiscope.sarif")

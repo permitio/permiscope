@@ -851,7 +851,6 @@ class CredentialHeaders(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertTrue(js(code + self.NO).authn)
         self.assertTrue(js("if (req.headers.get('authorization') === `Bearer ${KEY}`) {\n  return run();\n}\n" + self.NO).authn)
-        self.assertTrue(py("if request.headers.get('X-API-Key') != settings.API_KEY:\n    raise HTTPException(status_code=401)\n").authn)
 
     def test_what_is_not_a_check(self):
         for code in ("const key = req.headers['x-api-key'];\nif (!key)" + self.NO, "const h = req.headers.authorization;\nif (!h || !h.startsWith('Bearer '))" + self.NO,

@@ -1502,7 +1502,7 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
         cond = code[start:end]
         if skel[start:end].strip() == "":
             continue
-        tests = _credential_tests(cond, taint)
+        tests = set() if is_py else _credential_tests(cond, taint)  # extract_py runs Python checks without a credential
         test = "negative" if "refuses" in tests else _identity_test(cond, skel[start:end], known, is_py) or ("positive" if "accepts" in tests else None)
         outcome = code[then:then_end]
         if test != "negative" and _REFUSES.search(outcome) and not re.search(r"\.\s*(?:ok|status|statusCode)\b(?!\s*\()", cond) and (
@@ -1690,6 +1690,12 @@ def _else_span(skel: str, pos: int) -> Optional[Tuple[int, int]]:
     return (start, line_end if line_end >= 0 else len(skel))
 
 
+def _holds(skel: str, open_idx: int, at: int) -> bool:
+    """Whether ``at`` is inside the brackets that open at ``open_idx``."""
+    close = lexer.find_matching(skel, open_idx)
+    return close < 0 or open_idx < at < close
+
+
 def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, int]], start: int, end: int, is_py: bool,
                  helper: bool, *, allow_bare: bool = False, result_unread: bool = False) -> bool:
     """Whether the request can be rejected because of the check at ``start:end``."""
@@ -1719,8 +1725,9 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
         return True
     if "?" in skel[end: line_end if line_end >= 0 else len(skel)] and _REJECT.search(line):
         return True
-    if re.match(r"\s*return\b", before) and ((helper and not result_unread)
-                                              or re.search(r"\.\s*(?:filter|find|some|every)\s*\(", before)):
+    # `{ return a === b }` returns it too, and so does an arrow function whose body is the expression.
+    returned = re.match(r"\s*return\b", re.split(r"[;{}]", before)[-1]) or (not is_py and not code.lstrip().startswith("{"))
+    if returned and ((helper and not result_unread) or re.search(r"\.\s*(?:filter|find|some|every)\s*\(", before)):
         return True
     head = line_start
     while head and re.search(r"(?:(?<![=!<>])=|&&|\|\|)[ \t]*\n$", skel[:head][-200:]):  # `const ok =\n  a.userId === b`
@@ -1960,7 +1967,7 @@ def analyze_body(
     offset = 0
     for line_text in code.split("\n"):
         line_start, offset = offset, offset + len(line_text) + 1
-        if not _has_identity(line_text, taint) or re.search(r"\b(?:where|filter|filter_by)\s*[:(]", line_text):
+        if not _has_identity(line_text, taint):
             continue
         compares = [m for m in _COMPARES.finditer(line_text) if skel[line_start + m.start()] == code[line_start + m.start()]]
         at = None
@@ -1972,7 +1979,8 @@ def analyze_body(
                 at = compares[0].start()
         if at is None:
             at = _own_tenant(line_text, compares, caller, lambda text, before=line_start: _names_a_record(code, skel, text, before, lang, taint))
-        if at is not None:
+        queries = re.finditer(r"\b(?:where|filter|filter_by)\s*(?::\s*\{|\()", skel[line_start:line_start + (at or 0)])
+        if at is not None and not any(_holds(skel, line_start + m.end() - 1, line_start + at) for m in queries):  # not a condition of the query
             hit = _hit(code, lines, line_start, line_offset)
             hit.enforced = enforced(line_start + at, line_start + at)
             out.ownership.append(hit)

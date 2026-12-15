@@ -150,7 +150,7 @@ class CounterEvidence(unittest.TestCase):
 
     def test_ownership_compare_the_engine_missed_contests_the_finding(self):
         files = with_handler_line(BOLA, "  res.json(inv);\n",
-                                  "  const allowed = inv.customerId === req.user.customerId;\n"
+                                  "  const own = inv.customerId === req.user.customerId;\n  const allowed = own;\n"
                                   "  if (!allowed) return res.sendStatus(404);\n")
         _, report = review(files)
         v = verdict(report, "PSC-AUTHZ-001")
@@ -270,7 +270,7 @@ class Review(unittest.TestCase):
 
     def test_apply_lowers_only_contested_findings_and_records_why(self):
         files = with_handler_line(BOLA, "  res.json(inv);\n",
-                                  "  const allowed = inv.customerId === req.user.customerId;\n"
+                                  "  const own = inv.customerId === req.user.customerId;\n  const allowed = own;\n"
                                   "  if (!allowed) return res.sendStatus(404);\n")
         result, report = review(files)
         target = next(f for f in result.findings if f.rule_id == "PSC-AUTHZ-001")
@@ -303,7 +303,7 @@ class Review(unittest.TestCase):
 
     def test_without_files_the_screening_recorded_by_the_scan_is_used(self):
         files = with_handler_line(BOLA, "  res.json(inv);\n",
-                                  "  const allowed = inv.customerId === req.user.customerId;\n"
+                                  "  const own = inv.customerId === req.user.customerId;\n  const allowed = own;\n"
                                   "  if (!allowed) return res.sendStatus(404);\n")
         tmp = temp_dir("psc-gf-")
         write_tree(tmp, files)
