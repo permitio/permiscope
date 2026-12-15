@@ -20,7 +20,6 @@ regexes = [
   '''^-----BEGIN RSA PRIVATE KEY-----\\n2 \| \{BODY\}''',
   '''^hunter2-signing-key$''',
   '''^k3x9QpL2vR8sT1wY$''',
-  '''^q8Zr1Lw0xV7n$''',
   '''^sk_live_EXAMPLESECRET''',
   '''^sk_test_placeholder$''',
 ]
