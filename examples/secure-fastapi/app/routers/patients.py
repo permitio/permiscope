@@ -42,7 +42,12 @@ def list_patients(
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(or_(Patient.first_name.ilike(pattern), Patient.last_name.ilike(pattern)))
     stmt = stmt.order_by(Patient.last_name, Patient.first_name).limit(limit).offset(offset)
-    return list(db.scalars(stmt))
+    patients = list(db.scalars(stmt))
+    audit.record(
+        db, "patient.list", actor=current_user, resource_type="patient", patient_ids=[p.id for p in patients]
+    )
+    db.commit()
+    return patients
 
 
 @router.post("/", response_model=PatientOut, status_code=status.HTTP_201_CREATED)
