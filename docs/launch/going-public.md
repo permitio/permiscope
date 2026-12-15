@@ -71,6 +71,6 @@ The repository was recreated on 2026-12-14, which reset its settings. Apply thes
 
 ## 5. After the switch
 
-1. **PyPI.** The name `permiscope` was still free on 2026-11-18. Set the repository variable `PUBLISH_PYPI` to `true`, add the trusted publisher on pypi.org ([`RELEASING.md`](../../RELEASING.md#one-time-setup)), and cut the next patch release. Then change the documented installs from the `git+` URL to `pipx install permiscope`; `RELEASING.md` lists the files.
+1. **PyPI.** The distribution is `permit-permiscope`: an unrelated project registered `permiscope` on PyPI and npm before us (found on 2026-12-14). Set the repository variable `PUBLISH_PYPI` to `true`, add the trusted publisher on pypi.org ([`RELEASING.md`](../../RELEASING.md#one-time-setup)), and cut the next patch release. Then change the documented installs from the `git+` URL to `pipx install permit-permiscope`; `RELEASING.md` lists the files.
 2. **Provenance.** Release attestations start working once the repository is public. The release workflow's `verify` job checks them.
 3. **Listings.** Submit to the marketplaces and directories in [`marketplaces.md`](marketplaces.md).

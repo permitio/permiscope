@@ -330,6 +330,7 @@ class CheckDist(unittest.TestCase):
         self.wheel(["permiscope/cli.py"])
         for name in self.check.PLUGIN_ARCHIVES:
             self.archive(self.plugin / name, sorted(self.check.PLUGIN_ROOT_FILES))
+        self.archive(self.plugin / self.check.SKILL_ARCHIVE, ["permiscope/SKILL.md", "permiscope/scripts/permiscope.py"])
 
     def archive(self, path, names, data=b""):
         if path.suffix in (".zip", ".whl"):
@@ -344,11 +345,11 @@ class CheckDist(unittest.TestCase):
                 tar.addfile(info, io.BytesIO(data))
 
     def sdist(self, names):
-        self.archive(self.dist / "permiscope-1.0.0.tar.gz", [f"permiscope-1.0.0/{n}" for n in names])
+        self.archive(self.dist / "permit_permiscope-1.0.0.tar.gz", [f"permit_permiscope-1.0.0/{n}" for n in names])
 
-    def wheel(self, names, metadata=b"Name: permiscope\n"):
-        self.archive(self.dist / "permiscope-1.0.0-py3-none-any.whl",
-                     [*names, "permiscope-1.0.0.dist-info/METADATA"], metadata)
+    def wheel(self, names, metadata=b"Name: permit-permiscope\n"):
+        self.archive(self.dist / "permit_permiscope-1.0.0-py3-none-any.whl",
+                     [*names, "permit_permiscope-1.0.0.dist-info/METADATA"], metadata)
 
     def problems(self):
         return self.check.problems(self.dist, self.plugin)
@@ -361,16 +362,16 @@ class CheckDist(unittest.TestCase):
 
     def test_an_extra_or_missing_file_fails(self):
         self.sdist(["LICENSE", f"{self.ENGINE}cli.py", "examples/app.py"])
-        self.assertEqual(["permiscope-1.0.0.tar.gz: unexpected examples/app.py"], self.problems())
+        self.assertEqual(["permit_permiscope-1.0.0.tar.gz: unexpected examples/app.py"], self.problems())
         self.sdist(["LICENSE"])
-        self.assertEqual(["permiscope-1.0.0.tar.gz: no engine"], self.problems())
+        self.assertEqual(["permit_permiscope-1.0.0.tar.gz: no engine"], self.problems())
         self.sdist([f"{self.ENGINE}cli.py"])
         self.wheel(["permiscope/cli.py", "tests/test_x.py"])
-        self.assertEqual(["permiscope-1.0.0-py3-none-any.whl: unexpected tests/test_x.py"], self.problems())
+        self.assertEqual(["permit_permiscope-1.0.0-py3-none-any.whl: unexpected tests/test_x.py"], self.problems())
 
     def test_a_dependency_fails(self):
-        self.wheel(["permiscope/cli.py"], b"Name: permiscope\nRequires-Dist: requests\n")
-        self.assertEqual(["permiscope-1.0.0-py3-none-any.whl: depends on another package"], self.problems())
+        self.wheel(["permiscope/cli.py"], b"Name: permit-permiscope\nRequires-Dist: requests\n")
+        self.assertEqual(["permit_permiscope-1.0.0-py3-none-any.whl: depends on another package"], self.problems())
 
     def test_a_wrong_set_of_distributions_fails(self):
         (self.dist / "stray.txt").write_text("x", encoding="utf-8")
@@ -381,6 +382,13 @@ class CheckDist(unittest.TestCase):
         found = self.problems()
         self.assertIn("linux.permiscope.tar.gz: no plugin.json at its root", found)
         self.assertIn("the plugin archives differ", found)
+
+    def test_a_skill_archive_without_its_folder_fails(self):
+        self.archive(self.plugin / "permiscope-skill.zip", ["SKILL.md"])
+        self.assertEqual(["permiscope-skill.zip: SKILL.md is outside permiscope/",
+                          "permiscope-skill.zip: no permiscope/SKILL.md"], self.problems())
+        (self.plugin / "permiscope-skill.zip").unlink()
+        self.assertEqual(["permiscope-skill.zip: missing"], self.problems())
 
 
 class CheckWheel(unittest.TestCase):

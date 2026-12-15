@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: permitio/permiscope@v0.4.2  # a release tag or commit SHA
+      - uses: permitio/permiscope@v0.5.0  # a release tag or commit SHA
         with:
           fail-on: high  # the default; 'none' to observe first
           min-confidence: high
