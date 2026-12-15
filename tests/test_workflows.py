@@ -102,6 +102,14 @@ class Workflows(unittest.TestCase):
                 always = [job for job, block in _jobs(path).items() if re.search(r"(?m)^ +if: .*always\(\)", block)]
                 self.assertEqual(["ci"] if path.name == "ci.yml" else [], always)
 
+    def test_a_release_waits_for_ci_and_the_security_scans(self):
+        jobs = _jobs(WORKFLOWS / "release.yml")
+        self.assertIn("    uses: ./.github/workflows/security.yml", jobs["security"])
+        self.assertIn("    needs: [build, security]\n", jobs["attest"])
+        self.assertIn("    needs: attest\n", jobs["github-release"])
+        self.assertIn('gh run list --workflow ci.yml --branch main --commit "$commit" --status success', jobs["build"])
+        self.assertIn("sbom-path: sbom/permiscope.cdx.json", jobs["attest"])
+
     def test_a_caller_grants_what_the_called_workflow_needs(self):
         """GitHub refuses the whole run when a called job asks for a permission its caller does not grant."""
         def grants(block):

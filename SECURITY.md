@@ -20,6 +20,8 @@ sha256sum --check --strict SHA256SUMS
 gh attestation verify *.whl --repo permitio/permiscope --signer-workflow permitio/permiscope/.github/workflows/release.yml
 ```
 
+The sdist and wheel of those releases also carry a signed CycloneDX SBOM. To check it, add `--predicate-type https://cyclonedx.org/bom` to the last command.
+
 ## Reporting a vulnerability
 
 Report security issues in Permiscope itself privately, through [GitHub's private vulnerability reporting](https://github.com/permitio/permiscope/security/advisories/new) on this repository, or by email to `security@permit.io`.

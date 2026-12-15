@@ -1,7 +1,7 @@
 name: Security
 
-# CI calls this on every pull request. Twice a week it also runs on its own: it scans the whole history for secrets and
-# lists the known vulnerabilities in the locked dependencies. A scheduled run stays green when it only finds
+# CI calls this on every pull request, and the release before it publishes. Twice a week it also runs on its own: it
+# scans the whole history for secrets and lists the known vulnerabilities in the locked dependencies. A scheduled run stays green when it only finds
 # vulnerabilities, which Dependabot reports, and fails when it finds a secret or could not finish.
 on:
   workflow_call:

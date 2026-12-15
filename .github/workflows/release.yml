@@ -65,7 +65,7 @@ jobs:
         run: python scripts/set_version.py --check "$GITHUB_REF_NAME"
       - name: Unit tests and example evaluation
         run: |
-          python -W error -m unittest discover -s tests -t .
+          python -W error .github/scripts/run_tests.py
           python tests/eval_examples.py
       - name: Build the sdist and wheel
         run: uv run --locked python -m build --no-isolation --outdir dist
