@@ -3,7 +3,7 @@ import unittest
 
 import tests.helpers  # noqa: F401  (sys.path)
 
-from permiscope.redact import redact, redact_line
+from permiscope.redact import _MASKED_FORMATS, SECRET_PATTERNS, redact, redact_line
 
 AWS = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB = "ghp_" + "a" * 36
@@ -166,6 +166,23 @@ class Redact(unittest.TestCase):
         for line in ('password = "1.0-MySecretPass"', 'api_key = "12345678"', 'token = "1.2.3.4.5"'):
             with self.subTest(line=line):
                 self.assertIn("«redacted»", redact_line(line))
+
+
+class EveryFormat(unittest.TestCase):
+    """Each known format is masked by itself, where no name or call around it says it is a secret."""
+
+    ALONE = (AWS, GITHUB, SLACK, STRIPE, "sk_test_" + BODY[:24], "SK" + HEX, OPENAI, ANTHROPIC, GOOGLE, PERMIT, JWT)
+
+    def test_masked_without_a_telling_name(self):
+        for secret in self.ALONE:
+            with self.subTest(secret=secret[:8]):
+                self.assertEqual("connect('«redacted»')", redact_line(f"connect('{secret}')"))
+
+    def test_every_pattern_has_a_sample(self):
+        samples = [*self.ALONE, *MORE_FORMATS.values(), f"-----BEGIN PRIVATE KEY-----{BODY}"]
+        for pattern in [p for _, p in SECRET_PATTERNS] + _MASKED_FORMATS:
+            with self.subTest(pattern=pattern.pattern[:40]):
+                self.assertTrue(any(pattern.search(sample) for sample in samples))
 
 
 if __name__ == "__main__":
