@@ -114,6 +114,9 @@ IDENTITY_TOKEN = re.compile(
     r"|\bcurrent_?user\b|\bcurrentUser\b|\bg\s*\.\s*user\b|\bself\s*\.\s*request\s*\.\s*user\b"
     r"|\bctx\s*\.\s*(?:user|session|auth|userId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
     r"|\bc\s*\.\s*var\s*\.\s*(?:user|session|auth)\b|\bauthInfo\b|\bget_access_token\s*\(\s*\)|\bauth\s*\(\s*\)"
+    r"|\bget_(?:jwt_identity|current_user)\s*\(\s*\)"  # Flask-JWT-Extended; get_jwt() holds every claim, so only these count
+    r"|\b(?:get_jwt\s*\(\s*\)|claims)\s*(?:\[|\.\s*get\s*\()\s*['\"](?:sub|(?:user|account|org|organization|tenant|workspace|team|"
+    r"company|customer|member)_?(?:id|uuid)?)['\"]\s*[\])]"
 )
 _REQUEST_ARG = r"\s*(?:req|request|ctx|c|event|event\s*\.\s*request|cookies\s*\(\s*\)|headers\s*\(\s*\))\s*"
 # Calls that look the caller up. On their own they reject nobody: see ``_authn_hits``.

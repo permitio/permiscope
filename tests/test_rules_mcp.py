@@ -286,5 +286,78 @@ class Exposure(_Base):
         self.assertEqual([], hits(result, "PSC-MCP-005"))
 
 
+class PythonHttpMiddleware(unittest.TestCase):
+    """A Python MCP server is judged with the middleware in front of it."""
+
+    HEAD = (
+        "import os\nfrom fastapi import FastAPI\nfrom fastmcp import FastMCP\nfrom starlette.applications import Starlette\n"
+        "from starlette.middleware import Middleware\nfrom starlette.middleware.base import BaseHTTPMiddleware\n"
+        "from starlette.middleware.cors import CORSMiddleware\nfrom starlette.responses import JSONResponse\nfrom starlette.routing import Mount\n"
+        "mcp = FastMCP('orders')\n@mcp.tool()\ndef list_regions() -> list:\n    return ['eu']\n"
+        "class Guard(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n"
+        "        if request.headers.get('authorization') != 'Bearer ' + os.environ['MCP_TOKEN']:\n"
+        "            return JSONResponse({'error': 'unauthorized'}, status_code=401)\n        return await call_next(request)\n"
+        "class Timing(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n"
+        "        response = await call_next(request)\n        response.headers['x-time'] = '1'\n        return response\n"
+        "class AsgiGuard:\n    def __init__(self, app):\n        self.app = app\n    async def __call__(self, scope, receive, send):\n"
+        "        headers = dict(scope['headers'])\n        if headers.get(b'authorization') != KEY:\n"
+        "            await JSONResponse({}, status_code=401)(scope, receive, send)\n            return\n        await self.app(scope, receive, send)\n")
+    FORMS = {
+        "add_middleware": "app = mcp.http_app()\napp.add_middleware({0})\n",
+        "http_app argument": "app = mcp.http_app(middleware=[Middleware({0})])\n",
+        "run argument": "mcp.run(transport='http', middleware=[Middleware({0})])\n",
+        "named list": "layers = [Middleware({0})]\napp = mcp.http_app(middleware=layers)\n",
+        "starlette mount": "app = Starlette(routes=[Mount('/', app=mcp.http_app())], middleware=[Middleware({0})])\n",
+        "fastapi mount": "app = FastAPI()\napp.add_middleware({0})\napp.mount('/mcp', mcp.http_app())\n",
+        "mount of a variable": "inner = mcp.http_app()\napp = FastAPI()\napp.add_middleware({0})\napp.mount('/mcp', inner)\n",
+        "wrapper": "app = {0}(mcp.http_app())\n",
+    }
+
+    def scan(self, code, **files):
+        result = scan_files({"server.py": self.HEAD + code, "requirements.txt": "fastmcp==2.0.0\n", **files})
+        return result.mcp_servers[0].auth, len(hits(result, "PSC-MCP-001"))
+
+    def test_middleware_that_asks_for_a_credential(self):
+        for label, form in self.FORMS.items():
+            for guard, want in (("Guard", "enforced"), ("AsgiGuard", "unknown")):  # a raw ASGI refusal is not followed
+                with self.subTest(form=label, guard=guard):
+                    self.assertEqual((want, 0), self.scan(form.format(guard)))
+
+    def test_middleware_that_does_not(self):
+        for label, form in self.FORMS.items():
+            for other in ("Timing", "CORSMiddleware"):
+                with self.subTest(form=label, middleware=other):
+                    self.assertEqual(("none", 1), self.scan(form.format(other)))
+
+    def test_function_middleware(self):
+        code = ("app = FastAPI()\n@app.middleware('http')\nasync def check(request, call_next):\n{}    return await call_next(request)\n"
+                "app.mount('/', mcp.http_app())\n")
+        refuse = "    if request.headers.get('authorization') != KEY:\n        return JSONResponse({}, status_code=401)\n"
+        self.assertEqual(("enforced", 0), self.scan(code.replace("{}", refuse, 1)))
+        self.assertEqual(("none", 1), self.scan(code.replace("{}", "", 1)))
+
+    def test_middleware_outside_the_scan_is_judged_by_name(self):
+        for name, want in (("JWTAuthMiddleware", ("unknown", 0)), ("GZipMiddleware", ("none", 1)), ("AuthorMiddleware", ("none", 1))):
+            with self.subTest(name=name):
+                self.assertEqual(want, self.scan(f"from vendor.http import {name}\napp = mcp.http_app()\napp.add_middleware({name})\n"))
+
+    def test_the_least_protected_way_in_counts(self):
+        guarded = "a = mcp.http_app()\na.add_middleware(Guard)\n"
+        self.assertEqual(("none", 1), self.scan(guarded + "b = mcp.http_app()\n"))
+        self.assertEqual(("enforced", 0), self.scan(guarded + "def local():\n    mcp.run(transport='stdio')\n"))
+        self.assertEqual(("none", 1), self.scan("other = FastAPI()\nother.add_middleware(Guard)\napp = mcp.http_app()\n"))
+
+    def test_auth_that_is_assigned(self):
+        code = "from fastmcp.server.auth.providers.jwt import JWTVerifier\nmcp.auth = {}\nmcp.run(transport='http')\n"
+        self.assertEqual(("enforced", 0), self.scan(code.format("JWTVerifier(jwks_uri='https://example.test/jwks', issuer='x', audience='y')")))
+        self.assertEqual(("none", 1), self.scan(code.format("None")))
+        self.assertEqual(("none", 1), self.scan("client.auth = Token()\nmcp.run(transport='http')\n"))
+
+    def test_the_application_is_made_in_another_module(self):
+        main = "from server import mcp, Guard\napp = mcp.http_app()\n{}"
+        self.assertEqual(("enforced", 0), self.scan("", **{"main.py": main.format("app.add_middleware(Guard)\n")}))
+        self.assertEqual(("none", 1), self.scan("", **{"main.py": main.format("")}))
+
+
 if __name__ == "__main__":
     unittest.main()

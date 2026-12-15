@@ -1317,5 +1317,85 @@ class ChecksThatCount(unittest.TestCase):
             self.assertEqual(expected, self.found("PSC-AUTHZ-003", {"src/roles.guard.ts": guard, "src/users.controller.ts": controller % declared}))
 
 
+class PythonIdentityAndHelpers(unittest.TestCase):
+    """Who the caller is, and checks that a Python helper makes."""
+
+    JWT_APP = (
+        "from flask import Flask, abort\nfrom flask_jwt_extended import get_current_user, get_jwt, get_jwt_identity, jwt_required\n"
+        "app = Flask(__name__)\n@app.delete('/orders/<int:order_id>')\n@jwt_required()\ndef remove(order_id):\n{body}\n    db.session.delete(order)\n    return '', 204\n")
+
+    def flask_jwt(self, body):
+        result = scan_files({"app.py": self.JWT_APP.format(body=textwrap.indent(body, "    "))})
+        return len(hits(result, "PSC-AUTHZ-001"))
+
+    def test_flask_jwt_extended_identity(self):
+        compare = "order = Order.query.get_or_404(order_id)\nif order.{field} != {caller}:\n    abort(403)"
+        for body in (
+                "user_id = get_jwt_identity()\norder = Order.query.filter_by(id=order_id, user_id=user_id).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_jwt_identity()).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_current_user().id).first_or_404()",
+                compare.format(field="user_id", caller="get_jwt_identity()"), compare.format(field="user_id", caller="get_jwt()['sub']"),
+                "claims = get_jwt()\n" + compare.format(field="tenant_id", caller="claims['tenant_id']")):
+            with self.subTest(body=body):
+                self.assertEqual(0, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_without_a_check(self):
+        for body in ("order = Order.query.get_or_404(order_id)", "log(get_jwt_identity())\norder = Order.query.get_or_404(order_id)",
+                     "order = Order.query.filter_by(id=order_id, region=get_jwt()['region']).first_or_404()"):
+            with self.subTest(body=body):
+                self.assertEqual(1, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_list(self):
+        app = self.JWT_APP.split("@app.delete")[0] + "@app.get('/orders')\n@jwt_required()\ndef mine():\n    return Order.query{query}.all()\n"
+        self.assertEqual([], hits(scan_files({"app.py": app.format(query=".filter_by(user_id=get_jwt_identity())")}), "PSC-AUTHZ-002"))
+        self.assertEqual(1, len(hits(scan_files({"app.py": app.format(query="")}), "PSC-AUTHZ-002")))
+
+    API = (
+        "from fastapi import FastAPI, Depends, HTTPException\nfrom fastapi.security import HTTPBearer\nfrom db import get_db, Order\nimport jwt\n"
+        "app = FastAPI()\nbearer = HTTPBearer()\ndef get_current_user(cred=Depends(bearer)):\n    return jwt.decode(cred.credentials, KEY, algorithms=['HS256'], audience='a')\n"
+        "{helper}\n@app.delete('/orders/{{order_id}}')\ndef remove(order_id: int, user=Depends(get_current_user), db=Depends(get_db)):\n"
+        "    order = db.get(Order, order_id)\n{body}\n    db.delete(order)\n    return order\n")
+
+    def helper(self, helper, body):
+        result = scan_files({"main.py": self.API.format(helper=textwrap.dedent(helper).strip(), body=textwrap.indent(textwrap.dedent(body).strip(), "    "))})
+        return result.entrypoints[0].authz, len(hits(result, "PSC-AUTHZ-001"))
+
+    RAISES = "def {name}(order, user):\n    if order.owner_id != user.id:\n        raise HTTPException(status_code=403)"
+    ANSWERS = "def is_mine(order, user):\n    return order.owner_id == user.id"
+    BRANCHES = "def is_mine(order, user):\n    if order.owner_id != user.id:\n        return False\n    return True"
+
+    def test_a_helper_that_is_given_the_record(self):
+        for name in ("ensure_owner", "check_order_access", "guard_it"):
+            with self.subTest(name=name):
+                self.assertEqual(("resource", 0), self.helper(self.RAISES.format(name=name), f"{name}(order, user)"))
+        busy = "\n".join(f"def step{i}(order):\n    return order.total" for i in range(8)) + "\n" + self.RAISES.format(name="ensure_owner")
+        self.assertEqual(("resource", 0), self.helper(busy, "\n".join(f"step{i}(order)" for i in range(8)) + "\nensure_owner(order, user)"))
+
+    def test_a_helper_that_only_uses_the_record(self):
+        for helper, body in (
+                ("def serialize(order, user):\n    return {'id': order.id, 'viewer': user.id}", "serialize(order, user)"),
+                ("def log_access(order, user):\n    if order.owner_id != user.id:\n        logger.warning('other user')", "log_access(order, user)"),
+                ("def lines(db, order):\n    return db.query(Line).filter(Line.order_id == order.id).all()", "lines(db, order)")):
+            with self.subTest(helper=helper):
+                self.assertEqual(("none", 1), self.helper(helper, body))
+
+    def test_the_answer_of_a_helper_is_used(self):
+        refuse = "    raise HTTPException(403)"
+        for answer in (self.ANSWERS, self.BRANCHES):
+            for body in (
+                    "if not is_mine(order, user):\n" + refuse, "mine = is_mine(order, user)\nif not mine:\n" + refuse,
+                    "allowed = is_mine(order, user) or user.is_admin\nif not allowed:\n" + refuse, "assert is_mine(order, user)",
+                    "if not (mine := is_mine(order, user)):\n" + refuse, "require(is_mine(order, user))"):
+                with self.subTest(answer=answer, body=body):
+                    self.assertEqual(("resource", 0), self.helper(answer, body))
+
+    def test_the_answer_of_a_helper_is_ignored(self):
+        for answer in (self.ANSWERS, self.BRANCHES):
+            for body in ("is_mine(order, user)", "mine = is_mine(order, user)\nprint(mine)", "logger.info('mine: %s', is_mine(order, user))",
+                         "mine = is_mine(order, user)\nlabel = f'{mine}'\nlogger.info(label)", "mine = is_mine(order, user)\nif order.total > 5:\n    print('big')"):
+                with self.subTest(answer=answer, body=body):
+                    self.assertEqual(("none", 1), self.helper(answer, body))
+
+
 if __name__ == "__main__":
     unittest.main()

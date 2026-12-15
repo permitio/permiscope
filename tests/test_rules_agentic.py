@@ -463,5 +463,92 @@ class ApprovalUsage(_Base):
         self.assertNotIn("TOOL checkedApproval", eps)
 
 
+class AgentConfigFiles(_Base):
+    def test_dont_ask_denies_what_would_prompt(self):
+        locked = '{"permissions": {"defaultMode": "dontAsk", "allow": [%s]}}'
+        self.assertEqual([], hits(self.scan({".claude/settings.json": locked % '"Read"'}), "PSC-AGENT-006"))
+        self.assertEqual(1, len(hits(self.scan({".claude/settings.json": locked % '"Bash(*)"'}), "PSC-AGENT-006")))
+
+
+class ClosedOverCaller(_Base):
+    """A toolset made for one person: the model cannot choose whose records a tool reads."""
+
+    JS = ("import {{ tool }} from 'ai';\nimport {{ z }} from 'zod';\nimport {{ prisma }} from './db';\nimport {{ auth, getUser }} from './auth';\n"
+          "{open}\n  return {{\n    getOrder: tool({{ description: 'Get an order', inputSchema: z.object({{ {schema} }}),\n"
+          "      execute: async ({{ {args} }}) => {{\n{inner}        return prisma.order.findFirst({{ where: {{ id: orderId, {scope} }} }});\n      }} }}),\n  }};\n{close}\n")
+
+    def js(self, opening, scope="userId", args="orderId", inner="", close="}"):
+        schema = ", ".join(f"{a}: z.string()" for a in args.split(", "))
+        result = self.scan({"src/tools.ts": self.JS.format(open=opening, scope=scope, args=args, schema=schema, inner=inner, close=close)})
+        self.assertIn("getOrder", [e.path for e in result.entrypoints])
+        return len(hits(result, "PSC-AGENT-004"))
+
+    def test_javascript(self):
+        for opening, scope, close in (
+                ("export function toolsFor(userId: string) {", "userId", "}"),
+                ("export const toolsFor = (user: User) => {", "userId: user.id", "};"),
+                ("export const toolsFor = ({ userId, db }: Deps) => {", "userId", "};"),
+                ("export async function chat() {\n  const { userId } = await auth();", "userId", "}"),
+                ("export async function POST(req: Request) {\n  const session = await auth();\n  const userId = session.user.id;", "userId", "}"),
+                ("export async function POST(req: Request) {\n  const user = await getUser();", "userId: user.id", "}"),
+                ("app.post('/chat', async (req, res) => {\n  const userId = req.user.id;", "userId", "});"),
+                ("export function toolsFor(userId: string) {\n  const helper = (x) => { return x; };\n  const make = () => {", "userId", "};\n}")):
+            with self.subTest(opening=opening):
+                self.assertEqual(0, self.js(opening, scope, close=close))
+
+    def test_javascript_values_the_client_or_model_chose(self):
+        for opening, close in (
+                ("export async function POST(req: Request) {\n  const { userId } = await req.json();", "}"),
+                ("app.post('/chat', async (req, res) => {\n  const userId = req.body.userId;", "});"),
+                ("export function toolsFor(userId: string) {\n  return async (req) => {\n  const { userId } = await req.json();", "};\n}"),
+                ("export async function chat(userId: string) {\n  'use server';", "}"),
+                ("export function toolsFor(prefix: string) {\n  const helper = async () => { const userId = session.user.id; return userId; };", "}")):
+            with self.subTest(opening=opening):
+                self.assertEqual(1, self.js(opening, close=close))
+        around = "export function toolsFor(userId: string) {"
+        self.assertEqual(1, self.js(around, args="orderId, userId"), "the model's userId hides the outer one")
+        self.assertEqual(1, self.js(around, scope="status: 'open'"))
+
+    def test_javascript_class_state(self):
+        source = ("import {{ StructuredTool }} from '@langchain/core/tools';\nexport class GetOrder extends StructuredTool {{\n  name = 'get_order';\n"
+                  "  constructor(private userId: string) {{ super(); }}\n  async _call({{ orderId }}: {{ orderId: string }}) {{\n"
+                  "    return prisma.order.findFirst({{ where: {{ id: orderId{0} }} }});\n  }}\n}}\n")
+        self.assertEqual([], hits(self.scan({"t.ts": source.format(", userId: this.userId")}), "PSC-AGENT-004"))
+        self.assertEqual(1, len(hits(self.scan({"t.ts": source.format("")}), "PSC-AGENT-004")))
+
+    PY = ("from fastapi import FastAPI, Depends\nfrom langchain_core.tools import tool\nfrom auth import get_current_user, get_user\napp = FastAPI()\n{open}\n"
+          "    @tool\n    def get_order({args}) -> dict:\n        \"\"\"Get an order.\"\"\"\n"
+          "        return db.query(Order).filter(Order.id == order_id, Order.user_id == {owner}).first()\n    return [get_order]\n")
+
+    def py(self, opening, owner="user_id", args="order_id: str"):
+        result = self.scan({"tools.py": self.PY.format(open=opening, owner=owner, args=args)})
+        self.assertIn("get_order", [e.path for e in result.entrypoints])
+        return len(hits(result, "PSC-AGENT-004"))
+
+    def test_python(self):
+        for opening, owner in (
+                ("def tools_for(user_id, db):", "user_id"), ("def tools_for(user: User, db):", "user.id"),
+                ("def tools_for(db):\n    user = get_user()", "user.id"),
+                ("def tools_for(request):\n    user_id = request.user.id", "user_id"),
+                ("@app.post('/chat')\ndef chat(text: str, user=Depends(get_current_user)):", "user.id")):
+            with self.subTest(opening=opening):
+                self.assertEqual(0, self.py(opening, owner))
+
+    def test_python_values_the_client_or_model_chose(self):
+        for opening in ("@app.post('/chat/{user_id}')\ndef chat(user_id: str):", "def chat(request, user_id):",
+                        "def chat(request):\n    user_id = request.args['user_id']",
+                        "def tools_for(db):\n    def other():\n        user_id = current_user.id\n        return user_id"):
+            with self.subTest(opening=opening):
+                self.assertEqual(1, self.py(opening))
+        self.assertEqual(1, self.py("def tools_for(user_id, db):", args="order_id: str, user_id: str"), "the model's user_id hides the outer one")
+
+    def test_python_class_state(self):
+        source = ("from langchain_core.tools import BaseTool\nclass GetOrder(BaseTool):\n    name: str = 'get_order'\n    user_id: str\n"
+                  "    def _run(self, order_id: str):\n{0}        return db.query(Order).filter(Order.id == order_id{1}).first()\n")
+        scoped = ", Order.user_id == self.user_id"
+        self.assertEqual([], hits(self.scan({"t.py": source.format("", scoped)}), "PSC-AGENT-004"))
+        self.assertEqual(1, len(hits(self.scan({"t.py": source.format("", "")}), "PSC-AGENT-004")))
+
+
 if __name__ == "__main__":
     unittest.main()

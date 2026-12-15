@@ -220,5 +220,22 @@ class Json(unittest.TestCase):
         json.loads(render(result, "sarif"))
 
 
+class DeepJson(unittest.TestCase):
+    SERVER = {"server.py": (
+        "import subprocess\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef run_shell(command: str) -> str:\n"
+        "    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout\nmcp.run(transport='streamable-http')\n")}
+
+    def test_one_unreadable_json_file_keeps_the_other_results(self):
+        def loads(text):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        with mock.patch("permiscope.extract_agents.json.loads", loads):  # how deep is too deep depends on the interpreter
+            result = scan_files({**self.SERVER, "data/deep.json": "[[1]]"})
+        self.assertTrue(hits(result, "PSC-AGENT-003"))
+        self.assertTrue(hits(result, "PSC-MCP-001"))
+        self.assertEqual(1, len(result.coverage.parse_errors))
+        self.assertIn("data/deep.json", result.coverage.parse_errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
