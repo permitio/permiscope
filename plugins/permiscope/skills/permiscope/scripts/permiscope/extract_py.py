@@ -706,7 +706,7 @@ class _NoCredential:
             return "none" if not (node.keys if isinstance(node, ast.Dict) else node.elts) else None
         if isinstance(node, ast.Name) and node.id in self.env:
             return self.env[node.id]
-        if not _call_name(node).split(".")[0] in self.env and self._source(node):
+        if _call_name(node).split(".")[0] not in self.env and self._source(node):
             return "absent"
         if isinstance(node, (ast.Attribute, ast.Subscript)):
             return self._state(node.value, depth + 1)
@@ -2698,7 +2698,7 @@ def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.C
             perm = _view_perms(p, view, entry, facts, _Request(route.method, route.action), route.perms, view.owners.get(getattr(fn, "name", ""), mod))
             if perm_value is not None:
                 deps.names.append(f"permission_classes = {_chain_attr(view.chain, 'permission_classes')[0].seg(perm_value)}")  # type: ignore[union-attr]
-            if fetches and unchecked and getter is not None and perm.obj_authz == "resource":
+            if fetches and getter is not None and unchecked and perm.obj_authz == "resource":
                 perm.evidence = [e for e in perm.evidence if "has_object_permission" not in e] + [
                     f"get_object never calls check_object_permissions, so the object permissions do not run ({getter.where})"]
             elif fetches:
