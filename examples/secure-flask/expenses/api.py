@@ -91,6 +91,8 @@ def upload_receipt(expense_id):
 @login_required
 def submit_expense(expense_id):
     expense = db.first_or_404(db.select(Expense).filter_by(id=expense_id, owner_id=current_user.id))
+    if expense.status not in ("draft", "rejected"):
+        abort(409, "Only draft or rejected expenses can be submitted")
     expense.status = "submitted"
     record_audit("expense.submit", "expense", expense.id)
     db.session.commit()

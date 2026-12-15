@@ -359,5 +359,24 @@ class PythonHttpMiddleware(unittest.TestCase):
         self.assertEqual(("none", 1), self.scan("", **{"main.py": main.format("")}))
 
 
+class ToolsOfEachServer(_Base):
+    def test_severity_depends_on_the_servers_own_tools(self):
+        server = """
+            from mcp.server.fastmcp import FastMCP
+            mcp = FastMCP("{name}")
+            @mcp.tool()
+            def {tool}(item_id: int):
+                {body}
+            mcp.run(transport="streamable-http")
+            """
+        result = self.scan({
+            "weather.py": server.format(name="weather", tool="forecast", body="return 'sunny'"),
+            "admin.py": server.format(name="admin", tool="delete_item",
+                                      body="return db.query(Item).filter(Item.id == item_id).delete()"),
+        })
+        self.assertEqual({"weather.py": "high", "admin.py": "critical"},
+                         {f.location.path: f.severity for f in hits(result, "PSC-MCP-001")})
+
+
 if __name__ == "__main__":
     unittest.main()

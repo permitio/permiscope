@@ -255,3 +255,29 @@ def test_role_change_is_audited(
     assert event.actor_id == riverside.admin.id
     assert event.resource_id == str(riverside.colleague.id)
     assert event.details == {"previous_role": "clinician", "new_role": "billing"}
+
+
+@pytest.mark.parametrize("path", ["/patients/", "/orgs/{org_id}/patients", "/records/"])
+def test_billing_staff_cannot_list_phi(
+    client: TestClient, db: Session, riverside: Clinic, auth_headers: AuthHeaders, path: str
+) -> None:
+    riverside.colleague.role = "billing"
+    db.commit()
+    response = client.get(path.format(org_id=riverside.org.id), headers=auth_headers(riverside.colleague))
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("path", "action"),
+    [("/patients/", "patient.list"), ("/orgs/{org_id}/patients", "patient.list"), ("/records/", "record.list")],
+)
+def test_phi_lists_are_audited(
+    client: TestClient, db: Session, riverside: Clinic, auth_headers: AuthHeaders, path: str, action: str
+) -> None:
+    response = client.get(path.format(org_id=riverside.org.id), headers=auth_headers(riverside.clinician))
+    assert response.status_code == 200
+
+    event = db.scalar(select(AuditEvent).where(AuditEvent.action == action))
+    assert event is not None
+    assert event.actor_id == riverside.clinician.id
+    assert list(event.details.values()) == [[row["id"] for row in response.json()]]

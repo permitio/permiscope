@@ -66,7 +66,7 @@ Build failures are limited to **verified security regressions** and **determinis
 - **The CLI gate is opt-in.** `--fail-on` defaults to `none`. The documented recipe, which is also the default of the GitHub Action and the pre-commit hook, is `--fail-on high --min-confidence high`.
 - **What the gate counts:** only `status=open` findings with severity ≥ `--fail-on` **and** confidence ≥ `--min-confidence`. For `diff`, it counts only `new_findings`.
 - **Tighten gradually.** Move to `--min-confidence medium` only after a few weeks of triage show that medium-confidence findings in this repo are mostly real.
-- **Probability filter (optional).** `--min-probability balanced` drops open findings below the calibrated cutoff before the gate and the report see them, on `scan`, `report`, `diff`, and `goldfish`, except critical and high vulnerabilities at high confidence that nothing argues against. It also takes a number (`0.5` or `50%`). On held-out judged real-world findings the balanced cutoff (`0.39`) kept 71.9% of real findings at 71.9% precision and hid over 80% of what the scan reports; on the example apps it kept 96.1% of the planted vulnerabilities. Use it to quiet a noisy PR check, and keep the unfiltered JSON as the artifact so nothing is lost.
+- **Probability filter (optional).** `--min-probability balanced` drops open findings below the calibrated cutoff before the gate and the report see them, on `scan`, `report`, `diff`, and `goldfish`, except critical and high vulnerabilities at high confidence that nothing argues against. It also takes a number (`0.5` or `50%`). The [benchmarks](https://permiscope.permit.io/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) show how many real findings the cutoff keeps and how much output it hides. Use it to quiet a noisy PR check, and keep the unfiltered JSON as the artifact so nothing is lost.
 - **Exit codes.** `1` means the gate failed. `2` (usage or config error) and `3` (internal error) are pipeline faults to fix. Never append `|| true` to a Permiscope command, because that hides 2 and 3 as well.
 
 **Baselines for brownfield adoption**
@@ -154,7 +154,7 @@ jobs:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    permissions: {contents: read, security-events: write}
+    permissions: {contents: read, security-events: write, actions: read}   # actions: read is for private repositories
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }

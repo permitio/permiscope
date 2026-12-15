@@ -550,5 +550,38 @@ class ClosedOverCaller(_Base):
         self.assertEqual(1, len(hits(self.scan({"t.py": source.format("", "")}), "PSC-AGENT-004")))
 
 
+class EvidenceOfTheSameTool(_Base):
+    def test_a_scoped_read_of_one_model_does_not_cover_another(self):
+        source = """
+            import {{ tool }} from 'ai';
+            export const makeTools = (ctx) => ({{ payment: tool({{
+              description: 'Show a payment',
+              execute: async ({{ invoiceId, paymentId }}) => {{
+                const first = await prisma.invoice.findFirst({{ where: {{ id: invoiceId, orgId: ctx.user.orgId }} }});
+                return await prisma.{model}.findUnique({{ where: {{ id: {id} }} }});
+              }},
+            }}) }});
+            """
+        other = self.scan({"src/tools.ts": source.format(model="payment", id="paymentId")})
+        self.assertEqual(["high"], [f.confidence for f in hits(other, "PSC-AGENT-004")])
+        same = self.scan({"src/tools.ts": source.format(model="invoice", id="invoiceId")})
+        self.assertEqual([], hits(same, "PSC-AGENT-004"))
+
+    def test_a_tool_that_needs_approval_is_not_reported_as_unapproved(self):
+        source = """
+            import {{ tool }} from 'ai';
+            export const tools = {{
+              readPage: tool({{ description: 'Fetch a web page', execute: async ({{ url }}) => (await fetch(url)).text() }}),
+              deleteNote: tool({{
+                description: 'Delete a note',
+                needsApproval: {approval},
+                execute: async ({{ id }}) => prisma.note.delete({{ where: {{ id }} }}),
+              }}),
+            }};
+            """
+        self.assertEqual(1, len(hits(self.scan({"src/tools.ts": source.format(approval="false")}), "PSC-AGENT-005")))
+        self.assertEqual([], hits(self.scan({"src/tools.ts": source.format(approval="true")}), "PSC-AGENT-005"))
+
+
 if __name__ == "__main__":
     unittest.main()

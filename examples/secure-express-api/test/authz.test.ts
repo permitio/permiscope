@@ -82,17 +82,19 @@ beforeAll(async () => {
 
   ({ prisma } = await import('../src/db'));
   const { createApp } = await import('../src/app');
+  const { hashPassword } = await import('../src/lib/passwords');
   app = createApp({ sessionStore: new session.MemoryStore() });
 
   const suffix = Date.now().toString(36);
   const orgA = await prisma.organization.create({ data: { name: 'Org A', slug: `org-a-${suffix}` } });
   const orgB = await prisma.organization.create({ data: { name: 'Org B', slug: `org-b-${suffix}` } });
+  const passwordHash = await hashPassword(`correct-horse-${suffix}`);
   const mkUser = async (name: string, orgId: string, orgRole: string) => {
     const user = await prisma.user.create({
       data: {
         email: `${name}-${suffix}@example.test`,
         name,
-        passwordHash: 'not-a-real-hash',
+        passwordHash,
         orgId,
         memberships: { create: { orgId, role: orgRole } },
       },
@@ -229,6 +231,12 @@ describe('mass assignment', () => {
 });
 
 describe('webhooks and abuse controls', () => {
+  it('answers 500 when a handler fails, and keeps serving', async () => {
+    // Postgres rejects a NUL byte in text, so the lookup throws.
+    await request(app).get('/api/projects/%00').set('Authorization', `Bearer ${tokenFor(fx.alice)}`).expect(500);
+    await request(app).get('/healthz').expect(200);
+  });
+
   it('rejects unsigned Stripe webhooks', async () => {
     await request(app)
       .post('/webhooks/stripe')

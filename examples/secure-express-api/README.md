@@ -5,7 +5,7 @@ customers, collect payment through Stripe, and share read-only invoice links.
 The same service hosts an MCP server for AI clients and a support assistant
 that can look up customers, refund payments and run finance reports.
 
-Express 4, Prisma, the Vercel AI SDK and the MCP TypeScript SDK.
+Express 5, Prisma, the Vercel AI SDK and the MCP TypeScript SDK.
 
 ## Access model
 

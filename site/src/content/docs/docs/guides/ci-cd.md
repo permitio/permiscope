@@ -19,7 +19,7 @@ Fail builds only for **verified regressions** and **failing deterministic tests*
 
 The CLI's `--fail-on` defaults to `none`, so gating is opt-in there. The GitHub Action and the pre-commit hook default to `high` with `high` confidence. Move to `--min-confidence medium` only after a few weeks of triage show that medium-confidence findings in your codebase are mostly real.
 
-If the check is still noisy, add `--min-probability balanced`. It drops open findings below the calibrated [balanced cutoff](/docs/concepts/findings/#probability) before the gate and the report see them, except critical and high vulnerabilities at high confidence that nothing argues against. On judged real-world findings the cutoff alone kept about seven in ten real findings while hiding nearly two-thirds of the output, and it kept 98.5% of the planted bugs in the example apps ([benchmarks](/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff)). Keep the unfiltered JSON as your artifact so nothing is lost.
+If the check is still noisy, add `--min-probability balanced`. It drops open findings below the calibrated [balanced cutoff](/docs/concepts/findings/#probability) before the gate and the report see them, except critical and high vulnerabilities at high confidence that nothing argues against. On judged real-world findings the cutoff alone kept about seven in ten real findings while hiding about four-fifths of the output, and it kept nearly all of the planted bugs in the example apps ([benchmarks](/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff)). Keep the unfiltered JSON as your artifact so nothing is lost.
 
 ## GitHub Action
 
@@ -77,6 +77,10 @@ The action scans to JSON with the runner's Python, writes a Markdown report to t
 The same steps with the CLI, scanning once and re-rendering from JSON:
 
 ```yaml
+permissions:
+  contents: read
+  security-events: write # upload SARIF to code scanning
+  actions: read # needed by upload-sarif in private repositories
 steps:
   - uses: actions/checkout@v7
     with: { persist-credentials: false }

@@ -244,5 +244,17 @@ class Contract(unittest.TestCase):
         self.assertEqual(set(), fitted - emitted, "calibration.py names signals that screening.py no longer emits")
 
 
+class SignalsStayWithTheirRules(unittest.TestCase):
+    def test_other_rules_and_unguarded_lines_get_no_signal(self):
+        placeholder = {"src/app.js": "const key = 'change-me-in-production'\n"}
+        client = {"src/app.js": "'use client'\nexport const same = a === b\n"}
+        plain = {"src/app.js": "const app = express();\nconst key = 'k3x9QpL2vR8sT1wY';\n"}
+        for key, rule, files in (("placeholder-value", "PSC-AUTHN-006", placeholder),
+                                 ("client-side-code", "PSC-AUTHN-003", client),
+                                 ("dev-guard", "PSC-AUTHN-004", plain)):
+            with self.subTest(key=key):
+                self.assertNotIn(key, keys(finding(rule, "authentication"), files=files))
+
+
 if __name__ == "__main__":
     unittest.main()
