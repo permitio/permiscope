@@ -1793,5 +1793,46 @@ class UnauthenticatedChanges(unittest.TestCase):
         self.assertEqual(["POST /notes"], self.found(self.express("app.use(optionalAuth);")))
 
 
+class StubHandlers(unittest.TestCase):
+    """Only a handler whose own body does nothing but refuse is a stub."""
+
+    NEST = """
+        import {{ Controller, Delete, Param, Patch, Body, NotFoundException }} from '@nestjs/common';
+        import {{ ApiResponse }} from '@nestjs/swagger';
+        @Controller('users')
+        export class UsersController {{
+          @Patch(':id')
+          @ApiResponse({{ status: 404, description: 'User not found', type: () => ErrorDto }})
+          changeRole(@Param('id') id: string, @Body('role') role: string) {{ {body} }}
+        }}
+        """
+
+    def found(self, files):
+        return hits(scan_files(files), "PSC-AUTHN-011")
+
+    def test_documented_404_does_not_hide_a_handler(self):
+        nest = {"package.json": '{"dependencies": {"@nestjs/common": "10.4.0"}}'}
+        for body, count in (("return this.usersService.changeRole(id, role);", 1), ("throw new NotFoundException();", 0)):
+            self.assertEqual(count, len(self.found({**nest, "src/users.controller.ts": self.NEST.format(body=body)})), body)
+        for options, body, count in (
+            ("{ schema: { response: { 404: errorSchema } } }, ", "{ await suspendTenant(request.params.id); return reply.code(204).send(); }", 1),
+            ("{ errorHandler: (e, r, reply) => reply.code(404).send() }, ", "{ await suspendTenant(request.params.id); }", 1),
+            ("{ schema: { response: { 404: errorSchema } } }, ", "{ return reply.code(410).send(); }", 0),
+            ("", "reply.code(410).send()", 0),
+        ):
+            route = f"const app = require('fastify')();\napp.post('/tenants/:id', {options}async (request, reply) => {body});\n"
+            self.assertEqual(count, len(self.found({"package.json": '{"dependencies": {"fastify": "4.28.0"}}', "app.js": route})), route)
+
+    def test_python_stub_under_a_decorator(self):
+        flask = "from flask import Flask, abort\napp = Flask(__name__)\n@app.route('/admin/export', methods=['DELETE'])\ndef export():\n    "
+        fastapi = "from fastapi import FastAPI, HTTPException\napp = FastAPI()\n@app.delete('/admin/export')\ndef export():\n    "
+        for source, count in (
+            (flask + "abort(410)\n", 0), (fastapi + "raise HTTPException(410)\n", 0),
+            (flask + "purge_exports()\n", 1), (flask + "abort(410, purge_exports())\n", 1),
+            (fastapi + "raise HTTPException(404, detail=purge_exports())\n", 1), (fastapi + "raise HTTPException(500)\n", 1),
+        ):
+            self.assertEqual(count, len(self.found({"app.py": source})), source)
+
+
 if __name__ == "__main__":
     unittest.main()
