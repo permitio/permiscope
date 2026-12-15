@@ -3,8 +3,8 @@ requires = ["hatchling>=1.21", "hatch-fancy-pypi-readme>=24.1"]
 build-backend = "hatchling.build"
 
 [project]
-name = "permiscope"
-version = "0.4.2"
+name = "permit-permiscope"
+version = "0.5.0"
 description = "Local-first authentication, authorization, and agent/MCP access reviewer for codebases."
 dynamic = ["readme"]
 license = "Apache-2.0"
@@ -32,7 +32,7 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/permitio/permiscope"
+Homepage = "https://permiscope.permit.io"
 Documentation = "https://permiscope.permit.io/docs/"
 Source = "https://github.com/permitio/permiscope"
 Changelog = "https://github.com/permitio/permiscope/blob/main/CHANGELOG.md"

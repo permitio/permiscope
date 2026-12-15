@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Requires Python ≥ 3.9 (stdlib only). Works offline; no network from the scanner.
 metadata:
   author: permitio
-  version: "0.4.2"
+  version: "0.5.0"
   homepage: https://github.com/permitio/permiscope
 ---
 

@@ -2,7 +2,7 @@
   "name": "permiscope-site",
   "private": true,
   "type": "module",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Marketing site and documentation for Permiscope by Permit.io",
   "license": "Apache-2.0",
   "engines": {

@@ -36,7 +36,9 @@ It's open source, runs locally in your coding assistant or terminal, and doesn't
 | Assistant | Install |
 |---|---|
 | **Claude Code** | `/plugin marketplace add permitio/permiscope`, then `/plugin install permiscope@permiscope` |
+| **Claude apps** (claude.ai, Desktop, Cowork) | Upload [`permiscope-skill.zip`](https://github.com/permitio/permiscope/releases/latest/download/permiscope-skill.zip) in your [skills list](https://claude.ai/customize/skills/yours) |
 | **Cursor** | **Settings → Plugins → From GitHub Repository**, then enter `permitio/permiscope` |
+| **VS Code / Copilot** | **Chat: Install Plugin from Source**, then enter `https://github.com/permitio/permiscope` |
 | **Codex** | `codex plugin marketplace add permitio/permiscope`, then `codex plugin add permiscope@permiscope` |
 | **Gemini CLI** | `gemini extensions install https://github.com/permitio/permiscope` |
 | **Any Agent Skills client** | `npx skills add permitio/permiscope` |
@@ -109,7 +111,7 @@ Its inventory recognizes more than 200 npm and PyPI packages for authentication,
 
 ```text
 $ permiscope scan ./examples/vulnerable-express-api --limit 4
-Permiscope 0.4.2 — authN/authZ review
+Permiscope 0.5.0 — authN/authZ review
 Root: ./examples/vulnerable-express-api
 Inventory: Express · languages typescript:25 · 31/32 files analyzed
 Entrypoints: 39 (authn enforced=22 none=13 unknown=3; authz resource=1 none=27 unknown=2)
@@ -181,7 +183,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: permitio/permiscope@v0.4.2  # a release tag or commit SHA
+      - uses: permitio/permiscope@v0.5.0  # a release tag or commit SHA
         with:
           fail-on: high  # 'none' to observe first
           min-confidence: high

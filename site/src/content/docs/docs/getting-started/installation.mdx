@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install Permiscope as a plugin for Claude Code, Cursor, Codex, or Gemini CLI, as an Agent Skill, or as a standalone CLI.
+description: Install Permiscope as a plugin for Claude Code, the Claude apps, Cursor, VS Code, Codex, or Gemini CLI, as an Agent Skill, or as a standalone CLI.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -20,9 +20,22 @@ Permiscope is one repository that installs in several ways. The skill and the CL
 
 Claude Code reads the marketplace in `.claude-plugin/` and installs only the plugin folder, `plugins/permiscope/`.
 
+### Claude apps (claude.ai, Claude Desktop, Cowork)
+
+Permiscope isn't in Anthropic's plugin directory yet. Until it is, add the skill yourself:
+
+1. Download [`permiscope-skill.zip`](https://github.com/permitio/permiscope/releases/latest/download/permiscope-skill.zip) from the latest release. It holds one `permiscope/` folder with `SKILL.md`, its references, and the engine.
+2. In Claude, open your [skills list](https://claude.ai/customize/skills/yours), upload the ZIP, and turn the skill on. Skills need code execution to be on.
+
+The scanner reads a repository, so it is most useful where Claude can see your code: Claude Code, Cowork with a connected folder, or a repository you upload.
+
 ### Cursor
 
 Open **Settings → Plugins → From GitHub Repository** and enter `permitio/permiscope`. Cursor reads `.cursor-plugin/marketplace.json`, which points at `plugins/permiscope/`.
+
+### VS Code and GitHub Copilot
+
+Run **Chat: Install Plugin from Source** from the Command Palette and enter `https://github.com/permitio/permiscope`. VS Code reads the Agent Plugins manifest, `plugins/permiscope/plugin.json`. To browse it as a marketplace instead, open **Chat: Open Customizations**, then **Browse**, **Configure Marketplaces**, and **Add Marketplace** with `permitio/permiscope`.
 
 ### Codex
 
@@ -73,7 +86,7 @@ python3 permiscope/plugins/permiscope/skills/permiscope/scripts/permiscope.py sc
 
 ## CI and hooks
 
-- **GitHub Action:** `uses: permitio/permiscope@v0.4.2`, or a commit SHA. See [CI/CD and GitHub Action](/docs/guides/ci-cd/).
+- **GitHub Action:** `uses: permitio/permiscope@v0.5.0`, or a commit SHA. See [CI/CD and GitHub Action](/docs/guides/ci-cd/).
 - **pre-commit:** the repository publishes a hook with id `permiscope`. See [pre-commit](/docs/guides/ci-cd/#pre-commit).
 
 <Aside type="note" title="What the install touches">

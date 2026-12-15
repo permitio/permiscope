@@ -25,7 +25,7 @@ VERSION = r"\d+\.\d+\.\d+"
 # Each pattern's single group is the version to replace.
 FIELDS = [
     ("pyproject.toml", r'^version = "({v})"'),
-    ("uv.lock", r'^name = "permiscope"\nversion = "({v})"'),
+    ("uv.lock", r'^name = "permit-permiscope"\nversion = "({v})"'),
     ("plugins/permiscope/skills/permiscope/scripts/permiscope/__init__.py", r'^__version__ = "({v})"'),
     ("plugins/permiscope/skills/permiscope/SKILL.md", r'^  version: "({v})"'),
     ("plugins/permiscope/plugin.json", r'^  "version": "({v})"'),

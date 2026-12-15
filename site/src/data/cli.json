@@ -1,5 +1,5 @@
 {
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Review authentication, authorization, and agent/MCP access risks in a codebase.",
   "commands": [
     {

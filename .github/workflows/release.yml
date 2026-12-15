@@ -220,7 +220,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/project/permiscope/
+      url: https://pypi.org/project/permit-permiscope/
     permissions:
       id-token: write # PyPI's trusted publishing and the attestations
     steps:
@@ -246,7 +246,7 @@ jobs:
         run: |
           gh release download "$TAG" --pattern "*.whl" --dir release
           for _ in $(seq 20); do
-            python3 -m pip download --quiet --no-deps --only-binary :all: --dest pypi "permiscope==${TAG#v}" && break
+            python3 -m pip download --quiet --no-deps --only-binary :all: --dest pypi "permit-permiscope==${TAG#v}" && break
             sleep 15
           done
           cmp pypi/*.whl release/*.whl

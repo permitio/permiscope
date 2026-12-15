@@ -7,12 +7,12 @@ Versions are `MAJOR.MINOR.PATCH`. One version covers everything the repository s
 | What | Where | Needed for |
 |---|---|---|
 | An environment named `release` with required reviewers, no admin bypass, and deployments only from release tags (`v[0-9]*`) | Repository settings | The GitHub release. Create it before the first release: GitHub otherwise creates one without any rules. The workflow itself uses `GITHUB_TOKEN` |
-| A [trusted publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) for the `permiscope` project: owner `permitio`, repository `permiscope`, workflow `release.yml`, environment `pypi` | pypi.org | Publishing to PyPI |
+| A [trusted publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) for the `permit-permiscope` project (`permiscope` on PyPI belongs to an unrelated project; the command is still `permiscope`): owner `permitio`, repository `permiscope`, workflow `release.yml`, environment `pypi` | pypi.org | Publishing to PyPI |
 | An environment named `pypi`, ideally with required reviewers, and the repository variable `PUBLISH_PYPI` set to `true` | Repository settings | Publishing to PyPI |
 | A public repository, or GitHub Enterprise Cloud | Repository settings | Build provenance attestations, which the workflow skips otherwise |
 | Vercel's GitHub App with access to this repository, and a Vercel project with Root Directory `site` | Vercel and GitHub organization settings | Deploying the docs site from `main` ([`site/README.md`](site/README.md#deploy)) |
 
-Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes only to GitHub, and users install with `pipx install git+https://github.com/permitio/permiscope@vX.Y.Z`. The workflow skips PyPI while the repository is private, so a tag cannot publish the source ahead of the repository. The README, the site's quickstart, installation page, and install tabs, and the CI examples in `plugins/permiscope/skills/permiscope/references/ci-cd.md` and `plugins/permiscope/skills/permiscope/assets/github-workflow.yml` all use the `git+` URL; after the first PyPI release, change them to `pipx install permiscope` (pinned as `permiscope==X.Y.Z` in CI).
+Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes only to GitHub, and users install with `pipx install git+https://github.com/permitio/permiscope@vX.Y.Z`. The workflow skips PyPI while the repository is private, so a tag cannot publish the source ahead of the repository. The README, the site's quickstart, installation page, and install tabs, and the CI examples in `plugins/permiscope/skills/permiscope/references/ci-cd.md` and `plugins/permiscope/skills/permiscope/assets/github-workflow.yml` all use the `git+` URL; after the first PyPI release, change them to `pipx install permit-permiscope` (pinned as `permit-permiscope==X.Y.Z` in CI). The distribution is `permit-permiscope` because `permiscope` on PyPI belongs to an unrelated project; the command it installs is still `permiscope`.
 
 ## Making the repository public
 
@@ -51,9 +51,22 @@ Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes
    - downloads the published files, checks their checksums and provenance, and runs the wheel;
    - publishes to PyPI when `PUBLISH_PYPI` is `true`, and compares PyPI's wheel with the release's.
 
-6. Check the result: the release page, `pipx install permiscope==0.3.1` (or the `git+` URL), and a workflow that uses `permitio/permiscope@v0.3.1`.
+6. Check the result: the release page, `pipx install permit-permiscope==0.3.1` (or the `git+` URL), and a workflow that uses `permitio/permiscope@v0.3.1`.
 
 The first change merged after a release starts a new `## Unreleased` section at the top of `CHANGELOG.md`.
+
+## Listings after a release
+
+| Listing | What to do |
+|---|---|
+| PyPI, Gemini CLI, skills.sh, crawled directories, the Claude apps' `permiscope-skill.zip` | Nothing: the release workflow and the directories pick it up |
+| GitHub Marketplace | Tick "Publish this release to the GitHub Marketplace" when you edit the release |
+| Anthropic directory | Nothing once listed: it scans the tracked branch. Raise `version` every release |
+| OpenAI directory | Upload the release's `win32.permiscope.zip` as a new version and submit it for review |
+| Cursor Marketplace | Email `marketplace-publishing@cursor.com` with the plugin name, repository, and commit |
+| Awesome Copilot, aitmpl | Update the pinned tag and commit SHA through each project's process |
+
+[`docs/launch/marketplaces.md`](docs/launch/marketplaces.md) has the status of each listing.
 
 ## When something goes wrong
 
