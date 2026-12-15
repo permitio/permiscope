@@ -75,4 +75,8 @@ if (errors.length) {
 	console.error(`check-links: ${errors.length} broken internal link(s):\n  ${errors.join('\n  ')}`);
 	process.exit(1);
 }
+if (checked === 0) {
+	console.error('check-links: found no internal links in dist/; did the build write any pages?');
+	process.exit(1);
+}
 console.log(`check-links: ${checked} internal links OK (base ${BASE || '/'})`);

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, SCRIPTS
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 # The branch rules on main name these checks. Renaming one blocks every pull request until the rules change too.
@@ -71,6 +72,43 @@ class Workflows(unittest.TestCase):
                     images = re.findall(r"(?m)^    runs-on: (\S.*)$", block) + re.findall(r"\bos: ([\w.-]+)", block)
                     self.assertTrue(images)
                     self.assertFalse([i for i in images if i.endswith("-latest")], images)
+
+    def test_every_step_stops_at_the_first_error(self):
+        """A job's `defaults: run:` replaces the workflow's, so a job that has one must name the shell again."""
+        shell = "shell: bash --noprofile --norc -euo pipefail {0}\n"
+        for path in _workflows():
+            self.assertIn(f"\ndefaults:\n  run:\n    {shell}", path.read_text(encoding="utf-8"), path.name)
+            for job, block in _jobs(path).items():
+                if "\n    defaults:\n" in block:
+                    with self.subTest(workflow=path.name, job=job):
+                        self.assertIn(f"\n        {shell}", block)
+
+    def test_a_pull_request_gets_one_run_from_its_tip_whatever_its_base(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("\non:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\n", text)
+        self.assertIn(
+            "\nconcurrency:\n"
+            "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", text)
+        for path in _workflows():
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                if path.name != "ci.yml":
+                    self.assertNotRegex(text, r"(?m)^  pull_request:")
+                if re.search(r"(?m)^  workflow_call:", text):
+                    # A called workflow has its caller's name, so the same group would cancel the run that called it.
+                    self.assertNotIn("\nconcurrency:", text)
+                # A cancelled run stops, except for the gate, which must fail instead of being skipped.
+                always = [job for job, block in _jobs(path).items() if re.search(r"(?m)^ +if: .*always\(\)", block)]
+                self.assertEqual(["ci"] if path.name == "ci.yml" else [], always)
+
+    def test_a_release_waits_for_ci_and_the_security_scans(self):
+        jobs = _jobs(WORKFLOWS / "release.yml")
+        self.assertIn("    uses: ./.github/workflows/security.yml", jobs["security"])
+        self.assertIn("    needs: [build, security]\n", jobs["attest"])
+        self.assertIn("    needs: attest\n", jobs["github-release"])
+        self.assertIn('gh run list --workflow ci.yml --branch main --commit "$commit" --status success', jobs["build"])
+        self.assertIn("sbom-path: sbom/permiscope.cdx.json", jobs["attest"])
 
     def test_a_caller_grants_what_the_called_workflow_needs(self):
         """GitHub refuses the whole run when a called job asks for a permission its caller does not grant."""
@@ -150,6 +188,33 @@ class CiGate(unittest.TestCase):
         for needs in ("", "[]", "null", "not json", '{"lint": {}}', "{}"):
             with self.subTest(needs=needs):
                 self.assertEqual(2, self.run_gate(needs)[0])
+
+
+class RunTests(unittest.TestCase):
+    def outcome(self, body, may_skip=False, minimum=1):
+        """The exit code and the output for a run of one test that calls `body`, with the real runner."""
+        script = _script("run_tests")
+        suite = unittest.TestSuite([unittest.FunctionTestCase(body)] if body else [])
+        result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+        out = io.StringIO()
+        with mock.patch.object(script, "MIN_TESTS", minimum), contextlib.redirect_stdout(out):
+            return script.outcome(result, may_skip), out.getvalue()
+
+    def test_passes_when_enough_tests_passed(self):
+        self.assertEqual((0, ""), self.outcome(lambda: None))
+
+    def test_a_failed_test_fails(self):
+        self.assertEqual(1, self.outcome(lambda: self.fail("planted"))[0])
+
+    def test_a_skipped_test_fails_unless_skips_are_allowed(self):
+        code, out = self.outcome(lambda: self.skipTest("no bash"))
+        self.assertEqual(1, code)
+        self.assertIn("was skipped: no bash", out)
+        self.assertEqual(0, self.outcome(lambda: self.skipTest("no bash"), may_skip=True)[0])
+
+    def test_too_few_tests_do_not_pass(self):
+        self.assertEqual(2, self.outcome(None)[0])
+        self.assertEqual(2, self.outcome(lambda: None, minimum=2)[0])
 
 
 class ScanSecrets(unittest.TestCase):
@@ -316,6 +381,58 @@ class CheckDist(unittest.TestCase):
         found = self.problems()
         self.assertIn("linux.permiscope.tar.gz: no plugin.json at its root", found)
         self.assertIn("the plugin archives differ", found)
+
+
+class CheckWheel(unittest.TestCase):
+    def setUp(self):
+        self.check = _script("check_wheel")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def problems(self, code=None):
+        """What is wrong with the engine in this checkout, or with a command that only runs `code`."""
+        command = [sys.executable, "-c", code] if code else [sys.executable, str(SCRIPTS / "permiscope.py")]
+        return self.check.problems(command, self.tmp)
+
+    def test_the_engine_passes(self):
+        self.assertEqual([], self.problems())
+
+    def test_a_command_that_does_nothing_fails(self):
+        found = self.problems("pass")
+        self.assertIn("permiscope --version is not the version in pyproject.toml", found)
+        self.assertIn(f"permiscope scan {self.check.VULNERABLE} --fail-on critical -q exited 0, expected 1.", found)
+        self.assertEqual(["no report.html", "no briefs/*.md"], found[-2:])
+
+    def test_a_command_that_always_fails_does_not_pass_the_secure_twin(self):
+        self.assertIn(f"permiscope scan {self.check.SECURE} --fail-on low --min-confidence medium -q exited 1, expected 0.",
+                      self.problems("raise SystemExit(1)"))
+
+    def test_wrong_usage_exits_2(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(2, self.check.main([]))
+
+
+class CheckAction(unittest.TestCase):
+    APP = "examples/vulnerable-express-api/package.json"
+
+    def problems(self, uris=(APP,), **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            sarif = Path(tmp, "permiscope.sarif")
+            locations = [{"physicalLocation": {"artifactLocation": {"uri": uri}}} for uri in uris]
+            sarif.write_text(json.dumps({"runs": [{"results": [{"locations": locations}]}]}), encoding="utf-8")
+            return _script("check_action").problems(
+                {"OUTCOME": "failure", "OPEN": "3", "SECURE_OPEN": "0", "SARIF": str(sarif), **env}, ROOT)
+
+    def test_the_expected_results_pass(self):
+        self.assertEqual([], self.problems())
+
+    def test_each_wrong_result_fails(self):
+        for env in ({"OUTCOME": "success"}, {"OPEN": "0"}, {"OPEN": ""}, {"SECURE_OPEN": "1"}, {"SECURE_OPEN": ""},
+                    {"SARIF": ""}, {"uris": ()}, {"uris": ("package.json",)},
+                    {"uris": (self.APP, "examples/vulnerable-express-api/gone.js")}):
+            with self.subTest(**env):
+                self.assertEqual(1, len(self.problems(**env)))
 
 
 if __name__ == "__main__":

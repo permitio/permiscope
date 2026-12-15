@@ -7,6 +7,13 @@ description: "Release notes for Permiscope by Permit.io."
 
 ## Unreleased
 
+### Releases and contributors
+
+- Releases made while the repository is public also carry a signed CycloneDX SBOM for the sdist and wheel
+- A release stops unless CI passed on `main` for the tagged commit, and it audits the locked dependencies and scans the whole history for secrets before anything is published
+- `make lint` type-checks the Python code with ty, and the docs site is linted with oxlint and type-checked before it builds
+- CI fails when too few unit tests ran or one was skipped, when no example app was measured, and when the site has no links to check
+
 ### Brand, site, and docs
 
 - New identity for Permit Permiscope: a mark that draws a periscope as a P whose foot kicks into a checkmark, Permit.io's orange and violet, and Bricolage Grotesque, Manrope, and IBM Plex Mono. Logos, icons, and colours are in `assets/brand/`
@@ -316,7 +323,7 @@ Regenerate a baseline that holds one of these, or the finding shows up as new on
 - **Goldfish:** row-level security and policy-as-code files count as counter-evidence only for authorization, agentic, and MCP findings, so "Policy-as-code without tests" is no longer contested by the policy files themselves. Project-level notes no longer appear in a brief's reading list
 - **More secrets redacted:** keys passed straight to `jwt.sign`/`jwt.verify`, `createHmac`, `hmac.new`, `cookieParser`, or `new TextEncoder().encode(...)` are masked in every format and in Goldfish briefs, and so is source text attached to entrypoints and MCP servers in `scan --format json` and `discover`
 - Dependency version specs such as `"jsonwebtoken": "^8.5.1"` are no longer redacted as secrets
-- **Faster on large TypeScript repositories:** resolving an import no longer searches the whole file list, and JavaScript and TypeScript sources are parsed once per scan instead of twice. Twenty's server (11,466 files) went from 109 to 40 seconds with identical results
+- **Faster on large TypeScript repositories:** resolving an import no longer searches the whole file list, and JavaScript and TypeScript sources are parsed once per scan instead of twice. A large server codebase went from 109 to 40 seconds with identical results
 - `PSC-MCP-005` findings describe their agentic impact like the other MCP rules
 - Fixed a malformed counter-evidence line and a duplicated claim in Goldfish briefs
 

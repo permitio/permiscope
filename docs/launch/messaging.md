@@ -55,7 +55,7 @@ Only these, with the source next to them. Refresh them from `site/src/data/bench
 | Claim | Source |
 |---|---|
 | 155 of 155 planted bugs found across 5 labelled example apps, with 0 findings on their secure twins | `make eval`, benchmarks page |
-| 16 open-source codebases scanned, 1,008 entrypoints reconstructed | Benchmarks page, version 0.3.0 run |
+| 12 open-source codebases scanned, 803 entrypoints reconstructed | `reports/real-world.json` |
 | On 96 judged findings from 25 repositories, Goldfish reviewers marked every real one confirmed or likely, and none of 56 dismissals hid a real finding | Benchmarks page, calibration |
 | 64 rules in 7 areas | `permiscope rules` |
 

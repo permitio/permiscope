@@ -17,8 +17,10 @@ Every release after 0.4.2 carries a `SHA256SUMS` file. Releases made while the r
 gh release download vX.Y.Z --repo permitio/permiscope --dir permiscope-release
 cd permiscope-release
 sha256sum --check --strict SHA256SUMS
-gh attestation verify permiscope-*.whl --repo permitio/permiscope --signer-workflow permitio/permiscope/.github/workflows/release.yml
+gh attestation verify *.whl --repo permitio/permiscope --signer-workflow permitio/permiscope/.github/workflows/release.yml
 ```
+
+The sdist and wheel of those releases also carry a signed CycloneDX SBOM. To check it, add `--predicate-type https://cyclonedx.org/bom` to the last command.
 
 ## Reporting a vulnerability
 

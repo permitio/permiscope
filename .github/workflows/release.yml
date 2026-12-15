@@ -20,11 +20,19 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 jobs:
+  # An advisory published since the commit was merged stops the release, and so does a secret anywhere in the history.
+  security:
+    name: security
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+    permissions:
+      contents: read # the called jobs' checkouts
+
   build:
     name: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read # the result of CI
       contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,11 +49,23 @@ jobs:
           enable-cache: false
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # The tests below run on one system; CI ran them on every supported one.
+      - name: CI passed on main for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          passed="$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success --json databaseId --jq length)"
+          if ! [ "$passed" -gt 0 ]; then
+            echo "::error title=Release::CI has not passed on main for $commit. Once it has, re-run this workflow."
+            exit 1
+          fi
       - name: The tag matches the code, CHANGELOG.md, and the documented pins
         run: python scripts/set_version.py --check "$GITHUB_REF_NAME"
       - name: Unit tests and example evaluation
         run: |
-          python -W error -m unittest discover -s tests -t .
+          python -W error .github/scripts/run_tests.py
           python tests/eval_examples.py
       - name: Build the sdist and wheel
         run: uv run --locked python -m build --no-isolation --outdir dist
@@ -57,6 +77,8 @@ jobs:
         run: make plugin-archives PLUGIN_DIST=plugin-dist
       - name: The files hold what they should
         run: python .github/scripts/check_dist.py dist plugin-dist
+      - name: List what the package depends on, as a CycloneDX SBOM
+        run: uv export --locked --no-dev --format cyclonedx1.5 --preview-features sbom-export --output-file sbom/permiscope.cdx.json
       - name: Collect the release's files and their checksums
         run: |
           mkdir release-assets
@@ -76,10 +98,16 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom/
+          if-no-files-found: error
+          retention-days: 7
 
   attest:
     name: attest
-    needs: build
+    needs: [build, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -91,12 +119,26 @@ jobs:
         with:
           name: release-assets
           path: release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom
       # A private repository needs GitHub Enterprise Cloud for attestations.
       - name: Attest build provenance
         if: github.event.repository.visibility == 'public'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release-assets/*
+      - name: Attest the SBOM of the sdist and wheel
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+          sbom-path: sbom/permiscope.cdx.json
 
   github-release:
     name: github-release
@@ -159,6 +201,8 @@ jobs:
           for file in release/*; do
             gh attestation verify "$file" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml"
           done
+          gh attestation verify release/*.whl --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --predicate-type https://cyclonedx.org/bom
       - name: The wheel installs and is this version
         env:
           TAG: ${{ github.ref_name }}
