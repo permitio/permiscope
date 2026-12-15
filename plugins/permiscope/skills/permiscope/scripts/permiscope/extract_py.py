@@ -1627,10 +1627,10 @@ def _settings_rank(path: str) -> int:
     return 0 if re.search(r"test|local|dev|debug|example|sample|\bci\b", name) else 2 if re.search(r"prod|live|deploy", name) else 1
 
 
-def _settings(p: _PyProject) -> Dict[str, Any]:
+def _settings(p: _PyProject, modules: Optional[Sequence[PyModule]] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     serializers: List[Tuple[str, int, str]] = []
-    for mod in sorted(p.modules.values(), key=lambda m: (_settings_rank(m.path), m.path)):
+    for mod in sorted(p.modules.values() if modules is None else modules, key=lambda m: (_settings_rank(m.path), m.path)):
         if mod.tree is not None:
             with guard(p.errors, mod.path, "settings extraction"):
                 _module_settings(mod, out, serializers)
@@ -1643,8 +1643,38 @@ def _settings(p: _PyProject) -> Dict[str, Any]:
     return out
 
 
+def _holds_settings(mod: PyModule) -> bool:
+    return mod.path.endswith("settings.py") or "/settings/" in "/" + mod.path or "INSTALLED_APPS" in mod.src
+
+
+def _nearest(path: str, roots: Iterable[str]) -> Optional[str]:
+    """The innermost of ``roots`` that holds ``path``."""
+    return max((r for r in roots if not r or path.startswith(r + "/")), key=len, default=None)
+
+
+def _django_projects(p: _PyProject) -> Dict[str, Dict[str, Any]]:
+    """Settings by project directory when the scan holds several Django projects, and nothing otherwise. A project is
+    the directory of its ``manage.py``, or the one that its ``ROOT_URLCONF`` is relative to."""
+    manage = [path.rpartition("/")[0] for path in p.modules if path.rpartition("/")[2] == "manage.py"]
+    held = [m for m in p.modules.values() if m.tree is not None and _holds_settings(m)]
+    roots: Set[str] = set()
+    for mod in held:
+        if not {"INSTALLED_APPS", "ROOT_URLCONF"} & set(mod.values):
+            continue
+        root = _nearest(mod.path, manage)
+        urlconf = _str(mod.values.get("ROOT_URLCONF"))
+        urls = p.module(urlconf, mod) if root is None and urlconf else None
+        if urls is not None and urlconf is not None and urls.dotted.endswith(urlconf):
+            root = urls.dotted[: -len(urlconf)].rstrip(".").replace(".", "/")
+        if root is not None:
+            roots.add(root)
+    if len(roots) < 2:
+        return {}
+    return {root: _settings(p, [m for m in held if _nearest(m.path, roots) in (root, None)]) for root in sorted(roots)}
+
+
 def _module_settings(mod: PyModule, out: Dict[str, Any], serializers: List[Tuple[str, int, str]]) -> None:
-    if mod.path.endswith("settings.py") or "/settings/" in "/" + mod.path or "INSTALLED_APPS" in mod.src:
+    if _holds_settings(mod):
         for node in mod.tree.body:  # type: ignore[union-attr]
             if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
                 continue
@@ -2162,17 +2192,28 @@ class _Django:
     paginated: bool
 
 
-def _django(p: _PyProject, b: _PyBuilder, settings: Dict[str, Any]) -> None:
+def _django_facts(p: _PyProject, settings: Dict[str, Any]) -> _Django:
     middleware = settings.get("MIDDLEWARE")
     names = [str(x) for x in middleware.known] if middleware and isinstance(middleware.known, list) else []
     login = [n for n in names if n.endswith("LoginRequiredMiddleware")]
-    facts = _Django(
+    return _Django(
         settings.get("DEFAULT_PERMISSION_CLASSES"), any("rest_framework" in m.src for m in p.modules.values()),
         "project" if any(not n.startswith("django.") for n in login) else "django" if login else "", bool(settings.get("DEFAULT_PAGINATION_CLASS")))
+
+
+def _django(p: _PyProject, b: _PyBuilder, settings: Dict[str, Any]) -> None:
+    facts = _django_facts(p, settings)
+    projects = {root: _django_facts(p, own) for root, own in _django_projects(p).items()}
+    agreed = all(own == next(iter(projects.values())) for own in projects.values())
+    shared = next(iter(projects.values())) if projects and agreed else _Django(_COMPUTED, facts.uses_drf, "", False) if projects else facts
     urls = _Urls(p)
     for entry in urls.entries():
         with guard(p.errors, f"{entry.mod.path}:{entry.line}", "view extraction"):
-            _django_entry(p, b, entry, facts, urls)
+            root = _nearest(entry.mod.path, projects)
+            if root is None and not agreed:
+                p.note(f"{entry.mod.path} is outside the {len(projects)} Django projects of this scan, whose settings differ, so what "
+                       "protects its views by default is not known.")
+            _django_entry(p, b, entry, shared if root is None else projects[root], urls)
     p.unread_routes += len(urls.unresolved)
     if urls.unresolved:
         p.note(f"{len(urls.unresolved)} URL patterns point at views that could not be read; their endpoints were not assessed "

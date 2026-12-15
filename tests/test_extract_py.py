@@ -1057,5 +1057,46 @@ class OwnGetObject(unittest.TestCase):
                 self.assertEqual("scoped-query", self.authz("        return get_object_or_404(Note, pk=pk, owner=self.request.user)\n", base, "permissions.IsAuthenticated")[0])
 
 
+class SeveralDjangoProjects(unittest.TestCase):
+    """Each project is judged by its own settings."""
+
+    LOCKED = "REST_FRAMEWORK = {'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated']}\n"
+    VIEWS = "from rest_framework.views import APIView\nclass Create(APIView):\n    def post(self, request):\n        Order.objects.create(name='x')\n"
+
+    def app(self, folder, route):
+        return {f"{folder}/urls.py": f"from django.urls import path\nfrom .views import Create\nurlpatterns = [path('{route}/', Create.as_view())]\n", f"{folder}/views.py": self.VIEWS}
+
+    def authn(self, files):
+        eps, res = django(files)
+        return {e.path.strip("/"): e.authn for e in eps.values()}, res.notes
+
+    def test_projects_found_by_their_url_configuration(self):
+        for open_one, locked in (("alpha", "zeta"), ("zeta", "alpha")):
+            files = {}
+            for name in (open_one, locked):
+                files.update(self.app(f"services/{name}/{name}", name))
+                files[f"services/{name}/{name}/settings.py"] = f"INSTALLED_APPS = []\nROOT_URLCONF = '{name}.urls'\n" + (self.LOCKED if name == locked else "")
+            with self.subTest(open=open_one):
+                self.assertEqual(({open_one: "none", locked: "enforced"}, []), self.authn(files))
+
+    def test_projects_found_by_manage_py(self):
+        files = {"a/manage.py": "", "b/manage.py": "", "a/config/settings/base.py": "INSTALLED_APPS = []\n" + self.LOCKED, "a/config/settings/production.py": "from .base import *\nDEBUG = False\n",
+                 "b/config/settings.py": "INSTALLED_APPS = []\n", **self.app("a/apps/orders", "a"), **self.app("b/apps/orders", "b")}
+        self.assertEqual(({"a": "enforced", "b": "none"}, []), self.authn(files))
+
+    def test_an_app_outside_the_projects(self):
+        files = {"a/manage.py": "", "b/manage.py": "", "a/settings.py": "INSTALLED_APPS = []\n" + self.LOCKED, "b/settings.py": "INSTALLED_APPS = []\n", **self.app("libs/orders", "shared")}
+        got, notes = self.authn(files)
+        self.assertEqual({"shared": "unknown"}, got)
+        self.assertEqual(1, len(notes))
+        files["b/settings.py"] += self.LOCKED
+        self.assertEqual(({"shared": "enforced"}, []), self.authn(files))
+
+    def test_one_project_with_apps_elsewhere(self):
+        files = {"config/settings/base.py": "INSTALLED_APPS = []\nROOT_URLCONF = 'config.urls'\n" + self.LOCKED, "config/settings/local.py": "from .base import *\nROOT_URLCONF = 'config.urls'\n",
+                 "config/urls.py": "from django.urls import include, path\nurlpatterns = [path('v1/', include('apps.orders.urls'))]\n", **self.app("apps/orders", "o")}
+        self.assertEqual(({"v1/o": "enforced"}, []), self.authn(files))
+
+
 if __name__ == "__main__":
     unittest.main()
