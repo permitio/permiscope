@@ -1183,5 +1183,30 @@ class AuthzRules(unittest.TestCase):
         self.assertEqual([], hits(nest, "PSC-AUTHN-011"))
 
 
+class ControllerInAnotherFile(unittest.TestCase):
+    """A finding in a handler that the route file only names is reported where the handler is."""
+
+    ROUTES = ("const express = require('express');\nconst { remove } = require('./controller');\nconst app = express();\n"
+              "app.use((req, res, next) => { if (!req.user) return res.status(401).end(); next(); });\napp.delete('/notes/:id', remove);\n")
+    CONTROLLER = "\n" * 8 + "exports.remove = async (req, res) => {\n  %s\n  await prisma.note.delete({ where: { id: req.params.id } });\n  res.end();\n};\n"
+
+    def test_location_and_suppression(self):
+        for comment, status in (("// deletes the note", "open"), ("// permiscope-ignore PSC-AUTHZ-001 -- shared notes", "suppressed")):
+            with self.subTest(comment=comment):
+                found = hits(scan_files({"routes.js": self.ROUTES, "controller.js": self.CONTROLLER % comment}), "PSC-AUTHZ-001")
+                self.assertEqual([("controller.js", 11, status)], [(f.location.path, f.location.line, f.status) for f in found])
+                self.assertIn("prisma.note.delete", found[0].location.snippet)
+
+    def test_a_service_next_to_the_controller(self):
+        service = ("const drop = async (id) => {\n  await prisma.note.delete({ where: { id } });\n};\n"
+                   "exports.remove = async (req, res) => {\n  await drop(req.params.id);\n  res.end();\n};\n")
+        self.assertEqual([("controller.js", 2)], [(f.location.path, f.location.line) for f in hits(scan_files({"routes.js": self.ROUTES, "controller.js": service}), "PSC-AUTHZ-001")])
+
+    def test_a_handler_that_a_route_file_passes_on(self):
+        files = {"app/api/notes/[id]/route.ts": "export { DELETE } from '@/lib/handler';\n",
+                 "lib/handler.ts": "\n\nexport async function DELETE(req, { params }) {\n  await prisma.note.delete({ where: { id: params.id } });\n}\n"}
+        self.assertEqual([("lib/handler.ts", 4)], [(f.location.path, f.location.line) for f in hits(scan_files(files), "PSC-AUTHZ-001")])
+
+
 if __name__ == "__main__":
     unittest.main()

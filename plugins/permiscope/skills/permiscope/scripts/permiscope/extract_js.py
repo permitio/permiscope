@@ -1879,10 +1879,11 @@ class _Builder:
                 )
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles or sub.authn or sub.unread_checks:
                 evidence.append(f"via {target.name} ({target.file}:{target.line})")
-                if target.file != fn.file:
-                    for op in sub.data_ops:
-                        op.file = op.file or target.file
+                for op in sub.data_ops:
+                    op.file = op.file or target.file
                 body.merge(sub)
+        for op in body.data_ops:
+            op.file = op.file or fn.file
         return body, evidence, unresolved
 
     def _credit_guards(self, f: JsFile, fn: Func, body: BodyAnalysis) -> None:
@@ -1932,6 +1933,8 @@ class _Builder:
              force_authn: Optional[Tuple[str, List[str]]] = None, ident: Optional[str] = None, extra_authz: str = "none",
              extra_authz_ev: Sequence[str] = (), handler_resolved: bool = True) -> Entrypoint:
         f = self.p.files.get(file)
+        for op in body.data_ops:
+            op.file = None if op.file == file else op.file
         mw_authn, mw_authz, mw_ev, unresolved_mw = self.p.classify_mw(f, mws) if f else ("none", "none", [], [])
         authn_ev = list(mw_ev)
         authn = mw_authn
