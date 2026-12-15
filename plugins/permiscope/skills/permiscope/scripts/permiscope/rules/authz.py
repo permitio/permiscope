@@ -1093,7 +1093,9 @@ _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
                            r"isAuthorized|hasAccess)\s*=\s*true\b|\bresolve\s*\(\s*true\s*\)")
 _CATCH_TRUE = re.compile(r"\.\s*catch\s*\(\s*(?:async\s*)?\(?[\w$\s,:]*\)?\s*=>\s*(?:\{\s*return\s+)?(?:true\b|next\s*\(\s*\))")
-_CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\s*=\s*(?:null|undefined)\b")
+_CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\s*=\s*(?:null|undefined)\b"
+                          r"|\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:isAuth|isAuthenticated|authenticated|isLoggedIn|loggedIn)"
+                          r"\s*=\s*false\b")
 _LEAVES = re.compile(r"\breturn\b|\bthrow\b|=\s*false\b|\bnext\s*\(\s*\w|\bres\s*\.|\bprocess\s*\.\s*exit")
 
 

@@ -513,6 +513,10 @@ class AuthzRules(unittest.TestCase):
                          "  try { allowed = await permit.check(u, 'read', r); } catch (e) { log(e); }\n  return allowed;\n}\n"),
             "src/c.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch(() => true);\n",
             "src/d.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch((e) => { return true; });\n",
+            "src/g.ts": ("export function requireAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n"
+                         "  catch (e) { req.isAuth = false; next(); }\n}\n"),
+            "src/h.ts": ("export function isAuth(req, res, next) {\n  req.isAuth = false;\n"
+                         "  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n  catch (e) { next(); }\n}\n"),
             "app/e.py": ("def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
                          "    except Exception:\n        log()\n    return allowed\n"),
             "app/f.py": ("def has_access(user, doc):\n    try:\n        allowed = policy.check(user, doc)\n"
@@ -535,6 +539,8 @@ class AuthzRules(unittest.TestCase):
                          "export const load = (p) => fetchAll(p).catch(() => true);\n"),
             "src/e.ts": ("export function authenticate(req, res, next) {\n  try { req.user = jwt.verify(req.token, KEY); next(); }\n"
                          "  catch (e) { req.user = null; next(); }\n}\n"),
+            "src/g.ts": ("export function isAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; }\n"
+                         "  catch (e) { req.isAuth = false; return next(); }\n  req.isAuth = true;\n  next();\n}\n"),
             "app/f.py": ("def is_token_revoked(t):\n    try:\n        return store.check(t)\n    except Exception:\n        return True\n"
                          "def is_session_expired(t):\n    try:\n        return t.exp < now()\n    except KeyError:\n        return True\n"
                          "def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
