@@ -115,28 +115,54 @@ _JSX_WINDOW = 2000
 _JSX_STOP = re.compile(r"[<{}]")
 
 
-def _may_be_jsx_text(src: str, at: int) -> bool:
-    """Whether only text lies between ``at`` and a ``>`` before it, and a tag or an expression after it."""
+def _jsx_text_start(src: str, at: int) -> int:
+    """Offset of the ``>`` before ``at`` when only text lies between them and a tag or an expression follows; otherwise -2."""
     back = src.rfind(">", max(0, at - _JSX_WINDOW), at)
     if back < 1 or src[back - 1] == "=" or _JSX_STOP.search(src, back, at) or src[back + 1: at].lstrip()[:1] == "(":
-        return False
+        return -2
     after = _JSX_STOP.search(src, at)
-    return after is not None and (after.group() == "{" or bool(_JSX_TAG.match(src, after.start())))
+    return back if after is not None and (after.group() == "{" or _JSX_TAG.match(src, after.start())) else -2
 
 
-def _ends_jsx_tag(code: str) -> bool:
-    """Whether the last ``>`` of ``code``, a skeleton, ends a JSX tag."""
-    back = tag = code.rfind(">")
-    for _ in range(6):
-        tag = code.rfind("<", 0, tag) if tag > 0 else -1
-        if tag < 0:
-            return False
-        before = code[tag - 1: tag]
-        if _JSX_TAG.match(code, tag) and not (before and _is_ident_char(before)) and before not in (")", "]", '"', "'"):
-            attributes = code[tag:back]
-            if attributes.count("{") == attributes.count("}"):
-                return True
-    return False
+_JSX_EVENT = re.compile(_JSX_TAG.pattern + r"|=>|/?>|[{};()]")
+
+
+class _JsxElements:
+    """Which JSX elements are open, from the skeleton of the code so far."""
+
+    def __init__(self) -> None:
+        self.read = 0  # everything before this offset has been read
+        self.tag_end = -1  # offset of the ``>`` of the last tag
+        self.levels: List[List[int]] = [[0, 0]]  # [open elements, 1 in an opening and -1 in a closing tag] inside each open brace
+
+    def advance(self, code: str) -> None:
+        """Read ``code``, the skeleton from ``read`` on."""
+        for m in _JSX_EVENT.finditer(code):
+            event, level, at = m.group(), self.levels[-1], self.read + m.start()
+            if event == "{":
+                self.levels.append([0, 0])
+            elif event == "}":
+                if len(self.levels) > 1:
+                    self.levels.pop()
+            elif event in (";", "(", ")"):
+                level[1] = 0  # `a <b` was a comparison
+            elif event.startswith("<"):
+                before = code[m.start() - 1: m.start()] if m.start() else ""
+                if event[1] != "/" and not level[0] and before and (_is_ident_char(before) or before in ")]\"'"):
+                    continue  # type arguments, or a comparison
+                level[1] = -1 if event[1] == "/" else 1
+                if event[-1] == ">":  # a fragment
+                    self._end(level, at + len(event) - 1, code[m.end(): m.end() + 1])
+            elif event == "/>" and level[1]:
+                self.tag_end, level[1] = at + 1, 0
+            elif event == ">" and level[1]:
+                self._end(level, at, code[m.end(): m.end() + 1])
+        self.read += len(code)
+
+    def _end(self, level: List[int], at: int, following: str) -> None:
+        if not (level[1] > 0 and following == "("):  # `<T extends object>(x: T) =>` opens nothing
+            level[0] = max(0, level[0] + level[1])
+        self.tag_end, level[1] = at, 0
 
 
 def _regex_allowed(src: str, prev: int, slash: int) -> bool:
@@ -251,6 +277,16 @@ def lex_js(src: str, jsx: bool = False) -> Tuple[str, str, Optional[int]]:
             size += len(pieces[-1])
         return "".join(reversed(pieces))
 
+    elements = _JsxElements()
+
+    def in_jsx_text(at: int) -> bool:
+        start = _jsx_text_start(src, at)
+        if start < 0:
+            return False
+        size = at - elements.read
+        elements.advance(code_before(at, size)[-size:] if size else "")
+        return elements.tag_end == start and elements.levels[-1][0] > 0
+
     i = 0
     if src.startswith("#!"):
         m = _LINE_END.search(src)
@@ -270,7 +306,7 @@ def lex_js(src: str, jsx: bool = False) -> Tuple[str, str, Optional[int]]:
             prev = k
         c = src[j]
 
-        if jsx and c != "}" and _may_be_jsx_text(src, j) and _ends_jsx_tag(code_before(j, _JSX_WINDOW)):
+        if jsx and c != "}" and in_jsx_text(j):
             i, prev = jsx_text(j)
             continue
 
