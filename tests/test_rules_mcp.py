@@ -256,6 +256,26 @@ class Exposure(_Base):
         self.assertEqual(1, len(lines))
         self.assertIn("'0.0.0.0'", lines[0])
 
+    def test_binding_behind_authentication_and_host_validation(self):
+        """A container has to bind every interface; what is left to report depends on the two checks in front of the tools."""
+        source = ("import os\nimport jwt\nfrom mcp.server.auth.provider import AccessToken, TokenVerifier\n"
+                  "from mcp.server.auth.settings import AuthSettings\nfrom mcp.server.fastmcp import FastMCP\n"
+                  "from mcp.server.transport_security import TransportSecuritySettings\nclass Verifier(TokenVerifier):\n"
+                  "    async def verify_token(self, token):\n"
+                  "        claims = jwt.decode(token, os.environ['K'], algorithms=['RS256'], audience='https://mcp.example.com')\n"
+                  "        return AccessToken(token=token, client_id=claims['sub'], scopes=['read'])\n"
+                  "mcp = FastMCP('weather', host='0.0.0.0', %s)\n"
+                  "@mcp.tool()\ndef add(a: int, b: int) -> int:\n    return a + b\nmcp.run(transport='streamable-http')\n")
+        auth = ("token_verifier=Verifier(), auth=AuthSettings(issuer_url='https://idp.example.com', "
+                "resource_server_url='https://mcp.example.com', required_scopes=['read'])")
+        on = "transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=['mcp.example.com'])"
+        off = "transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)"
+        for options, expected in (((auth, on), []), ((auth,), ["low"]), ((auth, off), ["high"]), ((on,), ["high"]), ((off,), ["high"])):
+            with self.subTest(options=options):
+                found = hits(self.scan({"server.py": source % ", ".join(options)}), "PSC-MCP-005")
+                self.assertEqual(expected, [f.confidence for f in found])
+                self.assertEqual([c == "low" for c in expected], [bool(f.assumptions) for f in found])
+
     def test_dns_rebinding_protection_disabled(self):
         src = TS_PROTECTED_SERVER.replace("allowedOrigins: ['https://app.acme.test']", "enableDnsRebindingProtection: false")
         result = self.scan({"src/mcp.ts": src})

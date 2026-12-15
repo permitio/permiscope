@@ -278,14 +278,18 @@ def _mcp_005(ctx: ScanContext) -> Iterator[Finding]:
         if s.transport not in HTTP_TRANSPORTS:
             continue
         evidence = list(s.evidence)
+        if s.bind_all_interfaces and s.auth == "enforced" and s.origin_validation == "enabled":
+            continue  # a container has to bind every interface, and both checks stand in front of its tools
         if s.bind_all_interfaces:
             path, line = _where(s, s.bind_line)
+            guarded = s.auth == "enforced" and s.origin_validation != "disabled"
             message = f"{_label(s)} listens on all network interfaces"
             message += (" and has DNS-rebinding protection turned off." if s.origin_validation == "disabled" else
                         " and does not validate the Origin header." if s.origin_validation == "none" else ".")
             if s.auth == "none":
                 message += " With no authentication, anyone on the network can call its tools."
-            yield ctx.finding(M005, path, line, message, confidence="high", evidence=evidence)
+            yield ctx.finding(M005, path, line, message, confidence="low" if guarded else "high", evidence=evidence,
+                              assumptions=["Assumes no proxy in front of the server checks the Host and Origin headers."] if guarded else ())
         elif s.origin_validation == "disabled":
             path, line = _where(s, None)
             for candidate in dict.fromkeys([s.transport_file or s.file, s.file]):
