@@ -1348,5 +1348,35 @@ class BareImports(unittest.TestCase):
         self.assertEqual("none", self.authn({**gate, "web/tsconfig.json": config % "src"}), "the configuration of another package")
 
 
+class OpenApiRoutes(unittest.TestCase):
+    HEAD = "import { OpenAPIHono, createRoute } from '@hono/zod-openapi';\n"
+    HANDLER = "async (c) => { await prisma.note.delete({ where: { id: c.req.valid('param').id } }); return c.json({}); }"
+
+    def scan(self, source, files=None):
+        cfg = Config()
+        files = {"index.ts": self.HEAD + source, **(files or {})}
+        return extract_js(FileSet.from_directory(write_tree(temp_dir("psc-js-"), files), cfg), cfg)
+
+    def test_routes(self):
+        route = "createRoute({ method: 'delete', path: '/notes/{id}', responses: {} })"
+        shared = {"routes.ts": self.HEAD + f"export const route = {route};\n"}
+        for source, files in ((f"const route = {route};\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n", {}), (f"const app = new OpenAPIHono();\napp.openapi({route}, {self.HANDLER});\n", {}),
+                              (f"export const app = new OpenAPIHono().openapi({route}, {self.HANDLER});\n", {}),
+                              (f"import {{ route }} from './routes';\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n", shared)):
+            with self.subTest(source=source):
+                result = self.scan(source, files)
+                self.assertEqual([("DELETE /notes/:id", "none", ["id"], [True])], [(e.id, e.authn, e.id_params, [o.by_id for o in e.data_ops]) for e in result.entrypoints])
+                self.assertEqual(0, result.unread_routes)
+
+    def test_its_middleware(self):
+        for middleware in ("[requireAuth] as const", "requireAuth"):
+            source = f"const app = new OpenAPIHono();\napp.openapi(createRoute({{ method: 'delete', path: '/notes/{{id}}', middleware: {middleware} }}), {self.HANDLER});\n"
+            self.assertEqual(["enforced"], [e.authn for e in self.scan(source).entrypoints])
+
+    def test_a_route_that_cannot_be_read_is_counted(self):
+        result = self.scan(f"import {{ route }} from '@acme/routes';\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n")
+        self.assertEqual(([], 1), (result.entrypoints, result.unread_routes))
+
+
 if __name__ == "__main__":
     unittest.main()

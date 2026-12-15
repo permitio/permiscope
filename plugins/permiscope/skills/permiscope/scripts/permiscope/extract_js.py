@@ -1275,6 +1275,18 @@ def _text_of(p: "_Project", f: JsFile, span: Tuple[int, int], depth: int = 0) ->
     return None
 
 
+def _object_spans(f: JsFile, span: Tuple[int, int]) -> Dict[str, Tuple[int, int]]:
+    """Where the value of each property of an object literal is written."""
+    open_idx = span[0]
+    close = lexer.find_matching(f.skel, open_idx) if f.skel[open_idx: open_idx + 1] == "{" else -1
+    out: Dict[str, Tuple[int, int]] = {}
+    for a, b in lexer.split_args(f.skel, open_idx, close) if close > 0 else []:
+        key = re.compile(r"['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:\s*").match(f.code, a, b)
+        if key:
+            out[key.group(1)] = (key.end(), b)
+    return out
+
+
 def _plus_parts(f: JsFile, span: Tuple[int, int]) -> List[Tuple[int, int]]:
     parts, start, k = [], span[0], span[0]
     while k < span[1]:
@@ -1434,6 +1446,8 @@ class _Registrations:
                     self.verb(obj, methods, spans[1:], None, offset, close)
             elif name == "route" and spans:
                 route_path = self.route(obj, spans, offset, close)
+            elif name == "openapi" and len(spans) > 1:
+                self.openapi(obj, spans, offset, close)
             elif name in ("use", "addHook", "register", "group") and spans:
                 getattr(self, "use" if name == "use" else "hook" if name == "addHook" else "register")(obj, spans, offset)
             elif name in ("prefix", "basePath") and spans:
@@ -1485,6 +1499,28 @@ class _Registrations:
                 handler, name = self.handler(last, chain)
                 text = path.text if path.sure and not path.pattern else _join(path.text if path.text.endswith("/") or not path.sure else "", "(dynamic)")
                 self.routes.append(Route(obj, method, text, chain, handler, name, f.path, line, end_line, offset))
+
+    def openapi(self, obj: str, spans: List[Tuple[int, int]], offset: int, close: int) -> None:
+        """``app.openapi(createRoute({ method: 'get', path: '/notes/{id}' }), handler)`` of @hono/zod-openapi."""
+        p, f = self.p, self.f
+        g, span = f, spans[0]
+        name = re.sub(r"\s+", "", _arg_text(f, span))
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", name):
+            g, name = p.imported(f, name) or (f, name)
+            span = _const_span(g, name) or (0, 0)
+        call = _call_args(g, span) if span[1] else None
+        options = _object_spans(g, call[1][0]) if call else {}
+        methods = re.findall(r"['\"`](\w+)['\"`]", g.code[slice(*options["method"])]) if "method" in options else []
+        paths = _paths(p, g, options["path"]) if "path" in options else None
+        if not methods or not paths:
+            p.unextracted.append(f"{f.path}:{f.line(offset)}")
+            return
+        mws = _mw_from_span(p, g, options["middleware"], "", 0) if "middleware" in options else []
+        for path in paths:
+            chain = list(mws)
+            handler, handler_name = self.handler(spans[1], chain)
+            text = re.sub(r"\{([\w$]+)\}", r":\1", path.text if path.sure else _join(path.text, "(dynamic)"))
+            self.routes.append(Route(obj, methods[0].upper(), text, chain, handler, handler_name, f.path, f.line(offset), f.line(close), offset))
 
     def handler(self, span: Tuple[int, int], mws: List[Mw]) -> Tuple[Optional[Func], Optional[str]]:
         f = self.f
@@ -2170,7 +2206,7 @@ def _express_family(p: _Project, b: _Builder) -> None:
             with guard(p.errors, path, "route extraction"):
                 walk(path, obj, "", [], is_root, 0, set())
     if p.unextracted:
-        p.notes.append(f"{len(p.unextracted)} route-like calls were not extracted, because what they are called on is not known to be a router "
+        p.notes.append(f"{len(p.unextracted)} route-like calls were not extracted, because their path or what they are called on is not known "
                        f"(first: {p.unextracted[0]}).")
 
 
