@@ -622,6 +622,41 @@ class AuthzRules(unittest.TestCase):
             """))
         self.assertEqual([], hits(result, "PSC-AUTHZ-004"))
 
+    def test_a_body_replaced_by_its_parsed_form_is_not_raw(self):
+        def found(files):
+            return [(f.confidence, bool(f.assumptions)) for f in hits(self._scan(files), "PSC-AUTHZ-004")]
+
+        schema = "const postSchema = z.object({ title: z.string() });\n"
+        route = "app.post('/api/posts', validate(postSchema), async (req, res) => {\n  await prisma.post.create({ data: req.body });\n});\n"
+        zod = "const r = schema.safeParse(req.body); if (!r.success) return res.status(400).end(); {}"
+        for body, expected in (
+            (zod.format("req.body = r.data; next();"), []),
+            ("req.body = schema.parse(req.body); next();", []),
+            ("req.body = await schema.parseAsync(req.body); next();", []),
+            ("const { error, value } = schema.validate(req.body); if (error) return next(error); req.body = value; next();", []),
+            ("const parsed = schema.parse({ body: req.body, query: req.query }); req.body = parsed.body; next();", []),
+            ("req.body = await schema.validate(req.body, { stripUnknown: true }); next();", []),
+            # Checked, but the raw body goes on to the handler.
+            (zod.format("next();"), [("high", False)]),
+            ("schema.parse(req.body); next();", [("high", False)]),
+            ("req.body = JSON.parse(req.body); next();", [("high", False)]),
+            ("req.body = await schema.validate(req.body); next();", [("high", False)]),
+            ("const { value } = schema.validate(req.body, { allowUnknown: true }); req.body = value; next();", [("high", False)]),
+        ):
+            mw = f"const validate = (schema) => async (req, res, next) => {{ {body} }};\n"
+            with self.subTest(body=body):
+                self.assertEqual(expected, found(express(schema + mw + route)))
+        replaces = "validate = (schema) => (req, res, next) => { req.body = schema.parse(req.body); next(); };\n"
+        imported = express("import { validate } from './validate';\n" + schema + route)
+        self.assertEqual([], found({**imported, "src/validate.ts": "export const " + replaces}))
+        for loose in ("z.object({ title: z.string() }).passthrough()", "z.looseObject({ title: z.string() })", "z.any()"):
+            with self.subTest(schema=loose):
+                self.assertEqual([("high", False)], found(express(f"const postSchema = {loose};\nconst {replaces}{route}")))
+        self.assertEqual([("low", True)], found(express(f"const {replaces}{route}")), "the schema was not found")
+        inline = ("app.post('/api/posts', async (req, res) => {\n  req.body = postSchema.parse(req.body);\n"
+                  "  await prisma.post.create({ data: req.body });\n});\n")
+        self.assertEqual([], found(express(schema + inline)))
+
     def test_tenant_from_request_with_membership_middleware_negative(self):
         result = self._scan(express("""
             app.get('/api/orgs/:orgId/projects', requireMembership, async (req, res) => {
