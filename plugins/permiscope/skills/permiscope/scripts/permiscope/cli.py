@@ -69,6 +69,12 @@ def _git_ref(value: str) -> str:
     return value
 
 
+def _limit_arg(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of 1 or more; omit --limit to show everything")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="permiscope",
@@ -90,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--changed-since", metavar="REF", type=_git_ref, help="only findings in files changed since git REF")
     _add_no_suppress(scan)
     _add_filters(scan)
-    scan.add_argument("--limit", type=int, metavar="N", help="max findings to display")
+    scan.add_argument("--limit", type=_limit_arg, metavar="N", help="max findings to display")
     scan.add_argument("--goldfish", action="store_true",
                       help="run Goldfish anti-FP challenge and lower confidence on contested findings")
     _add_review_options(scan)
@@ -124,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_output(report)
     _add_gate(report)
     _add_filters(report)
-    report.add_argument("--limit", type=int, metavar="N")
+    report.add_argument("--limit", type=_limit_arg, metavar="N")
     _add_review_options(report)
     _add_verbosity(report)
 
@@ -159,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Verdicts always report confidence before/after; `scan --goldfish` applies it to a scan report.
     gold.add_argument("--apply", action="store_true", help=argparse.SUPPRESS)
     gold.add_argument("--scan-json", metavar="FILE", help="reuse a saved scan JSON instead of re-scanning")
-    gold.add_argument("--limit", type=int, metavar="N", help="max findings to challenge")
+    gold.add_argument("--limit", type=_limit_arg, metavar="N", help="max findings to challenge")
     gold.add_argument("--min-severity", choices=["critical", "high", "medium", "low", "info"], default="low",
                       help="lowest severity to challenge (default: low)")
     gold.add_argument("--rule", action="append", metavar="ID", dest="rules",
