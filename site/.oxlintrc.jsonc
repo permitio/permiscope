@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "unicorn", "oxc"],
+  "categories": { "correctness": "error", "suspicious": "warn" },
+  "ignorePatterns": ["dist", "public"],
+  "rules": {
+    // TypeScript checks default imports, and knows that Vite gives `?raw` files one.
+    "import/default": "off",
+    // Astro loads stylesheets, fonts, and page scripts through imports that bind nothing.
+    "import/no-unassigned-import": ["warn", { "allow": ["**/*.css", "@fontsource*/**", "**/scripts/*"] }]
+  },
+  // Code older than these rules. Fix a file and remove its entry; add none.
+  "overrides": [
+    { "files": ["scripts/render-graphics.mjs"], "rules": { "unicorn/prefer-add-event-listener": "off" } },
+    { "files": ["src/components/docs/Benchmarks.astro"], "rules": { "unicorn/no-array-sort": "off" } }
+  ]
+}
