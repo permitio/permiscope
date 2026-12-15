@@ -46,6 +46,8 @@ STRUCTURES = [
     "x = os.getenv('JWT_SIGNING') or '{}'", "const k = process.env['HMAC_PRIVATE'] ?? '{}';",
     "const k = process.env.SESSION_KEY || '{}';", "const {{ JWT_SECRET = '{}' }} = process.env", "secret_key: str = Field('{}')",
     "secret = Buffer.from('{}')", "jwt.encode({{'sub': u, 'role': 'x'}}, '{}', algorithm='HS256')", "jwt.decode(t, key='{}')",
+    "jwt.verify(t, Buffer.from('{}', 'base64'))", "jwt.verify(t, new TextEncoder().encode('{}'))", "jwt.decode(t, bytes('{}', 'utf-8'))",
+    "jwt.sign(p, crypto.createSecretKey(Buffer.from('{}', 'hex')))", "jwt.decode(t, base64.b64decode('{}'))",
     "jwt.sign({{ sub: u.id, role: 'admin' }}, \"{}\", {{ expiresIn: '1h' }})", "headers={{'X-API-Key': '{}'}}",
     "headers = {{'Authorization': 'Token {}'}}", "export API_KEY={}", "DB_PASSWORD={}", "  - SECRET_KEY={}", "SECRET = '{}",
 ]
@@ -157,6 +159,7 @@ class Redact(unittest.TestCase):
     def test_ordinary_code_untouched(self):
         for line in ("const userId = req.params.id;", "if token is None:", "secret: process.env.SESSION_SECRET,", 'password = ""',
                      "jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] })",
+                     "jwt.verify(token, Buffer.from(process.env.JWT_SECRET, 'base64'))", "jwt.verify(token, config.get('jwt.secret'))",
                      'jwt.decode(token, options={"verify_signature": False})', "jwt.decode(token, key, algorithms=['RS256'])",
                      "crypto.createHmac('sha256', secret)", "new TextEncoder().encode(process.env.AUTH_SECRET)",
                      "token = request.headers.get('Authorization')", "user = authenticate(username=username, password=password)",

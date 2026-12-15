@@ -22,7 +22,7 @@ from . import lexer, probability, screening
 from .files import CODE_LANGUAGES, FileSet, language_of
 from .model import Finding, ScanResult
 from .outfile import refuse_links, replace_text
-from .redact import is_secret_literal, mask_lines, redact, redact_line
+from .redact import MASK, is_secret_literal, mask_lines, redact, redact_line
 
 VERDICTS = ("supported", "contested", "inconclusive")
 # supported = evidence for the finding holds under challenge
@@ -36,6 +36,7 @@ SCOPE = ("Start with the reading list, then follow the calls, imports, decorator
          "decide the outcome. Cite only files you opened.")
 _BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _STRING = re.compile(r"""(['"`])[^'"`\n]{4,}\1""")
+_QUOTED = re.compile(r"(?<=['\"`])[^'\"`\n]+(?=['\"`])")
 # A statement goes on past a line that ends with an operator, or whose next line starts with one.
 _CONTINUES = re.compile(r"(?:[=+|?&.\\]|\bor)\s*$")
 _STATEMENT_LINES = 200
@@ -342,6 +343,7 @@ def _masked_source(files: Optional[FileSet], path: str, secret_lines: Iterable[i
     for skel_line in skel_lines:
         offsets.append(offsets[-1] + len(skel_line) + 1)
     out, done = [], 0
+    values: Set[str] = set()
     for line in sorted(secret_lines):
         if not 0 < line <= len(skel_lines):
             continue
@@ -350,10 +352,14 @@ def _masked_source(files: Optional[FileSet], path: str, secret_lines: Iterable[i
             end = blank.end()
             while end < len(skel) and skel[end].isspace():
                 end += 1  # the literal goes on after the statement's last counted line
-            if blank.start() >= done and is_secret_literal(code[blank.start():end].strip()):
+            value = code[blank.start():end].strip()
+            if blank.start() >= done and is_secret_literal(value):
+                values.add(value)
                 out += [text[done:blank.start()], mask_lines(text[blank.start():end])]
                 done = end
-    return redact("".join(out) + text[done:]).split("\n")
+    # The same value may be written again on a line that no rule reported.
+    masked = _QUOTED.sub(lambda m: MASK if m.group() in values else m.group(), "".join(out) + text[done:])
+    return redact(masked).split("\n")
 
 
 def _last_line(skel_lines: Sequence[str], first: int) -> int:

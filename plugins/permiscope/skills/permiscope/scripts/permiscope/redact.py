@@ -49,6 +49,7 @@ _MASKED_FORMATS = [
 # A quoted literal, or one that is cut off by the end of the line.
 _LITERAL_TEXT = r"[A-Za-z]{0,2}(?P<q>\"\"\"|'''|[\"'`])(?P<value>(?:\\.|(?!(?P=q))[^\\])*)(?:(?P=q)|$)"
 _LITERAL = re.compile(_LITERAL_TEXT, re.S)
+_NAMES_VALUE = re.compile(r"\s{0,8}:")
 _NAME = (r"(?:pass(?:word|wd|phrase|\b)|pwd|secret|token|api[_-]?key|private[_-]?key|credential|auth[_-]?key|access[_-]?key"
          r"|signing|hmac|(?:jwt|session|encryption|cookie|master|service|account|shared)[_-]?key)")
 _NAMED = re.compile(
@@ -73,7 +74,10 @@ _KEY_ARGUMENT = re.compile(
 _JWT_CALL = re.compile(r"\b(?:jwt|jsonwebtoken|jose|jws|JWT)\s{0,4}\.\s{0,4}(?:sign|verify|encode|decode)\s{0,4}\(")
 # Calls whose own literals are credentials: `basicAuth({ users: { admin: "pw" } })`, `requireApiKey("key")`.
 _CREDENTIAL_CALL = re.compile(r"(?i)(?:basic_?auth|api_?key)\w{0,20}\s?\(")
-_KEY_KEYWORD = re.compile(r"\s{0,80}(?:(?P<keyword>key|secret\w{0,20})\s{0,4}=\s{0,4})?")
+_KEY_KEYWORD = re.compile(
+    r"\s{0,80}(?:(?P<keyword>key|secret\w{0,20})\s{0,4}=\s{0,4})?"
+    r"(?:(?:Buffer\.from|(?:crypto\.)?createSecretKey|new\s{1,4}TextEncoder\(\)\.encode|str|bytes|(?:base64\.)?b64decode)"
+    r"\(\s{0,80}){0,3}")
 _CALL_CHARS = 1000
 
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)([^\s'\"`<>?#]{1,500})@")
@@ -126,11 +130,14 @@ def redact_name(text: str) -> str:
     return out if len(out) <= _MAX_NAME_CHARS else out[:_MAX_NAME_CHARS] + "…"
 
 
-def redact_literals(text: str) -> str:
-    """Mask every quoted literal except constant names such as ``"JWT_SECRET"``."""
+def redact_literals(text: str, *, keep_names: bool = False) -> str:
+    """Mask every quoted literal except constant names such as ``"JWT_SECRET"``. ``keep_names`` also keeps the names in
+    ``{"name": value}``."""
     out, done = [], 0
     line = redact_line(text)
     for m in _LITERAL.finditer(line):
+        if keep_names and _NAMES_VALUE.match(line, m.end()) and line[:m.start()].rstrip()[-1:] in ("", "{", ","):
+            continue
         if is_secret_literal(m.group("value")):
             out += [line[done: m.start("value")], MASK]
             done = m.end("value")

@@ -147,6 +147,8 @@ def _redact_names(entrypoints: Sequence[Entrypoint], mcp_servers: Sequence[McpSe
 
 # These findings point at a line because it holds a secret, in forms that redaction by name may not know.
 _SECRET_RULES = ("PSC-AUTHN-004", "PSC-AUTHN-005")
+# These point into a JWT call, whose key may be a literal on that line while the call starts on another one.
+_JWT_CALL_RULES = ("PSC-AUTHN-001", "PSC-AUTHN-002", "PSC-AUTHN-003", "PSC-AUTHN-016")
 
 
 def _redact_secret_findings(findings: Sequence[Finding]) -> None:
@@ -154,6 +156,8 @@ def _redact_secret_findings(findings: Sequence[Finding]) -> None:
     for f in findings:
         if f.rule_id in _SECRET_RULES:
             f.location.snippet = redact_literals(f.location.snippet)
+        elif f.rule_id in _JWT_CALL_RULES:
+            f.location.snippet = redact_literals(f.location.snippet, keep_names=True)
 
 
 def printable(value: Any) -> Any:

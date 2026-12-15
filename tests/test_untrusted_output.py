@@ -154,6 +154,28 @@ class EveryFieldIsRedacted(unittest.TestCase):
         self.assertIn("PSC-AUTHN-004", dict(results)["scan --format json"])
         self.assert_masked(results, secret)
 
+    def test_a_jwt_key_is_masked_however_the_call_is_wrapped(self):
+        secret = "zq-made-up-key"
+        js = "const app = require('express')();\nconst { verify } = require('jsonwebtoken');\nconst jwt = require('jsonwebtoken');\n"
+        files = {
+            "package.json": '{"dependencies":{"express":"4.18.2","jsonwebtoken":"9.0.2"}}',
+            "requirements.txt": "pyjwt==2.9.0\n",
+            "a.js": js + (
+                f"const one = (t) => jwt.verify(t, Buffer.from('{secret}', 'base64'));\n"
+                f"const two = (t) => jwt.verify(\n  t,\n  '{secret}', {{ ignoreExpiration: true }});\n"
+                f"const three = (t) => verify(t, '{secret}');\n"
+                f"const four = (t) => verify(t, dev ? '{secret}' : process.env.KEY);\n"),
+            "b.py": "import jwt\n" + "".join(
+                f"def f{i}(token):\n    return jwt.decode(\n        token, \"{secret}\", {rest}\n    )\n" for i, rest in enumerate((
+                    'algorithms=["HS256", "none"]', 'algorithms=["HS256"], options={"verify_exp": False}',
+                    'algorithms=["HS256"], options={"verify_signature": False}'))),
+        }
+        results = self.scan(files)
+        self.assert_masked(results, secret)
+        snippets = [f["location"]["snippet"] for f in json.loads(dict(results)["scan --format json"])["findings"]]
+        for evidence in ('algorithms=["HS256", "none"]', '"verify_exp": False', '"verify_signature": False', "ignoreExpiration: true"):
+            self.assertTrue(any(evidence in s for s in snippets), f"the snippet no longer shows {evidence}")
+
     def test_rule_texts_hold_nothing_that_redaction_would_change(self):
         for rule_id, (meta, _) in REGISTRY.items():
             for text in (meta.title, meta.summary, meta.remediation, meta.agentic_impact or "", *meta.tests, *meta.verify):
