@@ -20,6 +20,13 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 jobs:
+  # An advisory published since the commit was merged stops the release, and so does a secret anywhere in the history.
+  security:
+    name: security
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+    permissions:
+      contents: read # the called jobs' checkouts
+
   build:
     name: build
     runs-on: ubuntu-24.04
@@ -92,7 +99,7 @@ jobs:
 
   attest:
     name: attest
-    needs: build
+    needs: [build, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

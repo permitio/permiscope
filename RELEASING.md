@@ -43,6 +43,7 @@ Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes
 5. The [Release workflow](.github/workflows/release.yml) then:
    - checks that the tagged commit is on `main` and CI passed there, that the tag matches the code's version, that `CHANGELOG.md` has a dated section for it, and that every documented pin names it (`scripts/set_version.py --check v0.3.1`);
    - runs the unit tests and the example evaluation;
+   - audits the locked dependencies and scans the whole history for secrets, as CI does (`security.yml`);
    - builds the sdist and wheel once, with the locked build tools, checks their metadata with `twine check --strict`, and packages `plugins/permiscope/` as the Gemini CLI extension archives (`make plugin-archives`);
    - checks what those files hold (`.github/scripts/check_dist.py`) and writes `SHA256SUMS`;
    - attests the files' provenance, when the repository is public;
@@ -58,6 +59,7 @@ The first change merged after a release starts a new `## Unreleased` section at 
 
 - **CI had not passed for the tagged commit.** Nothing was published. If CI was still running, wait for it and re-run the workflow. If CI failed, follow the next point.
 - **The workflow stopped at another check.** Nothing was published. Delete the tag (`git push origin :refs/tags/v0.3.1` and `git tag -d v0.3.1`), fix the problem on `main`, and tag again.
+- **The security job failed.** Nothing was published. For a dependency, update it on `main`. For a secret, revoke it first, then remove it and record the old commit in `.gitleaks.toml`, because the scan reads the whole history. Then delete the tag and tag again.
 - **The release is still a draft.** Nothing was published. Delete the draft and the tag, fix the problem on `main`, and tag again.
 - **The GitHub release has a problem but PyPI was not published.** Delete the release and the tag, fix, and tag again. With immutable releases turned on, GitHub never lets that tag be used again, so release a new patch version instead.
 - **A broken version reached PyPI.** PyPI never accepts the same version twice. Yank it on pypi.org, then release a new patch version.
