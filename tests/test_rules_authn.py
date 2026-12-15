@@ -1230,6 +1230,18 @@ class AuthnRules(unittest.TestCase):
                       "PSC-AUTHN-003")
         self.assertEqual(["medium"], [f.confidence for f in shared])
 
+    def test_python_libraries_refuse_a_foreign_audience(self):
+        for source in ("import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'])\n",
+                       "from jose import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'])\n"):
+            with self.subTest(source=source):
+                found = hits(self._scan({"app/auth.py": source}), "PSC-AUTHN-003")
+                self.assertEqual([("medium", "low")], [(f.severity, f.confidence) for f in found])
+                self.assertIn("a token without an `aud` claim", found[0].message)
+        disabled = "import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'], options={'verify_aud': False})\n"
+        found = hits(self._scan({"app/auth.py": disabled}), "PSC-AUTHN-003")
+        self.assertEqual(["high"], [f.confidence for f in found])
+        self.assertIn("accepts tokens minted for any audience", found[0].message)
+
     def test_unpinned_algorithms_name_the_right_advisories(self):
         f = hits(self._scan({"src/auth.ts": "import jwt from 'jsonwebtoken';\nexport const v = (t) => jwt.verify(t, KEY);\n"}),
                  "PSC-AUTHN-002")[0]

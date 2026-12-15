@@ -557,6 +557,9 @@ _SELF_ISSUED_NOTE = ("This app mints its own tokens and never sets an audience, 
                      "service shares the signing key.")
 
 
+_NO_AUD_NOTE = "Assumes the issuer, or another service that shares its key, also signs tokens without an audience."
+
+
 def _self_issued_without_aud(ctx: ScanContext) -> bool:
     """The project signs JWTs itself and none of its sign calls set an audience."""
     if "self_issued" not in ctx.cache:
@@ -627,11 +630,12 @@ def _authn_003(ctx: ScanContext) -> Iterator[Finding]:
             if found_between(_MANUAL_AUD_CHECK, mod.code, *py_func_span(mod, node.lineno)):
                 continue
             forwarded = any(kw.arg is None for kw in node.keywords)
-            meta = {"confidence": "low", "assumptions": [_FORWARDED_OPTS]} if forwarded else missing
+            note = [_FORWARDED_OPTS] if forwarded else [_SELF_ISSUED_NOTE] if own else [_NO_AUD_NOTE]
+            meta = {"confidence": "low", "assumptions": note}
             yield ctx.finding(
                 M003, mod.path, node.lineno,
-                "`jwt.decode` is called without `audience=`, so a valid token issued for another service that shares "
-                "this key is accepted here.",
+                "`jwt.decode` is called without `audience=`. The library refuses a token that names an audience, but a token "
+                "without an `aud` claim is accepted from any issuer that shares this key.",
                 **meta,
             )
 
