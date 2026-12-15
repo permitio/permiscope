@@ -1378,6 +1378,60 @@ class OpenApiRoutes(unittest.TestCase):
         self.assertEqual(([], 1), (result.entrypoints, result.unread_routes))
 
 
+class HandlersInOtherFiles(unittest.TestCase):
+    """A controller in another file is read however it exports its functions."""
+
+    ROUTES = "import express from 'express';\n%s\nconst app = express();\napp.delete('/notes/:id', requireAuth, %s);\n"
+    BODY = "async (req, res) => { await prisma.note.delete({ where: { id: req.params.id } }); res.end(); }"
+    METHOD = "(req, res) { await prisma.note.delete({ where: { id: req.params.id } }); res.end(); }"
+    ONE = "const { remove } = require('./c');"
+    ALL = "const c = require('./c');"
+
+    def read(self, controller, imports=ONE, handler="remove"):
+        return entrypoints({"app.js": self.ROUTES % (imports, handler), "c.js": controller})[0]
+
+    def test_exports(self):
+        body, method = self.BODY, self.METHOD
+        for controller in (f"exports.remove = asyncHandler({body});\n", f"exports.remove = catchAsync(trace({body}));\n", f"module.exports.remove = {body};\n",
+                           f"const remove = asyncHandler({body});\nmodule.exports = {{ remove }};\n",
+                           f"module.exports = {{ remove: asyncHandler({body}) }};\n", f"module.exports = {{ remove: {body} }};\n", f"module.exports = {{ async remove{method} }};\n",
+                           f"module.exports = {{\n  async remove{method},\n  async list(req, res) {{ res.end(); }},\n}};\n",
+                           f"const ctl = {{}};\nctl.remove = {body};\nmodule.exports = ctl;\n", f"const ctl = {{ remove: {body} }};\nmodule.exports = ctl;\n"):
+            for imports, handler in ((self.ONE, "remove"), (self.ALL, "c.remove"), (self.ALL, "c.remove.bind(c)")):
+                with self.subTest(controller=controller, handler=handler):
+                    found = self.read(controller, imports, handler)
+                    self.assertEqual((["delete"], "enforced", "none"), ([o.op for o in found.data_ops], found.authn, found.authz))
+
+    def test_members_of_an_imported_value(self):
+        body, method = self.BODY, self.METHOD
+        for controller, imports in ((f"export const c = {{ remove: {body} }};\n", "import { c } from './c';"), (f"export default {{ remove: asyncHandler({body}) }};\n", "import c from './c';"),
+                                    (f"class C {{\n  remove = {body};\n}}\nmodule.exports = new C();\n", self.ALL), (f"class C {{\n  remove = asyncHandler({body});\n}}\nexport const c = new C();\n", "import { c } from './c';"),
+                                    (f"class C {{\n  async remove{method}\n}}\nmodule.exports = new C();\n", self.ALL)):
+            for handler in ("c.remove", "c.remove.bind(c)"):
+                with self.subTest(controller=controller, handler=handler):
+                    self.assertEqual(["delete"], [o.op for o in self.read(controller, imports, handler).data_ops])
+
+    def test_a_check_around_the_handler_is_kept(self):
+        for controller in (f"exports.remove = requireAdmin({self.BODY});\n", f"module.exports = {{ remove: requireAdmin({self.BODY}) }};\n", f"exports.remove = asyncHandler(requireAdmin({self.BODY}));\n"):
+            with self.subTest(controller=controller):
+                self.assertEqual("role", self.read(controller).authz)
+
+    def test_a_handler_that_cannot_be_read(self):
+        for controller in ("exports.remove = createThing({ onDone: 1 });\n", "exports.remove = factory.remove;\n"):
+            for guard, authn, evidence in (("logger", "unknown", ["the handler could not be resolved"]), ("requireAuth", "enforced", ["requireAuth (authentication)"])):
+                with self.subTest(controller=controller, guard=guard):
+                    found = entrypoints({"app.js": (self.ROUTES % (self.ONE, "remove")).replace("requireAuth", guard), "c.js": controller})[0]
+                    self.assertEqual(([], "unknown", authn, evidence), (found.data_ops, found.authz, found.authn, found.authn_evidence))
+
+    def test_an_audit_entry_is_not_the_change(self):
+        service = "export const %s = { async %s(e) { await prisma.entry.create({ data: e }); } };\n"
+        source = "import { %s } from './c';\nconst app = require('express')();\napp.post('/r', async (req, res) => { await %s(req.body); res.end(); });\n"
+        for holder, method, ops in (("auditLog", "record", []), ("audit", "log", []), ("auditService", "create", ["create"]), ("notes", "record", ["create"])):
+            with self.subTest(holder=holder):
+                found = entrypoints({"app.js": source % (holder, f"{holder}.{method}"), "c.js": service % (holder, method)})[0]
+                self.assertEqual(ops, [o.op for o in found.data_ops])
+
+
 class HandlersInAnArray(unittest.TestCase):
     def authn(self, handlers, before=""):
         source = f"const app = require('express')();\nconst create = async (req, res) => {{ await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }};\n{before}app.post('/notes', {handlers});\n"
@@ -1389,6 +1443,48 @@ class HandlersInAnArray(unittest.TestCase):
                                         ("requireAuth, [create]", "", "enforced"), ("[logger, create]", "", "none"), ("[create]", "", "none")):
             with self.subTest(handlers=handlers):
                 self.assertEqual((authn, ["create"]), self.authn(handlers, before))
+
+
+class WrappersOfTheProject(unittest.TestCase):
+    """What a wrapper does is read from its definition, whatever its name says."""
+
+    def authn(self, wrapper, definition):
+        return entrypoints({"lib/w.ts": definition, "app/api/notes/route.ts": f"import {{ {wrapper} }} from '@/lib/w';\nexport const POST = {wrapper}(async (req) => {{ await prisma.note.create({{ data: {{}} }}); }});\n"})[0].authn
+
+    def test_wrappers(self):
+        check = "const session = await auth(); if (!session) return new Response(null, { status: 401 }); return fn(req);"
+        errors = "try { return await fn(req); } catch (e) { return new Response(null, { status: 401 }); }"
+        for name in ("apiHandler", "asyncHandler", "withErrors"):
+            with self.subTest(name=name):
+                self.assertEqual("enforced", self.authn(name, f"export const {name} = (fn) => async (req) => {{ {check} }};\n"))
+                self.assertEqual("none", self.authn(name, f"export const {name} = (fn) => async (req) => {{ {errors} }};\n"))
+
+
+class FastifyPlugins(unittest.TestCase):
+    HOOK = "async (app) => { app.addHook('onRequest', async (req, reply) => { if (!req.user) return reply.code(401).send(); }); }"
+    SERVER = "const app = require('fastify')();\n%sapp.post('/notes', async (req, reply) => { await prisma.note.create({ data: {} }); });\n"
+
+    def authn(self, register, files=None):
+        return entrypoints({"server.js": self.SERVER % register, **(files or {})})[0].authn
+
+    def test_hooks_reach_the_parent_only_through_fastify_plugin(self):
+        fp = "const fp = require('fastify-plugin');\n"
+        register = "app.register(require('./auth'));\n"
+        for plugin, authn in ((f"{fp}module.exports = fp({self.HOOK});\n", "enforced"), (f"{fp}module.exports = fp({self.HOOK}, {{ name: 'auth' }});\n", "enforced"),
+                              (f"{fp}const gate = {self.HOOK};\nmodule.exports = fp(gate);\n", "enforced"), (f"module.exports = {self.HOOK};\n", "none")):
+            with self.subTest(plugin=plugin):
+                self.assertEqual(authn, self.authn(register, {"auth.js": plugin}))
+        self.assertEqual("enforced", self.authn("const gate = require('./auth');\napp.register(gate);\n", {"auth.js": f"{fp}module.exports = fp({self.HOOK});\n"}))
+        self.assertEqual("enforced", self.authn(f"{fp}app.register(fp({self.HOOK}));\n"))
+        self.assertEqual("unknown", self.authn(f"if (process.env.SECURE) {{ {register} }}\n", {"auth.js": f"{fp}module.exports = fp({self.HOOK});\n"}))
+
+    def test_plugins_that_cannot_be_read(self):
+        built = "module.exports = build({ hook: (app) => app.addHook('onRequest', check) }).plugin;\n"
+        self.assertEqual("unknown", self.authn("app.register(require('./gate'));\n", {"gate.js": built}))
+        self.assertEqual("none", self.authn("app.register(require('./gate'));\n", {"gate.js": "module.exports = build({}).plugin;\n"}))
+        for register in ("app.register(require('@fastify/cors'));\n", "const cors = require('@fastify/cors');\napp.register(cors, { origin: true });\n", "app.register(require('@fastify/jwt'), { secret: s });\n"):
+            with self.subTest(register=register):
+                self.assertEqual("none", self.authn(register))
 
 
 if __name__ == "__main__":

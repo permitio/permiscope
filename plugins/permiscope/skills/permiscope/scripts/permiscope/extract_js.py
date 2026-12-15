@@ -70,7 +70,12 @@ _FUNC_DECL = re.compile(
 _ARROW_DECL = re.compile(
     r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,400}?)?=\s*(?:[\w$.]+\s*\(\s*)?(?:async\s+)?(?:function\s*[\w$]*\s*)?(\(|[A-Za-z_$][\w$]*\s*=>)"
 )
-_EXPORTS_ASSIGN = re.compile(r"(?:module\s*\.\s*)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?(\(|[A-Za-z_$][\w$]*\s*=>)")
+_EXPORTS_ASSIGN = re.compile(r"(?<![\w$.])(?:module\s*\.\s*)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*")
+_CONST_WRAPPER = re.compile(r"=\s*([\w$.]+)\s*\(\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?$")
+_MEMBER = re.compile(r"(?:async\s+)?(?:\*\s*)?['\"]?([A-Za-z_$][\w$]*)['\"]?\s*(?:(:)\s*|(?=\())")
+_MEMBER_ASSIGN = re.compile(r"^[ \t]*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*", re.M)
+_CLASS_FIELD = re.compile(
+    r"^[ \t]*(?:(?:public|private|protected|static|override|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,300})?=(?![=>])\s*", re.M)
 _OBJ_METHOD = re.compile(r"(?:^|[{,]\s*)(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?::\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?)?\(", re.M)
 _CLASS_METHOD = re.compile(
     r"^[ \t]*(?:(?:public|private|protected|static|async|override|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>(]{0,300}>)?\s*\(", re.M
@@ -97,6 +102,7 @@ class Func:
     line: int
     end_line: int
     param_specs: List[Tuple[Optional[str], List[Tuple[str, str]]]] = field(default_factory=list)
+    wrappers: Tuple[str, ...] = ()  # what its definition passes it to, outermost first: `withAuth(async (req) => ...)`
 
 
 @dataclass
@@ -114,6 +120,7 @@ class JsFile:
     prefixes: Dict[str, str] = field(default_factory=dict)  # router -> prefix it adds to its own routes
     made_at: Dict[int, str] = field(default_factory=dict)  # offset just past a router's constructor -> router
     scopes: List[Tuple[int, int, str, str]] = field(default_factory=list)  # (start, end, parameter, router)
+    unscoped: Set[int] = field(default_factory=set)  # where the bodies of functions passed to fastify-plugin start
 
     def router(self, name: str, offset: int) -> Optional[str]:
         """The router that ``name`` means at ``offset``."""
@@ -591,14 +598,16 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
         start = m.start(2)
         fn = _function_at(f, start, name)
         if fn:
+            wrapper = _CONST_WRAPPER.search(skel, m.start(), start)
+            fn.wrappers = (wrapper.group(1),) if wrapper else ()
             f.funcs.setdefault(name, fn)
     for m in _EXPORTS_ASSIGN.finditer(skel):
-        fn = _function_at(f, m.start(2), m.group(1))
+        fn = _wrapped_func(f, (m.end(), _value_end(skel, m.end(), len(skel))), m.group(1))
         if fn:
             f.funcs.setdefault(m.group(1), fn)
             f.named_exports[m.group(1)] = m.group(1)
     for m in _DEFAULT_EXPORT.finditer(skel):  # `module.exports = function (app) {`, `export default (app) => {`
-        fn = _inline_func(f, (m.end(), min(len(skel), m.end() + 400)), "default")
+        fn = _wrapped_func(f, (m.end(), _value_end(skel, m.end(), len(skel))), "default")
         if fn is not None:
             f.funcs.setdefault("default", fn)
     for m in re.finditer(r"(?:module\s*\.\s*exports|export\s+default)\s*=?\s*\{", skel):
@@ -614,7 +623,11 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
                 _pass_on(files, f, entry.group("spec"), entry.group("key"), entry.group("member") or "default")
             elif entry:
                 f.named_exports[entry.group("key")] = entry.group("value") or entry.group("key")
-        for mm in _OBJ_METHOD.finditer(skel, open_idx + 1, close):
+        for name, fn in _member_funcs(f, open_idx):
+            if name not in f.named_exports:
+                f.funcs.setdefault(name, fn)
+                f.named_exports[name] = name
+        for mm in _OBJ_METHOD.finditer(skel, open_idx, close):
             paren = skel.find("(", mm.start(1))
             if paren < 0 or paren >= close:
                 continue
@@ -639,13 +652,25 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
             if fn:
                 f.funcs.setdefault(f"{m.group(1)}.{name}", fn)
                 f.funcs.setdefault(name, fn)
+        for mm in _CLASS_FIELD.finditer(skel, open_idx + 1, close):
+            fn = _wrapped_func(f, (mm.end(), _value_end(skel, mm.end(), close)), mm.group(1)) if mm.start(1) in depth_ok else None
+            if fn:
+                f.funcs.setdefault(f"{m.group(1)}.{mm.group(1)}", fn)
+                f.funcs.setdefault(mm.group(1), fn)
+    constants = _constants(skel)
+    for holder, start in constants.items():  # `const controller = { remove: async (req, res) => ... }`
+        if skel[start: start + 1] == "{":
+            for name, fn in list(_member_funcs(f, start)):
+                f.funcs.setdefault(f"{holder}.{name}", fn)
+    for m in _MEMBER_ASSIGN.finditer(skel):  # `controller.remove = async (req, res) => ...`
+        fn = _wrapped_func(f, (m.end(), _value_end(skel, m.end(), len(skel))), m.group(2)) if m.group(1) in constants else None
+        if fn:
+            f.funcs.setdefault(f"{m.group(1)}.{m.group(2)}", fn)
 
     # exports
-    dm = re.search(r"export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$", code, re.M) or re.search(
-        r"module\s*\.\s*exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$", code, re.M
-    )
+    dm = re.search(r"(?:export\s+default|module\s*\.\s*exports\s*=)\s*(?:([A-Za-z_$][\w$]*)|new\s+([A-Za-z_$][\w$]*)\s*\([^()\n]*\))\s*;?\s*$", code, re.M)
     if dm:
-        f.default_export = dm.group(1)
+        f.default_export = dm.group(1) or dm.group(2)
     for m in re.finditer(r"export\s+(?:const|let|var|function|async\s+function|class)\s+([A-Za-z_$][\w$]*)", code):
         f.named_exports[m.group(1)] = m.group(1)
     for m in re.finditer(r"export\s*\{([^}]*)\}(?!\s*from\b)", code):
@@ -678,8 +703,44 @@ def _parse_file(files: FileSet, path: str) -> JsFile:
         for m in pattern.finditer(skel):
             f.fields.setdefault(m.group(1), m.group(2))
 
+    if "fastify-plugin" in f.packages.values():
+        _read_fastify_plugins(f)
     _find_routers(f)
     return f
+
+
+def _member_funcs(f: JsFile, open_idx: int) -> Iterator[Tuple[str, Func]]:
+    """The functions that are direct members of the object literal at ``open_idx``, also when they are wrapped or named."""
+    close = lexer.find_matching(f.skel, open_idx)
+    for a, b in lexer.split_args(f.skel, open_idx, close) if close > 0 else []:
+        key = _MEMBER.match(f.code, a, b)
+        if not key:
+            continue
+        if key.group(2):
+            fn = _wrapped_func(f, (key.end(), b), key.group(1)) or f.funcs.get(f.code[key.end(): b].strip())
+        else:
+            fn = _function_at(f, key.end(), key.group(1))
+        if fn is not None:
+            yield key.group(1), fn
+
+
+def _read_fastify_plugins(f: JsFile) -> None:
+    """Find the functions that are passed to fastify-plugin, and the names that the result goes by."""
+    for m, open_idx, close in lexer.iter_calls(f.skel, _PLAIN_CALL):
+        spans = lexer.split_args(f.skel, open_idx, close) if f.packages.get(m.group(1)) == "fastify-plugin" else []
+        if not spans:
+            continue
+        name = _arg_text(f, spans[0]).strip()
+        fn = _wrapped_func(f, spans[0], name) or f.funcs.get(name)
+        if fn is None:
+            continue
+        f.unscoped.add(fn.body_start)
+        before = f.skel[max(0, m.start() - 300): m.start()]
+        target = _ASSIGNED_TO.search(before) if _ASSIGNMENT.search(before) else None
+        if name in f.funcs and (re.search(r"\bexport\s+default\s+$", before) or target and target.group(1) == "module.exports"):
+            f.default_export = name
+        elif target and "." not in target.group(1):
+            f.funcs.setdefault(target.group(1), fn)
 
 
 def _find_routers(f: JsFile) -> None:
@@ -736,7 +797,7 @@ def _find_routers(f: JsFile) -> None:
     for m in re.finditer(r"\.\s*(?:register|group)\s*\(", skel):  # app.register(async (instance) => {...})
         close = lexer.find_matching(skel, m.end() - 1)
         for span in lexer.split_args(skel, m.end() - 1, close) if close > 0 else []:
-            fn = _inline_func(f, span, "<inline plugin>") if _is_function_arg(f, span) else None
+            fn = _wrapped_func(f, span, "<inline plugin>")
             if fn is not None and (fn.body_start, fn.body_end) not in functions:
                 functions[(fn.body_start, fn.body_end)] = fn
                 _add_scope(f, fn)
@@ -855,6 +916,20 @@ def _inline_func(f: JsFile, span: Tuple[int, int], name: str) -> Optional[Func]:
     return _function_at(f, k, name)
 
 
+def _wrapped_func(f: JsFile, span: Tuple[int, int], name: str, depth: int = 0) -> Optional[Func]:
+    """The function that an expression is, or that it passes to a wrapper: ``asyncHandler(async (req, res) => ...)``."""
+    if _is_function_arg(f, span):
+        return _inline_func(f, span, name)
+    call = _call_args(f, span) if depth < 4 else None
+    for arg in call[1] if call else []:
+        fn = _wrapped_func(f, arg, name, depth + 1)
+        if fn is not None and call:
+            fn.wrappers = (call[0], *fn.wrappers)
+            return fn
+    return None
+
+
+_BOUND_METHOD = re.compile(r"\s*([A-Za-z_$][\w$.]*)\s*\.\s*bind\s*\(")  # `controller.remove.bind(controller)`
 _CALL_HEAD = re.compile(r"\s*(?:await\s+)?([A-Za-z_$][\w$.]*)\s*(?:<[^()]{0,300}?>)?\s*\(")
 
 
@@ -877,8 +952,9 @@ def _leads_to_function(p: "_Project", f: JsFile, span: Tuple[int, int], depth: i
     text = f.skel[span[0]: span[1]].strip()
     if text.startswith("{"):
         return bool(re.search(r"(?<![\w$.])handler\s*[:(]", text))
-    if re.fullmatch(r"[A-Za-z_$][\w$.]*", text):
-        return p.resolve_func(f, text) is not None
+    bound = _BOUND_METHOD.match(text)
+    if bound or re.fullmatch(r"[A-Za-z_$][\w$.]*", text):
+        return p.resolve_func(f, bound.group(1) if bound else text) is not None
     call = _call_args(f, span) if depth < 3 else None
     return call is not None and any(_leads_to_function(p, f, sp, depth + 1) for sp in call[1])
 
@@ -1005,7 +1081,9 @@ class _Project:
             return f.funcs[name]
         found = self.imported(f, name)
         if found is None:
-            return None
+            target = f.imports.get(name)
+            made = self.files.get(target[0] or "") if target else None
+            return made.funcs.get(f"{made.default_export}.{target[1]}") if made and target else None  # `module.exports = controller`
         g, local = found
         return g.funcs.get(local) or (g.funcs.get("default") if f.imports[name][1] == "default" else None)
 
@@ -1105,7 +1183,8 @@ class _Project:
         return self._verdicts[key]
 
     def _classify(self, f: JsFile, mw: Mw) -> "_Verdict":
-        label = mw.name.strip()
+        bound = _BOUND_METHOD.match(mw.name)
+        label = bound.group(1) if bound else mw.name.strip()
         if not label or label[0] in "'\"`/{":
             return _Verdict()  # a path or an options object is not middleware
         if mw.inline:
@@ -1116,7 +1195,7 @@ class _Project:
         if authn in ("public", "unknown") or any(n.lower() in base.lower() for n in self.config.auth_middleware + self.config.authz_functions):
             return named
         kind = classify_name(base)
-        wrapped = re.fullmatch(r"[\w$]+\s*\((.+)\)", label) if _TRANSPARENT.fullmatch(base) else None
+        wrapped = re.fullmatch(r"[\w$]+\s*\((.+)\)", label) if _TRANSPARENT.fullmatch(base) and label != f"{base}(…)" else None
         if wrapped:
             return self.verdict(f, Mw("", _split_top(wrapped.group(1))[0].strip(), f.path, mw.line))
         fn = self.resolve_func(f, base) or self._guard_method(f, base)
@@ -1592,11 +1671,28 @@ class _Registrations:
             found = re.search(r"\bprefix\s*:\s*(['\"`])([^'\"`]*)\1", _arg_text(f, spans[1]))
             prefix = path if path is not None else found.group(2) if found else ""
             plugin = spans[-1] if path is not None else plugin  # Elysia: group('/v1', app => ...)
-        fn = _inline_func(f, plugin, "") if _is_function_arg(f, plugin) else None
+        fn = _wrapped_func(f, plugin, "")
         key = f.parameter_router(fn) if fn else None
+        label = _arg_text(f, plugin).strip()[:80]
         target = (f.path, key) if key else p.resolve_router(f, _arg_text(f, plugin), offset)
-        if target != (None, None):
-            self.mounts.append(Mount(obj, prefix, [], target, offset, f.line(offset), _arg_text(f, plugin).strip()[:80]))
+        if target[0] is not None:
+            g = p.files[target[0]]
+            shared = any(start in g.unscoped for start, _, _, router in g.scopes if router == target[1])
+            self.mounts.append(Mount(obj, prefix, [], target, offset, f.line(offset), label, shared=shared))
+        elif fn is None and self.may_add_a_check(label):
+            self.hooks.append(Hook(obj, Mw("", label, f.path, f.line(offset), condition="a plugin that could not be read")))
+
+    def may_add_a_check(self, plugin: str) -> bool:
+        """Whether a plugin of the project that could not be read adds hooks, or has a name that promises a check."""
+        p, f = self.p, self.f
+        required = re.match(r"(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", plugin)
+        name = re.match(r"[\w$]*", plugin)
+        if required and not required.group(1).startswith((".", "@/", "~/", "src/")) or name and name.group() in f.packages:
+            return False
+        path = _resolve_module(f.path, required.group(1), p.fs) if required else f.imports.get(name.group() if name else "", (None, ""))[0]
+        if path in p.files:
+            return bool(re.search(r"\.\s*addHook\s*\(", p.files[path or ""].skel))
+        return bool(set(name_words(plugin)) & _AUTH_VOCABULARY)
 
     def use(self, obj: str, spans: List[Tuple[int, int]], offset: int) -> None:
         p, f = self.p, self.f
@@ -1699,16 +1795,36 @@ def _wrapper_options(f: JsFile, wrapper: str, span: Tuple[int, int], mws: List[M
     return start, _value_end(f.skel, start, span[1])
 
 
+def _note_wrapper(p: _Project, f: JsFile, wrapper: str, line: int, mws: List[Mw]) -> None:
+    """Add what wraps a handler to its middleware, unless it only forwards errors."""
+    mw = Mw("", wrapper + "(…)", f.path, line)
+    if classify_name(wrapper) == "none" and re.search(r"(?i)async|catch|wrap|handler|try|safe", wrapper) and (
+            p.resolve_func(f, wrapper) is None or p.verdict(f, mw) == _Verdict()):
+        return
+    mws.append(mw)
+
+
+def _note_wrappers(p: _Project, fn: Optional[Func], mws: List[Mw]) -> Optional[Func]:
+    """Add the wrappers in a handler's own definition: ``exports.remove = requireAdmin(async (req, res) => ...)``."""
+    if fn is not None:
+        for wrapper in fn.wrappers:
+            _note_wrapper(p, p.files[fn.file], wrapper, fn.line, mws)
+    return fn
+
+
 def _handler_from_span(p: _Project, f: JsFile, span: Tuple[int, int], mws: List[Mw]) -> Tuple[Optional[Func], Optional[str]]:
     for _ in range(3):
         if _is_function_arg(f, span):
             return _inline_func(f, span, "<inline>"), None
+        bound = _BOUND_METHOD.match(f.skel, span[0], span[1])
+        if bound:
+            span = bound.span(1)
+            break
         call = _call_args(f, span)
         if call is None:
             break
         wrapper, args = call
-        if classify_name(wrapper) != "none" or not re.search(r"(?i)async|catch|wrap|handler|try|safe", wrapper):
-            mws.append(Mw("", wrapper + "(…)", f.path, f.line(span[0])))
+        _note_wrapper(p, f, wrapper, f.line(span[0]), mws)
         span = next((a for a in args if _leads_to_function(p, f, a)), args[-1])
         for arg in args:
             inner = _wrapper_options(f, wrapper, arg, mws)
@@ -1718,7 +1834,7 @@ def _handler_from_span(p: _Project, f: JsFile, span: Tuple[int, int], mws: List[
     name = re.sub(r"\s+", "", _arg_text(f, span))
     if not re.fullmatch(r"[A-Za-z_$][\w$.]*", name):
         return None, None
-    return p.resolve_func(f, name), name
+    return _note_wrappers(p, p.resolve_func(f, name), mws), name
 
 
 # ---------------------------------------------------------------------------
@@ -1857,6 +1973,10 @@ def _returns_a_constant(f: JsFile, fn: Func) -> bool:
                for m in re.finditer(r"(?<![\w$.])([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(", skel))
 
 
+# A call that only writes down what was done: the entry is not the data that the handler changes.
+_AUDIT_ENTRY = re.compile(r"(?i)(?:^|\.)audit(?:_?(?:logs?|logger|trail|events?))?\.\s*(?:record|log|write|create|add|append|emit|track)\w*$|(?:^|\.)(?:record|log|write|emit)_?audit\w*$")
+
+
 class _Builder:
     def __init__(self, p: _Project) -> None:
         self.p = p
@@ -1896,6 +2016,8 @@ class _Builder:
             if name.split(".")[-1] in ("json", "send", "status", "log", "error", "warn", "info", "push", "set", "get", "map",
                                        "filter", "includes", "parse", "safeParse", "String", "Number", "Date", "end", "next",
                                        "redirect", "render", "toString", "slice", "trim", "split", "replace", "catch", "then"):
+                continue
+            if _AUDIT_ENTRY.search(name):
                 continue
             target = self.p.resolve_func(f, name)
             if target is None and name in returned and _hands_over(f, fn, name, args):
@@ -2135,6 +2257,16 @@ def _express_family(p: _Project, b: _Builder) -> None:
                 out += [UseMw(obj, u.mw, mt.offset, u.branches and [(-1, -1)]) for u in uses_of(mt.target[0], mt.target[1] or "", depth + 1)]
         return sorted(out, key=lambda u: u.offset)
 
+    def hooks_of(file: str, obj: str, depth: int = 0) -> List[Mw]:
+        """Hooks of a router, including those that a plugin made with fastify-plugin adds to it."""
+        regs = per_file[file]
+        out = [h.mw for h in regs.hooks if h.obj == obj]
+        for mt in regs.mounts:
+            if mt.obj == obj and mt.shared and mt.target[0] in per_file and depth < 4 and mt.offset != float("inf"):
+                condition = "registered on a condition" if regs.inside(int(mt.offset)) else ""
+                out += [replace(mw, condition=condition or mw.condition) for mw in hooks_of(mt.target[0], mt.target[1] or "", depth + 1)]
+        return out
+
     def placed(mw: Mw, base: str, condition: str = "") -> Mw:
         prefix = _join(base, mw.prefix) if mw.prefix else base
         return replace(mw, prefix=prefix, condition=condition or mw.condition)
@@ -2159,7 +2291,7 @@ def _express_family(p: _Project, b: _Builder) -> None:
         own = f.prefixes.get(obj, "")
         base = _join(base, own) if own else base
         my_uses = uses_of(file, obj)
-        my_hooks = [placed(h.mw, base) for h in regs.hooks if h.obj == obj]
+        my_hooks = [placed(mw, base) for mw in hooks_of(file, obj)]
         events: List[Tuple[float, object]] = [(r.offset, r) for r in regs.routes if r.obj == obj]
         events += [(mt.offset, mt) for mt in regs.mounts if mt.obj == obj]
         events.sort(key=lambda e: e[0])
@@ -2192,7 +2324,7 @@ def _express_family(p: _Project, b: _Builder) -> None:
                     kind="http", method=item.method, path=full, framework=regs.framework, file=item.file, line=item.line,
                     end_line=max(item.end_line, item.handler.end_line if item.handler and item.handler.file == item.file else item.end_line),
                     handler=item.handler_name, mws=applicable, body=body, via=via, unresolved_calls=unresolved,
-                    chain_resolved=resolved and (item.handler is not None or item.handler_name is None), id_params=params,
+                    chain_resolved=resolved, id_params=params, handler_resolved=item.handler is not None,
                 )
                 if ep.authn == "none" and later:
                     if p.classify_mw(f, [u.mw for u in later])[0] == "enforced":
@@ -2581,7 +2713,7 @@ def _exported_middleware(p: _Project, f: JsFile) -> Tuple[Optional[Func], List[s
                 break
             span = (start.end(), _value_end(f.skel, start.end(), len(f.skel)))
             fn, label = f.funcs.get("default"), ""
-            if fn is None:
+            if fn is None or fn.wrappers:
                 fn, label = _handler_from_span(p, f, span, wrappers)[0], _arg_text(f, span)
         else:
             exported, fn, at = _exported_value(p, f, name, wrappers)
@@ -2719,13 +2851,13 @@ def _exported_value(p: _Project, f: JsFile, name: str, mws: List[Mw]) -> Tuple[b
     if local is None and (name in f.reexports or f.stars):
         found = p.exported(f, name)
         if name in f.reexports or found:
-            return True, found[0].funcs.get(found[1]) if found else None, max(0, f.skel.find("export"))
+            return True, _note_wrappers(p, found[0].funcs.get(found[1]) if found else None, mws), max(0, f.skel.find("export"))
     if local is None and not re.search(rf"export\s+(?:const|let|var)\s*\{{[^}}]*\b{name}\b[^}}]*\}}\s*=", f.skel):
         return False, None, 0
     at = max(0, f.skel.find("export"))
     if local is None:
         return True, None, at
-    fn = p.resolve_func(f, local)
+    fn = _note_wrappers(p, p.resolve_func(f, local), mws)
     if fn is None:
         value = re.search(rf"\b(?:const|let|var)\s+{re.escape(local)}\s*(?::[^=]{{0,300}}?)?=(?![=>])\s*", f.skel)
         if value:
