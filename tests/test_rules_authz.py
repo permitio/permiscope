@@ -1397,5 +1397,44 @@ class PythonIdentityAndHelpers(unittest.TestCase):
                     self.assertEqual(("none", 1), self.helper(answer, body))
 
 
+class LifecycleStateIsNotVisibility(unittest.TestCase):
+    """A record that is active is not thereby public."""
+
+    def node(self, query, guard=""):
+        return hits(scan_files({"package.json": '{"dependencies": {"express": "4.21.0"}}', "app.js": f"""
+            const app = require('express')();
+            app.get('/api/accounts/:id', async (req, res) => {{
+              const account = await prisma.account.{query};
+              {guard}
+              res.json(account);
+            }});
+            """}), "PSC-AUTHZ-001")
+
+    def test_active_records_are_still_reported(self):
+        by_id = "findUnique({ where: { id: req.params.id } })"
+        for query, guard in (
+            (by_id, "if (!account || account.status !== 'active') return res.status(404).end();"),
+            (by_id, "if (account.state === 'live') return res.json(account);"),
+            ("findFirst({ where: { id: req.params.id, status: 'active' } })", ""),
+        ):
+            self.assertEqual(["high"], [f.confidence for f in self.node(query, guard)], (query, guard))
+        python = scan_files({"app.py": textwrap.dedent("""
+            from fastapi import FastAPI, HTTPException
+            app = FastAPI()
+            @app.get("/accounts/{account_id}")
+            def read(account_id: int):
+                account = db.query(Account).filter(Account.id == account_id).first()
+                if account is None or account.status != "active":
+                    raise HTTPException(404)
+                return account
+            """)})
+        self.assertEqual(1, len(hits(python, "PSC-AUTHZ-001")))
+
+    def test_published_records_are_not(self):
+        by_id = "findUnique({ where: { id: req.params.id } })"
+        self.assertEqual([], self.node(by_id, "if (!account || account.status !== 'published') return res.status(404).end();"))
+        self.assertEqual([], self.node("findFirst({ where: { id: req.params.id, visibility: 'public' } })"))
+
+
 if __name__ == "__main__":
     unittest.main()

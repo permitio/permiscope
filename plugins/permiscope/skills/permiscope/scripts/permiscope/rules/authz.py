@@ -64,9 +64,10 @@ M001 = _meta(
 )
 
 
-# A filter that only lets published or public records through decides what anyone may read.
+# A filter that only lets published or public records through decides what anyone may read. An `active` or `live` record
+# is only not disabled: its state says nothing about who may read it.
 _VISIBLE = re.compile(r"(?i)\b(?:is_?)?(?:published|public|visible|listed)['\"]?\s*[:=]\s*(?:true|1)\b|"
-                      r"\b(?:status|visibility|state)['\"]?\s*[:=]\s*['\"](?:published|public|live|active|visible|listed)['\"]")
+                      r"\b(?:status|visibility|state)['\"]?\s*[:=]\s*['\"](?:published|public|visible|listed)['\"]")
 _ASSIGN_VAR = re.compile(r"^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:await\s+)?")
 _EARLY_EXIT = re.compile(r"\b(?:throw|return|raise|abort)\b|\bnext\s*\(")
 _NEW_BLOCK = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|def|class)\b")
@@ -91,11 +92,11 @@ def _post_fetch_visibility_guard(ctx: ScanContext, path: str, line: int) -> bool
         rf"(?i)(?:!\s*{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\b"
         rf"|\bnot\s+{v}\.(?:is_?)?(?:published|public|visible|listed)\b"
         rf"|{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\s*(?:===?|==)\s*(?:false|0)\b"
-        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:!==?|!=)\s*['\"](?:published|public|live|active|visible|listed)['\"])"
+        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:!==?|!=)\s*['\"](?:published|public|visible|listed)['\"])"
     )
     pos_vis = re.compile(
         rf"(?i)(?:{v}\s*[?!]?\.\s*(?:is_?)?(?:published|public|visible|listed)\s*(?:===?|==)\s*(?:true|1)\b"
-        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:===?|==)\s*['\"](?:published|public|live|active|visible|listed)['\"])"
+        rf"|{v}\s*[?!]?\.\s*(?:status|visibility|state)\s*(?:===?|==)\s*['\"](?:published|public|visible|listed)['\"])"
     )
     window = lines[line:min(len(lines), line + 12)]
     for i, text in enumerate(window):
