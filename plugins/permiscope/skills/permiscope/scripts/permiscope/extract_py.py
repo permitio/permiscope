@@ -22,6 +22,7 @@ from .signals import (
     classify_names,
     name_words,
     path_tags,
+    short,
     summarize_authz,
 )
 
@@ -521,17 +522,24 @@ def _classify_dep(project: _PyProject, mod: PyModule, name: str, depth: int = 0,
                   decorator: bool = False) -> Tuple[str, str, List[str]]:
     """(authn, authz, evidence) of a dependency or decorator. Its definition decides; its name is the fallback."""
     base = re.split(r"[(\[]", name, maxsplit=1)[0].strip()
+    m, local = project.resolve_symbol(mod, base)
+    scheme = ""
+    if "(" not in name:
+        if m and local in m.objects and m.objects[local][0] in _SECURITY_SCHEMES:
+            scheme = re.sub(r"\s+", " ", m.seg(m.objects[local][1]))
+    elif m is None and base.split(".")[-1] in _SECURITY_SCHEMES:
+        scheme = re.sub(r"\s+", " ", name)
+    if scheme:
+        optional = re.search(r"\bauto_error\s*=\s*False\b", scheme)
+        label = short(scheme if "(" in name else f"{base} = {scheme}")
+        return "public" if optional else "enforced", "none", [
+            f"{label} (public / identity optional)" if optional else f"{label} (authentication: a credential must be sent)"]
     authn, authz, ev = classify_names([name], project.config, "python")
     config = project.config
     if authn in ("public", "unknown") or any(n.lower() in base.lower() for n in config.auth_middleware + config.authz_functions):
         return authn, authz, ev
     if depth > 3:
         return authn, authz, ev
-    m, local = project.resolve_symbol(mod, base)
-    if m and local in m.objects and m.objects[local][0] in _SECURITY_SCHEMES and "(" not in name:
-        scheme = re.sub(r"\s+", " ", m.seg(m.objects[local][1]))
-        a, z, sev = classify_names([scheme], project.config, "python")
-        return a, z, [f"{base} = {e}" for e in sev]
     fmod, fn = project.resolve_callable(mod, base)
     if fmod is not None and fn is not None and not _is_stub(fn):
         return _classify_definition(project, fmod, fn, name, (authn, authz, ev), depth)
@@ -755,14 +763,17 @@ def _decorator_label(mod: PyModule, d: ast.AST) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _router_kind(mod: PyModule, var: str) -> Optional[str]:
-    obj = mod.objects.get(var)
-    uses_flask = "flask" in mod.src.lower()
-    if obj:
+def _router_kind(p: _PyProject, mod: PyModule, var: str) -> Optional[str]:
+    """``fastapi`` or ``flask`` for a router. What it was made with decides, in this file or where it is imported from;
+    its name is the fallback."""
+    m, local = (mod, var) if var in mod.objects else p.resolve_symbol(mod, var)
+    obj = m.objects.get(local) if m and local else None
+    if m is not None and obj:
         if obj[0] in _FASTAPI_CTORS:
             return "fastapi"
-        if obj[0] in _FLASK_CTORS or (obj[0] in _FLASK_API_CTORS and uses_flask):
+        if obj[0] in _FLASK_CTORS or (obj[0] in _FLASK_API_CTORS + ("namespace",) and "flask" in m.src.lower()):
             return "flask"
+    uses_flask = "flask" in mod.src.lower()
     target = mod.imports.get(var)
     if "from fastapi" in mod.src or "import fastapi" in mod.src:
         if var in ("app", "router", "api", "api_router", "self.router", "self.app") or (target and var.endswith("router")):
@@ -773,19 +784,34 @@ def _router_kind(mod: PyModule, var: str) -> Optional[str]:
     return None
 
 
-def _route_text(mod: PyModule, node: Optional[ast.AST]) -> str:
+def _route_text(p: _PyProject, mod: PyModule, node: Optional[ast.AST], depth: int = 0) -> str:
     """The text of a route; parts that cannot be read become ``(dynamic)``."""
+    if depth > 20:
+        return "(dynamic)"
     if isinstance(node, ast.Constant):
         return str(node.value)
     if isinstance(node, ast.JoinedStr):
-        return "".join(_route_text(mod, v.value if isinstance(v, ast.FormattedValue) else v) for v in node.values)
+        return "".join(_route_text(p, mod, v.value if isinstance(v, ast.FormattedValue) else v, depth + 1) for v in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _route_text(mod, node.left) + _route_text(mod, node.right)
-    if isinstance(node, ast.Call) and len(node.args) == 1:  # gettext_lazy("about/")
-        return _route_text(mod, node.args[0])
-    if isinstance(node, ast.Name) and _str(mod.values.get(node.id)) is not None:
-        return _str(mod.values[node.id]) or ""
+        return _route_text(p, mod, node.left, depth + 1) + _route_text(p, mod, node.right, depth + 1)
+    if isinstance(node, ast.Call) and len(node.args) == 1 and _call_name(node).split(".")[-1] not in ("getenv", "get"):  # gettext_lazy("about/")
+        return _route_text(p, mod, node.args[0], depth + 1)
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        m, local = p.resolve_symbol(mod, _call_name(node))
+        value = m.values.get(local) if m and local else None
+        readable = isinstance(value, (ast.JoinedStr, ast.BinOp, ast.Name, ast.Attribute))
+        if m is not None and (readable or (isinstance(value, ast.Constant) and isinstance(value.value, (str, int)))):
+            return _route_text(p, m, value, depth + 1)
     return "(dynamic)"
+
+
+def _prefix(p: _PyProject, mod: PyModule, call: ast.Call, *names: str) -> Optional[str]:
+    """The mount prefix that one of these keywords gives, or ``None`` when there is none."""
+    for name in names:
+        node = _kw(call, name)
+        if node is not None and not (isinstance(node, ast.Constant) and node.value is None):
+            return _route_text(p, mod, node)
+    return None
 
 
 _MAX_MOUNTS = 64  # ways to reach one router that are assessed
@@ -804,6 +830,7 @@ class _Web:
     apps: Dict[_Router, Set[_Router]] = field(default_factory=dict)  # the applications that serve a router
     hooks: "_Hooks" = field(default_factory=lambda: _Hooks())
     unread: List[str] = field(default_factory=list)
+    unread_routers: List[str] = field(default_factory=list)
 
     def mount(self, parent: _Router, child: _Router, prefix: str, deps: List[_Dep]) -> None:
         self.edges.setdefault(parent, []).append((child, prefix, deps))
@@ -815,7 +842,7 @@ class _Web:
         obj = mod.objects.get(router[1]) if mod else None
         if mod is None or not obj:
             return "", []
-        prefix = _str(_kw(obj[1], "prefix")) or _str(_kw(obj[1], "url_prefix")) or ""
+        prefix = _prefix(self.p, mod, obj[1], "prefix", "url_prefix") or ""
         if obj[0] in _BLUEPRINTS and router in self.included:
             prefix = ""
         return prefix, _dep_list(self.p, mod, _kw(obj[1], "dependencies"))
@@ -867,7 +894,7 @@ def _web_mounts(web: _Web, mod: PyModule) -> None:
         elif ctor == "namespace" and isinstance(call.func, ast.Attribute):  # ns = api.namespace("users", path="/users")
             parent = _resolve_router(p, mod, _call_name(call.func.value))
             if parent:
-                web.mount(parent, (mod.path, var), _str(_kw(call, "path")) or _namespace_path(call), [])
+                web.mount(parent, (mod.path, var), _namespace_path(p, mod, call), [])
     for node in ast.walk(mod.tree):  # type: ignore[arg-type]
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or not node.args:
             continue
@@ -876,12 +903,14 @@ def _web_mounts(web: _Web, mod: PyModule) -> None:
             child = _resolve_router(p, mod, _call_name(node.args[0]))
             if child is None:
                 continue
-            prefix = _str(_kw(node, "prefix")) or _str(_kw(node, "url_prefix"))
-            ctor, call = p.modules[child[0]].objects.get(child[1], ("", None))
+            prefix = _prefix(p, mod, node, "prefix", "url_prefix")
+            cmod = p.modules[child[0]]
+            ctor, call = cmod.objects.get(child[1], ("", None))
             if node.func.attr == "add_namespace":
-                prefix = _str(_kw(node, "path")) or (_str(node.args[1]) if len(node.args) > 1 else None) or (_namespace_path(call) if call else "")
+                prefix = _prefix(p, mod, node, "path") or (_route_text(p, mod, node.args[1]) if len(node.args) > 1 else None) or (
+                    _namespace_path(p, cmod, call) if call else "")
             elif prefix is None and ctor in _BLUEPRINTS and call is not None:
-                prefix = _str(_kw(call, "url_prefix"))
+                prefix = _prefix(p, cmod, call, "url_prefix")
             parent = _resolve_router(p, mod, receiver) if receiver not in mod.objects else None
             web.mount(parent or (mod.path, receiver), child, prefix or "", _dep_list(p, mod, _kw(node, "dependencies")))
         elif node.func.attr == "init_app" and mod.objects.get(receiver, ("",))[0] == "Api":
@@ -890,10 +919,11 @@ def _web_mounts(web: _Web, mod: PyModule) -> None:
                 web.mount(parent, (mod.path, receiver), "", [])
 
 
-def _namespace_path(call: ast.Call) -> str:
+def _namespace_path(p: _PyProject, mod: PyModule, call: ast.Call) -> str:
     """Flask-RESTX serves a namespace under its name unless it has a path."""
-    if _str(_kw(call, "path")) is not None:
-        return _str(_kw(call, "path")) or ""
+    path = _prefix(p, mod, call, "path")
+    if path is not None:
+        return path
     name = _str(call.args[0]) if call.args else None
     return f"/{name}" if name else ""
 
@@ -915,7 +945,10 @@ def _web_routes(p: _PyProject, b: "_PyBuilder") -> None:
         with guard(p.errors, mod.path, "route extraction"):
             for reg in _registrations(web, mod):
                 _emit_routes(web, reg)
-    p.unread_routes += len(web.unread)
+    p.unread_routes += len(web.unread) + len(web.unread_routers)
+    if web.unread_routers:
+        p.note(f"{len(web.unread_routers)} routes are declared on an application or router that could not be found; they were not assessed "
+               f"(first: {web.unread_routers[0]}).")
     if web.unread:
         p.note(f"{len(web.unread)} route registrations point at handlers that could not be read; their endpoints were not assessed "
                f"(first: {web.unread[0]}).")
@@ -987,11 +1020,13 @@ def _registrations(web: _Web, mod: PyModule) -> Iterator[_Registration]:
                 if not isinstance(d, ast.Call) or not isinstance(d.func, ast.Attribute):
                     continue
                 var, verb = _call_name(d.func.value), d.func.attr
-                kind = _router_kind(mod, var) if verb in _HTTP + ("route", "api_route", "websocket") else None
+                kind = _router_kind(web.p, mod, var) if verb in _HTTP + ("route", "api_route", "websocket") else None
                 target = d.args[0] if d.args else _kw(d, "path") or _kw(d, "rule")
+                if kind is None and verb in _HTTP + ("route", "api_route") and _unknown_router(web.p, mod, var, target):
+                    web.unread_routers.append(f"{mod.path}:{d.lineno}")
                 if kind is None or target is None:
                     continue
-                path = _route_text(mod, target)
+                path = _route_text(web.p, mod, target)
                 if isinstance(node, ast.ClassDef):
                     if verb == "route":
                         yield from _class_registrations(web, mod, d, var, [path], mod, node, [])
@@ -1003,16 +1038,27 @@ def _registrations(web: _Web, mod: PyModule) -> Iterator[_Registration]:
                 yield from _call_registrations(web, mod, node, _call_name(node.func.value), node.func.attr)
 
 
+def _unknown_router(p: _PyProject, mod: PyModule, var: str, target: Optional[ast.AST]) -> bool:
+    """Whether a decorator looks like a route on an object that the scan has no definition of, as in ``@server.get("/x")``."""
+    if not (_str(target) or "").startswith("/"):
+        return False
+    m, local = p.resolve_symbol(mod, var)
+    if m is None or not local:
+        return True
+    made_by = m.objects.get(local)
+    return made_by is not None and p.resolve_func(m, _call_name(made_by[1]))[1] is not None
+
+
 def _call_registrations(web: _Web, mod: PyModule, call: ast.Call, var: str, verb: str) -> Iterator[_Registration]:
     if verb not in ("add_api_route", "add_url_rule", "add_resource"):
         return
-    kind = _router_kind(mod, var) or ("fastapi" if verb == "add_api_route" else "flask")
+    kind = _router_kind(web.p, mod, var) or ("fastapi" if verb == "add_api_route" else "flask")
     if verb == "add_resource":
         view: Optional[ast.AST] = call.args[0] if call.args else None
-        paths = [_route_text(mod, a) for a in call.args[1:]]
+        paths = [_route_text(web.p, mod, a) for a in call.args[1:]]
     else:
         target = call.args[0] if call.args else _kw(call, "path") or _kw(call, "rule")
-        paths = [_route_text(mod, target)] if target is not None else []
+        paths = [_route_text(web.p, mod, target)] if target is not None else []
         at = 1 if verb == "add_api_route" else 2
         view = _kw(call, "endpoint" if verb == "add_api_route" else "view_func") or (call.args[at] if len(call.args) > at else None)
     if view is None or not paths:
@@ -1671,7 +1717,7 @@ class _Urls:
 
     def pattern(self, mod: PyModule, node: ast.Call, kind: str, prefix: str, parents: Tuple[str, ...], depth: int) -> Iterator[_UrlEntry]:
         self.seen.add(id(node))
-        route = _route_text(mod, node.args[0])
+        route = _route_text(self.p, mod, node.args[0])
         if kind in ("re_path", "url"):
             route = route.lstrip("^").rstrip("$")
         full = _join(prefix, route)

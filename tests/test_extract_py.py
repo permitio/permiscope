@@ -852,5 +852,72 @@ class Robustness(_Base):
         self.assertEqual("unknown", eps["GET /x"].authn)
 
 
+class Routers(unittest.TestCase):
+    """Routers are found by what they were made with, and mounted where their prefix says."""
+
+    def extract(self, files):
+        return extract_py(FileSet.from_directory(write_tree(temp_dir("psc-py-"), files), Config()), Config())
+
+    def test_imported_under_any_name(self):
+        app = "from flask import Flask\ndef create_app():\n    app = Flask(__name__)\n    from .{n} import {n} as bp\n    app.register_blueprint(bp, url_prefix='/x')\n    return app\n"
+        views = "from . import {n}\n@{n}.route('/items/<int:id>', methods=['DELETE'])\ndef remove(id):\n    return ''\n"
+        for name in ("main", "auth", "bp"):
+            with self.subTest(name=name):
+                res = self.extract({"app/__init__.py": app.format(n=name), f"app/{name}/views.py": views.format(n=name),
+                                    f"app/{name}/__init__.py": f"from flask import Blueprint\n{name} = Blueprint('{name}', __name__)\nfrom . import views\n"})
+                self.assertEqual(["DELETE /x/items/<int:id>"], [e.id for e in res.entrypoints])
+        res = self.extract({"routers.py": "from fastapi import APIRouter\nv1 = APIRouter(prefix='/v1')\n", "orders.py": "import routers\n@routers.v1.delete('/orders/{id}')\ndef remove(id: int): ...\n",
+                            "main.py": "from fastapi import FastAPI\nfrom routers import v1\napp = FastAPI()\napp.include_router(v1)\n"})
+        self.assertEqual(["DELETE /v1/orders/{id}"], [e.id for e in res.entrypoints])
+
+    def test_a_router_that_is_not_in_the_scan_is_counted(self):
+        route = "@{var}.get('{path}')\ndef read():\n    return 1\n"
+        for head, var, path, unread in (
+                ("from shared_lib import server\n", "server", "/x", 1), ("from factory import make\nserver = make()\n", "server", "/x", 1),
+                ("from shared_lib import cache\n", "cache", "key", 0), ("cache = Cache()\n", "cache", "/key", 0)):
+            with self.subTest(head=head, path=path):
+                res = self.extract({"a.py": head + route.format(var=var, path=path), "factory.py": "def make():\n    return load()\n"})
+                self.assertEqual((unread, unread), (res.unread_routes, len(res.notes)))
+        nested = "def register(server):\n    @server.post('/x')\n    def create():\n        return 1\n"
+        self.assertEqual(1, self.extract({"a.py": nested}).unread_routes)
+
+    def test_prefixes_that_are_not_literals(self):
+        main = ("from fastapi import APIRouter, FastAPI\nimport paths\nfrom config import settings\nPREFIX = '/customers'\napp = FastAPI()\n"
+                "router = APIRouter({own})\n@router.get('/')\ndef read(): ...\napp.include_router(router{mount})\n")
+        for own, mount, path in (
+                ("", ", prefix=f'{settings.API}/customers'", "/(dynamic)/customers/"), ("", ", prefix=settings.API", "/(dynamic)/"),
+                ("prefix=PREFIX", "", "/customers/"), ("", ", prefix=paths.V1 + '/a'", "/v1/a/"), ("prefix=os.getenv('BASE')", "", "/(dynamic)/"),
+                ("prefix=''", ", prefix=None", "/"), ("", "", "/")):
+            with self.subTest(own=own, mount=mount):
+                res = self.extract({"main.py": main.format(own=own, mount=mount), "paths.py": "V1 = '/v1'\n"})
+                self.assertEqual(["GET " + path], [e.id for e in res.entrypoints])
+
+    def test_blueprint_and_namespace_prefixes(self):
+        blueprint = "from flask import *\nBASE = '/base'\napp = Flask(__name__)\nbp = Blueprint('b', __name__, url_prefix=BASE)\n@bp.get('/')\ndef read(): return ''\napp.register_blueprint(bp{})\n"
+        for mount, path in (("", "/base/"), (", url_prefix=None", "/base/"), (", url_prefix=''", "/"), (", url_prefix=cfg.URL", "/(dynamic)/")):
+            with self.subTest(mount=mount):
+                self.assertEqual(["GET " + path], [e.id for e in self.extract({"app.py": blueprint.format(mount)}).entrypoints])
+        namespace = "from flask import Flask\nfrom flask_restx import Api, Resource\napp = Flask(__name__)\napi = Api(app)\nns = api.namespace('users', path=cfg.URL)\n@ns.route('/')\nclass Users(Resource):\n    def get(self): return []\n"
+        self.assertEqual(["GET /(dynamic)/"], [e.id for e in self.extract({"app.py": namespace}).entrypoints])
+
+
+class SecuritySchemes(unittest.TestCase):
+    SCHEMES = {"HTTPBearer": "", "HTTPBasic": "", "HTTPDigest": "", "OAuth2PasswordBearer": "tokenUrl='t'", "OAuth2AuthorizationCodeBearer": "authorizationUrl='a', tokenUrl='t'",
+               "OAuth2": "", "OpenIdConnect": "openIdConnectUrl='u'", "APIKeyHeader": "name='X-API-Key'", "APIKeyCookie": "name='key'", "APIKeyQuery": "name='key'"}
+
+    def verdicts(self, scheme, depends):
+        main = f"from fastapi import *\nfrom fastapi.security import *\nscheme = {scheme}\ndef get_api_key(key: str = Security(scheme)):\n    return key\napp = FastAPI()\n@app.post('/x')\ndef create(c=Depends({depends})):\n    db.add(Order())\n"
+        tmp = write_tree(temp_dir("psc-py-"), {"main.py": main})
+        return [(e.authn, e.authz) for e in extract_py(FileSet.from_directory(tmp, Config()), Config()).entrypoints]
+
+    def test_every_scheme(self):
+        for name, args in self.SCHEMES.items():
+            for off, want in (("", "enforced"), ("auto_error=False", "public")):
+                scheme = f"{name}({', '.join(a for a in (args, off) if a)})"
+                for depends in ("scheme", "get_api_key") + ((scheme,) if name in ("HTTPBearer", "HTTPBasic") else ()):
+                    with self.subTest(scheme=scheme, depends=depends):
+                        self.assertEqual([(want, "none")], self.verdicts(scheme, depends))
+
+
 if __name__ == "__main__":
     unittest.main()
