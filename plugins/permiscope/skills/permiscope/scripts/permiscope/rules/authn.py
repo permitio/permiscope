@@ -633,6 +633,9 @@ _SECRET_OPTIONS = re.compile(r"\b(?:resave|saveUninitialized|signOptions|jwtFrom
 _APP_SECRET = re.compile(r"(?i)(?:jwt|session|cookie|hmac|auth|access|refresh|signing|token|app)_?(?:token_?)?secret")
 # `my-app-session`, `auth_token_v2`: the name of something, such as a storage key.
 _IDENTIFIER = re.compile(r"[A-Za-z]+(?:[_.:-][A-Za-z]+)*(?:[_.:-]?v?\d{1,2})?")
+# The key that signs the application's own data, whatever it is prefixed with. `secret_key` is a weak value for one.
+_OWN_KEY = re.compile(rf"(?i){_APP_SECRET.pattern}|(?:secret|signing|hmac|jwt|encryption|cookie)_?key")
+_LABEL_PREFIXES = {"conf", "attr", "param", "field", "opt"}
 _TYPE_WORDS = {"string", "text", "varchar", "char", "json", "jsonb", "uuid", "boolean", "number", "integer", "bytea",
                "binary", "blob", "bigint"}
 _STATUS_WORDS = {"invalid", "missing", "required", "expired", "wrong", "incorrect", "reset", "forgot", "change", "update",
@@ -681,7 +684,9 @@ def _names_itself(name: str, value: str) -> bool:
     """The value only spells out its own name: a parameter name, a label, or a column (`clientSecret: 'client_secret'`)."""
     words, own = _words(value), _words(name)
     if name == name.upper() or _APP_SECRET.search(name):
-        return words == own
+        # `CONF_CLIENT_SECRET = 'client_secret'`
+        prefixed = len(words) > 1 and own[-len(words):] == words and (own[0] in _LABEL_PREFIXES or not _OWN_KEY.search(name))
+        return words == own or prefixed
     return bool(words) and set(words) <= set(own) | _STATUS_WORDS
 
 
@@ -697,6 +702,18 @@ def _credential_shape(name: str, value: str) -> bool:
         return True
     plain_word = re.fullmatch(r"[A-Z]?[a-z]+", v) is not None
     return len(v) >= 8 and (not plain_word or len(v) >= 16)
+
+
+def _py_label(name: str, value: str) -> bool:
+    """A Python constant that holds the name of something: a session entry (`CART_SESSION_KEY = "cart"`), or a key
+    spelled like the constant itself (`CLIENT_SECRET_POST = "client_secret_post"`)."""
+    v = value.strip().lstrip("_")
+    if re.search(r"(?i)session_?key$", name):
+        return _IDENTIFIER.fullmatch(v) is not None and not re.search(r"(?i)secret|change", v)
+    words = _words(v)
+    if len(words) < 2 or (_OWN_KEY.search(name) and _words(name.upper())[0] not in _LABEL_PREFIXES):
+        return False
+    return _names_itself(name.upper(), v)
 
 
 def _in_secret_sink(f: Any, offset: int) -> bool:
@@ -779,11 +796,12 @@ def _authn_004(ctx: ScanContext) -> Iterator[Finding]:
                 name, value = next(g for i in name_groups for g in [m.group(i)] if g), m.group(value_group)
                 strength = _secret_strength(name)
                 line = ctx.line_of(mod.path, m.start(1) if pattern is _PY_ASSIGN else m.start())
-                if strength and _secret_value(value, "strong" if fallback else strength) and line not in docs:
+                if strength and _secret_value(value, "strong" if fallback else strength) and line not in docs and (
+                        fallback or not _py_label(name, value)):
                     yield found(mod.path, line, name, strength, value, fallback=fallback)
         for line, name, value in _py_keyword_secrets(mod):
             strength = _secret_strength(name)
-            if strength and _secret_value(value, strength):
+            if strength and _secret_value(value, strength) and not _py_label(name, value):
                 yield found(mod.path, line, name, strength, value)
         for node in ast.walk(mod.tree):
             if isinstance(node, ast.Call) and len(node.args) >= 2 and _str(node.args[1]) is not None:

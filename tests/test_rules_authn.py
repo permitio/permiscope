@@ -1581,6 +1581,28 @@ class AuthnRules(unittest.TestCase):
         self.assertTrue(any("PSC-AUTHN-001" in e and "kaboom" in e for e in result.coverage.rule_errors))
         self.assertTrue(hits(result, "PSC-AUTHN-004"))
 
+    def test_python_constants_that_name_a_key_are_not_secrets(self):
+        source = "\n".join((
+            'CART_SESSION_KEY = "cart"', 'SESSION_KEY = "_auth_user_id"', 'session_key = "chat_history"',
+            'CONF_CLIENT_SECRET = "client_secret"', 'CONF_SECRET_KEY = "secret_key"', 'CLIENT_SECRET_BASIC = "client_secret_basic"',
+            'CLIENT_SECRET_POST = "client_secret_post"', 'PRIVATE_KEY_JWT = "private_key_jwt"',
+            'app.config.update(CHECKOUT_SESSION_KEY="checkout")')) + "\n"
+        self.assertEqual([], hits(self._scan({"shop/names.py": source}), "PSC-AUTHN-004"))
+        for line in ('SECRET_KEY = "dev"', 'SECRET_KEY = "secret_key"', 'DJANGO_SECRET_KEY = "secret_key"', 'JWT_SECRET = "jwt_secret"',
+                     'SIGNING_KEY = "changeme"', 'SIGNING_KEY = "signing_key"', 'CLIENT_SECRET = "hunter-two"', 'secret = "secret"',
+                     'SESSION_KEY = "supersecret"', 'SESSION_KEY = "q8Zr41kPw0xT"', 'app.config["SECRET_KEY"] = "secret_key"',
+                     'SESSION_KEY = os.getenv("SESSION_KEY", "cart")'):
+            with self.subTest(line=line):
+                self.assertEqual(["high"], [f.confidence for f in hits(self._scan({"app/conf.py": line + "\n"}), "PSC-AUTHN-004")])
+
+    def test_a_config_prefix_does_not_make_a_javascript_label_a_secret(self):
+        for line, reported in (("const CONF_CLIENT_SECRET = 'client_secret';", False),
+                               ("const OAUTH_CLIENT_SECRET = 'client_secret';", False),
+                               ("const APP_JWT_SECRET = 'jwt_secret';", True),
+                               ("const CONF_CLIENT_SECRET = 'q8Zr41kPw0xT';", True)):
+            with self.subTest(line=line):
+                self.assertEqual(reported, bool(hits(self._scan({"src/a.ts": line + "\n"}), "PSC-AUTHN-004")))
+
     def test_standard_labels(self):
         self.assertEqual("OWASP ASVS v5.0.0-8.2.2", standards.label("asvs:8.2.2"))
         self.assertEqual("CWE-639", standards.label("cwe:639"))
