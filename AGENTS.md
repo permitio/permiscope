@@ -36,7 +36,7 @@ python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py explain authz
 | Path | What lives there |
 |---|---|
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/` | The engine. `cli.py` is the entry point; `engine.py` runs the pipeline below |
-| `plugins/permiscope/skills/permiscope/scripts/permiscope/rules/` | Rules by area: `authn.py`, `authz.py`, `agentic.py`, `mcp.py`, `lifecycle.py`; the registry and `ScanContext` are in `__init__.py` |
+| `plugins/permiscope/skills/permiscope/scripts/permiscope/rules/` | Rules by area: `authn.py`, `authz.py`, `policy.py`, `tokens.py`, `agentic.py`, `mcp.py`, `lifecycle.py`, with shared helpers in `common.py`; the registry and `ScanContext` are in `__init__.py` |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/report/` | Output formats: `terminal`, `agent`, `md`, `json`, `sarif`, `html` (its CSS and JS are in `html_assets.py`) |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/views.py`, `verdicts.py` | Mermaid views for `graph --view`, and the `--verdicts` file loader |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/screening.py`, `probability.py`, `calibration.py` | Context signals on findings, the probability model, and its generated coefficients |

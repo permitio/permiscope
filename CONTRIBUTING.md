@@ -89,7 +89,7 @@ CI runs `npm run sync:check` with Python 3.12 and fails if the committed site da
 - Add a line under "Unreleased" in `CHANGELOG.md` for anything users will notice.
 - Do not claim compliance or certification in user-facing text.
 - Prefer evidence-backed, confidence-aware wording.
-- Call the project "Permiscope". Use "Permiscope by Permit.io" for titles and listings where the maker should be visible.
+- Call the project "Permiscope" in running text, "Permit Permiscope" in titles, and "Permiscope by Permit.io" in plugin and marketplace listings.
 
 CI runs the same hooks and tests, and its `CI` job passes only when every other job did. It also scans a pull request's commits for secrets. Build a fake credential from two strings (`"sk_live_" + "..."`), as `tests/test_redact.py` does, or list its value in `.gitleaks.toml`.
 
