@@ -696,6 +696,9 @@ class AuthzRules(unittest.TestCase):
         inline = ("app.post('/api/posts', async (req, res) => {\n  req.body = postSchema.parse(req.body);\n"
                   "  await prisma.post.create({ data: req.body });\n});\n")
         self.assertEqual([], found(express(schema + inline)))
+        raw = "  app.post('/api/drafts', async (req, res) => {\n    await prisma.post.create({ data: req.body });\n  });\n"
+        both = express(f"{schema}module.exports = (app) => {{\n{inline}{raw}}};\n")
+        self.assertEqual([("high", False)], found(both), "another route's parse says nothing about this one")
 
     def test_tenant_from_request_with_membership_middleware_negative(self):
         result = self._scan(express("""

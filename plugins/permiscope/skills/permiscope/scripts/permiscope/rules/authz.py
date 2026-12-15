@@ -588,7 +588,11 @@ def _body_parsed(ctx: ScanContext, ep: Optional[Entrypoint], path: str, line: in
     if f is None:
         return None
     at = f.lines.line_start(line)
-    steps = [(f, "", f.code[js_scopes(f, at)[1][0]:at])]
+    key = f"sets-body:{path}"
+    if key not in ctx.cache:
+        ctx.cache[key] = [(m.start(), *js_scopes(f, m.start())[0]) for m in _SETS_BODY.finditer(f.code)]
+    here = [start for offset, start, end in ctx.cache[key] if offset < at < end]
+    steps = [(f, "", f.code[here[-1]:at])] if here else []
     home = ctx.js_files.get(ep.file) if ep is not None else None
     if ep is not None and home is not None:
         steps += [(home, "", ctx.entrypoint_code(ep))] if "<inline middleware>" in ep.middleware else []
