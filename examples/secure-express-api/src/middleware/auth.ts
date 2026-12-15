@@ -86,7 +86,11 @@ export function requireOrgRole(...roles: string[]) {
 }
 
 /** For routes that take an :orgId parameter: the caller must be a member of that organization. */
-export async function requireOrgMembership(req: Request, res: Response, next: NextFunction) {
+export async function requireOrgMembership(
+  req: Request<{ orgId: string }>,
+  res: Response,
+  next: NextFunction,
+) {
   if (!req.user) return res.status(401).json({ error: 'unauthorized' });
   const membership = await prisma.membership.findUnique({
     where: { userId_orgId: { userId: req.user.id, orgId: req.params.orgId } },
