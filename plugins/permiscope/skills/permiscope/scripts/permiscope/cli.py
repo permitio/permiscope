@@ -143,7 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     diff = sub.add_parser("diff", help="show findings introduced relative to a git ref")
     _add_path(diff)
-    diff.add_argument("--base", required=True, metavar="REF", type=_git_ref, help="git ref to compare against")
+    diff.add_argument("--base", required=True, metavar="REF", type=_git_ref, help="git ref to compare against, from where HEAD branched off it (the merge base)")
     diff.add_argument("--format", choices=["terminal", "md", "json"], default="terminal")
     _add_gate(diff)
     _add_min_probability(diff, "new findings")
@@ -564,7 +564,7 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
 def cmd_diff(args: argparse.Namespace) -> int:
     from . import diff as diffmod
     from . import engine
-    from .files import FileSet, file_at_revision, in_git_work_tree
+    from .files import FileSet, file_at_revision, in_git_work_tree, run_git
 
     root = _scan_root(args.path)
     if root is None:
@@ -576,18 +576,26 @@ def cmd_diff(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     config = load_config(root, Path(args.config) if args.config else None)
     base_config = config
+    rev, compared = args.base, args.base
     try:
+        # What the ref gained after HEAD branched off is not something HEAD took away.
+        merge_base = run_git(root, "merge-base", args.base, "HEAD")
+        if merge_base.returncode == 0:
+            rev, compared = merge_base.stdout.decode("ascii").strip(), f"the merge base with {args.base}"
         if not args.config:
             # The change under review may edit its own settings, so the base revision's decide what both sides find.
-            raw = file_at_revision(root, args.base, CONFIG_FILENAME)
+            raw = file_at_revision(root, rev, CONFIG_FILENAME)
             base_config = parse_config(raw, f"{args.base}:{CONFIG_FILENAME}", discovered=True) if raw else Config()
         if args.no_suppress:
             config, base_config = config.without_project_settings(), base_config.without_project_settings()
-        base_files = FileSet.from_git_revision(root, args.base, base_config)
+        base_files = FileSet.from_git_revision(root, rev, base_config)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         _error(f"could not read base ref {args.base!r}: {exc} "
                "(in CI, fetch it first: git fetch origin main, or actions/checkout with fetch-depth: 0)")
         return EXIT_USAGE
+    if compared == args.base:
+        _info(args, f"note: found no merge base of {args.base} and HEAD, so this diff compares with {args.base} itself and can "
+                    "count its newer commits. A shallow clone needs more history (actions/checkout with fetch-depth: 0).")
     suppress = not args.no_suppress
     base_result = engine.scan(root, config=base_config, fileset=base_files, suppress=suppress)
     head_result = engine.scan(root, config=replace(base_config, ignore=config.ignore), suppress=suppress)
@@ -597,7 +605,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
         settings = "; ".join(f"{k} = {v}" for k, v in changed.items())
         comparison.weakened_entrypoints.append({
             "id": CONFIG_FILENAME, "file": CONFIG_FILENAME,
-            "change": f"settings changed ({settings}); this diff uses the settings at {args.base}"})
+            "change": f"settings changed ({settings}); this diff uses the settings at {compared}"})
     comparison.filter_new(args.min_probability)
     _emit(diffmod.render(comparison, args.format), None)
     return _gate(comparison.new_findings, args.fail_on, args.min_confidence)
