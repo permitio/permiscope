@@ -100,8 +100,8 @@ _NOT_SECRET_NAME = re.compile(
 # Dependency specs such as "jsonwebtoken": "^8.5.1" match the secret-name pattern but are versions.
 _VERSION_SPEC = re.compile(
     r"^(?:[\^~]|[<>]=?|==|~=|=)?\s*v?\d+(?:\.(?:\d+|x|\*)){1,3}"
-    r"(?:-(?:alpha|beta|rc|next|canary|dev|pre|preview)(?:\.?\d+)*)?"
-    r"(?:\s*(?:,|\|\||\s-\s|\s)\s*(?:[\^~]|[<>]=?|==|=)?\s*v?\d+(?:\.(?:\d+|x|\*)){0,3})*$"
+    r"(?:-(?:alpha|beta|rc|next|canary|dev|pre|preview)(?:\.?\d+(?:\.\d+)*)?)?"
+    r"(?:(?:\s*(?:,|\|\|)\s*|\s+-\s+|\s+)(?:(?:[\^~]|[<>]=?|==|=)\s*)?v?\d+(?:\.(?:\d+|x|\*)){0,3})*$"
     r"|^(?:latest|next|workspace:[\^~*]?[\d.]*)$",
     re.I,
 )

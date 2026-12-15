@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -11,6 +12,7 @@ User = get_user_model()
 
 class CrmApiTests(TestCase):
     def setUp(self) -> None:
+        cache.clear()
         self.rep = User.objects.create_user("jordan", "jordan@acme-crm.example", "pipeline-2024!")
         self.account = Account.objects.create(name="Northwind Health", owner=self.rep)
         self.contact = Contact.objects.create(
@@ -94,3 +96,13 @@ class CrmAccessControlTests(TestCase):
         csrf_client.force_login(self.other)
         response = csrf_client.post(f"/api/deals/{self.deal.pk}/stage/", {"stage": "won"}, format="json")
         self.assertEqual(response.status_code, 403)
+
+    def test_token_attempts_are_limited_per_address(self) -> None:
+        wrong = {"username": "jordan", "password": "wrong"}
+        for attempt in range(5):
+            response = APIClient().post("/api/auth/token/", wrong, HTTP_X_FORWARDED_FOR=f"203.0.113.{attempt}")
+            self.assertEqual(response.status_code, 400)
+
+        right = {"username": "jordan", "password": "pipeline-2024!"}
+        response = APIClient().post("/api/auth/token/", right, HTTP_X_FORWARDED_FOR="203.0.113.99")
+        self.assertEqual(response.status_code, 429)

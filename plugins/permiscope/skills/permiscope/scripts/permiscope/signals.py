@@ -2118,7 +2118,7 @@ def _built_from_input(arg: str, lang: str, taint: _Taint) -> bool:
     else:
         interp = " ".join(re.findall(r"\$\{([^}]*)\}", a)) if a.startswith("`") else ""
     if not interp and re.search(r"\+|%\s*[\w(]|\.format\s*\(", a):
-        interp = re.sub(r"(['\"])(?:\\.|(?!\1).)*\1", " ", a)
+        interp = re.sub(r"(['\"])(?:\\.|(?!\1)[^\\])*\1", " ", a)
     return bool(interp) and (bool(_tokens(interp) & sources) or _has_request(interp, lang, taint))
 
 

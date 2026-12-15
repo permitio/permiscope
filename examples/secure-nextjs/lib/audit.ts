@@ -13,7 +13,7 @@ export async function recordAudit(
   targetId: string,
   details: Record<string, string> = {},
 ): Promise<void> {
-  const forwardedFor = headers().get('x-forwarded-for');
+  const forwardedFor = (await headers()).get('x-forwarded-for');
   await prisma.auditEvent.create({
     data: {
       actorId: session.user.id,

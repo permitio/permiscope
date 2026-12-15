@@ -106,7 +106,7 @@ def _human(seconds: float) -> str:
 # ---------------------------------------------------------------------------
 
 _TS_TYPES = {"string", "number", "boolean", "any", "unknown", "undefined", "null", "never", "object", "true", "false"}
-_JS_STRING = re.compile(r"""^(['"])((?:\\.|(?!\1).)*)\1$""", re.S)
+_JS_STRING = re.compile(r"""^(['"])((?:\\.|(?!\1)[^\\])*)\1$""", re.S)
 _JS_TEMPLATE = re.compile(r"^`([^`]*)`$", re.S)
 _JS_CHAIN = re.compile(r"^[A-Za-z_$][\w$]*(?:\s*[?!]?\.\s*[A-Za-z_$][\w$]*)*$")
 _JS_IDENT = re.compile(r"[A-Za-z_$][\w$]*(?:\s*[?!]?\.\s*[A-Za-z_$][\w$]*)*")

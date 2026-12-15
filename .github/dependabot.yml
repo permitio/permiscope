@@ -1,5 +1,6 @@
 # Weekly updates of releases that have been public for at least 7 days (14 for a major version). Security updates do not
-# wait. The apps in examples/ are fixtures and are never updated.
+# wait. The apps in examples/ are left out: the old next, python-jose and jsonwebtoken in the vulnerable apps are planted
+# bugs. Their other packages are updated by hand.
 version: 2
 updates:
   # Workflows and the composite action.yml at the repository root.

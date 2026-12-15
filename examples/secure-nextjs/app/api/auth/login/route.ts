@@ -38,6 +38,7 @@ export async function POST(request: Request) {
 
   const { passwordHash: _passwordHash, tokenVersion, ...profile } = user;
   await recordAudit({ user: profile }, 'auth.sign-in', user.id);
-  cookies().set(SESSION_COOKIE, await createSessionToken(user.id, tokenVersion), sessionCookieOptions());
+  const cookieStore = await cookies();
+  cookieStore.set(SESSION_COOKIE, await createSessionToken(user.id, tokenVersion), sessionCookieOptions());
   return NextResponse.json({ ok: true });
 }

@@ -13,7 +13,7 @@ real codebase.
 | Acme Invoices: invoices, Stripe payments, share links, an MCP server and a support agent | Express, Prisma, Vercel AI SDK, MCP TypeScript SDK, Gmail API | [`vulnerable-express-api`](vulnerable-express-api) | [`secure-express-api`](secure-express-api) | 59 |
 | Acme Health Portal: patient records for clinicians, partner-clinic SSO, lab results | FastAPI, SQLAlchemy, MCP Python SDK, LangChain, OpenAI Agents SDK | [`vulnerable-fastapi`](vulnerable-fastapi) | [`secure-fastapi`](secure-fastapi) | 41 |
 | Acme Expenses: expense reports, receipts and approvals | Flask 3 application factory, Flask-SQLAlchemy, Flask-Login, OPA, MSAL (Entra ID), Claude Agent SDK | [`vulnerable-flask`](vulnerable-flask) | [`secure-flask`](secure-flask) | 27 |
-| Acme Docs: shared workspace documents | Next.js 14 App Router, route handlers, server actions, Prisma | [`vulnerable-nextjs`](vulnerable-nextjs) | [`secure-nextjs`](secure-nextjs) | 16 |
+| Acme Docs: shared workspace documents | Next.js App Router (14, and 15 in the secure twin), route handlers, server actions, Prisma | [`vulnerable-nextjs`](vulnerable-nextjs) | [`secure-nextjs`](secure-nextjs) | 16 |
 | Acme CRM: accounts, contacts and a deal pipeline | Django 5, Django REST Framework viewsets, SimpleJWT | [`vulnerable-django-drf`](vulnerable-django-drf) | [`secure-django-drf`](secure-django-drf) | 13 |
 
 Together the vulnerable apps exercise every Permiscope rule at least once;

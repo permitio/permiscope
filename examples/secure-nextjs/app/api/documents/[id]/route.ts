@@ -4,7 +4,7 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db';
 
 interface RouteContext {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 }
 
 export async function GET(_request: Request, { params }: RouteContext) {
@@ -13,8 +13,9 @@ export async function GET(_request: Request, { params }: RouteContext) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const { id } = await params;
   const document = await prisma.document.findFirst({
-    where: { id: params.id, workspaceId: session.user.workspaceId },
+    where: { id, workspaceId: session.user.workspaceId },
     include: { author: { select: { id: true, name: true } } },
   });
   if (!document) {
@@ -29,10 +30,11 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const { id } = await params;
   // Members delete their own documents; workspace admins can delete any document in the workspace.
   const { count } = await prisma.document.deleteMany({
     where: {
-      id: params.id,
+      id,
       workspaceId: session.user.workspaceId,
       ...(session.user.role === 'admin' ? {} : { authorId: session.user.id }),
     },
@@ -41,6 +43,6 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
-  await recordAudit(session, 'document.delete', params.id);
+  await recordAudit(session, 'document.delete', id);
   return new NextResponse(null, { status: 204 });
 }

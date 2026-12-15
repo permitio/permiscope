@@ -252,4 +252,11 @@ describe('webhooks and abuse controls', () => {
     for (const res of await Promise.all(attempts)) expect(res.status).toBe(401);
     await request(app).post('/auth/login').send({ email: fx.alice.email, password: 'wrong-password' }).expect(429);
   });
+
+  it('rate limits the API per client address', async () => {
+    const guess = () =>
+      request(app).get('/api/invoices').set('X-Forwarded-For', '203.0.113.7').set('Authorization', 'Bearer guess');
+    for (let i = 0; i < 300; i += 1) expect((await guess()).status).toBe(401);
+    await guess().expect(429);
+  });
 });
