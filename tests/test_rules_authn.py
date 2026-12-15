@@ -1431,6 +1431,31 @@ class AuthnRules(unittest.TestCase):
         user = self.found("PSC-AUTHN-010", (tenant % member).replace("x-org-id", "x-user-id"))
         self.assertEqual(["high"], [f.confidence for f in user], "a membership lookup does not prove who the user is")
 
+    def test_identity_headers_are_read_from_the_request(self):
+        for path, line, reported in (
+            ("a.js", "app.use(cors({ allowedHeaders: ['X-Tenant-Id', 'Authorization'] }));", False),
+            ("a.js", "const requestHeaders = ['x-user-id'];", False),
+            ("a.js", "for (const header of ['x-user-id']) log(header);", False),
+            ("a.js", "const id = res.headers.get('x-user-id');", False),
+            ("a.js", "const id = upstreamResponse.headers['x-user-id'];", False),
+            ("a.js", "const r = await fetch(url);\nconst id = r.headers.get('x-tenant-id');", False),
+            ("a.js", "res.header('X-User-Id', user.id);", False),
+            ("a.py", "app.add_middleware(CORSMiddleware, allow_headers=['X-User-Id', 'Authorization'])", False),
+            ("a.py", "r = requests.get(url)\nuser = r.headers['x-user-id']", False),
+            ("a.py", "user = response.headers.get('x-user-id')", False),
+            ("a.js", "const id = req.headers['x-user-id'];", True),
+            ("a.js", "const id = req.headers?.['x-user-id'];", True),
+            ("a.js", "const id = req.headers\n  ['x-user-id'];", True),
+            ("a.js", "const id = headers()['x-user-id'];", True),
+            ("a.js", "const id = request.headers.get('x-user-id');", True),
+            ("a.js", "const id = req.get('x-user-id');", True),
+            ("a.js", "const r = req;\nconst id = r.headers.get('x-tenant-id');", True),
+            ("a.py", "user = request.headers['x-user-id']", True),
+            ("a.py", "user = request.headers.get('x-user-id')", True),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(reported, bool(hits(self._scan({path: line + "\n"}), "PSC-AUTHN-010")))
+
     def test_tls_verification_is_judged_on_http_calls(self):
         for code in ("requests.get(URL, verify=False)", "httpx.Client(verify=False)", "httpx.AsyncClient(\n    verify=False,\n)",
                      "session.request('GET', URL, verify=False)", "self.client.post(URL, verify=False)",

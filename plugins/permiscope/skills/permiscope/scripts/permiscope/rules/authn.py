@@ -680,7 +680,7 @@ _APP_SECRET = re.compile(r"(?i)(?:jwt|session|cookie|hmac|auth|access|refresh|si
 # `my-app-session`, `auth_token_v2`: the name of something, such as a storage key.
 _IDENTIFIER = re.compile(r"[A-Za-z]+(?:[_.:-][A-Za-z]+)*(?:[_.:-]?v?\d{1,2})?")
 # The key that signs the application's own data, whatever it is prefixed with. `secret_key` is a weak value for one.
-_OWN_KEY = re.compile(rf"(?i){_APP_SECRET.pattern}|(?:secret|signing|hmac|jwt|encryption|cookie)_?key")
+_OWN_KEY = re.compile(_APP_SECRET.pattern + r"|(?:secret|signing|hmac|jwt|encryption|cookie)_?key")
 _LABEL_PREFIXES = {"conf", "attr", "param", "field", "opt"}
 _TYPE_WORDS = {"string", "text", "varchar", "char", "json", "jsonb", "uuid", "boolean", "number", "integer", "bytea",
                "binary", "blob", "bigint"}
@@ -1368,6 +1368,22 @@ _TENANT_HEADERS = ("x-tenant-id", "x-org-id", "x-account-id")
 _STRIPPED = re.compile(r"\b(?:delete|del)\s+[\w$.]*$")
 
 
+_LIST_BEFORE = re.compile(r"(?:^|[^\w$)\].])$|(?<![\w$.])(?:return|yield|in|of|case|await|typeof)\s*$")
+_HEADER_OWNER = re.compile(r"(?<![\w$])([\w$]+)\s*[?!]?\s*(?:\.\s*headers\s*[?!]?\s*)?\.?\s*$")
+_RESPONSE_NAME = re.compile(r"(?i)^(?:res|resp|\w*response)$|\w(?:Res|_res|Resp|_resp)$")
+_TAKES_RESPONSE = r"\s*(?::[^=\n]+)?=\s*(?:await\s+)?(?:fetch|got|ky|axios|requests|httpx|urlopen)\b[\w$.]*\s*\("
+
+
+def _header_of_response(ctx: ScanContext, path: str, line: int, before: str) -> bool:
+    """The header belongs to a response this code received or sends, not to the request it serves."""
+    owner = _HEADER_OWNER.search(before)
+    if owner is None:
+        return False
+    name = owner.group(1)
+    return _RESPONSE_NAME.search(name) is not None or re.search(
+        rf"(?<![\w$.]){re.escape(name)}{_TAKES_RESPONSE}", _function_code(ctx, path, line)) is not None
+
+
 def _tenant_header_checked(ctx: ScanContext, path: str, line: int) -> bool:
     """A tenant from a header may be checked against the caller: a membership query here, or the entrypoint's authorization."""
     code = _function_code(ctx, path, line)
@@ -1386,7 +1402,12 @@ def _authn_010(ctx: ScanContext) -> Iterator[Finding]:
         for m in _HDR_READ.finditer(code):
             line = ctx.line_of(path, m.start())
             text = ctx.line_text(path, line)
-            if m.group(0).lstrip().startswith("[") and not re.search(r"(?i)header|META", text):
+            before = code[max(0, m.start() - 80):m.start()]
+            # A subscript follows the value it reads; any other bracket opens a list of header names.
+            if m.group(0).startswith("[") and (not re.search(r"(?i)header|META", text + before)
+                                               or _LIST_BEFORE.search(re.sub(r"\s+$|\s*\?\.\s*$", "", before))):
+                continue
+            if _header_of_response(ctx, path, line, before):
                 continue
             if _STRIPPED.search(code[code.rfind("\n", 0, m.start()) + 1:m.start()]):
                 continue
