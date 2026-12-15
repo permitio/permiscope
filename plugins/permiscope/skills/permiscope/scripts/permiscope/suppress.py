@@ -193,7 +193,7 @@ def apply(findings: Sequence[Finding], files: FileSet, config: Config, *, baseli
 def load_baseline(path: Path) -> Set[str]:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"{path}: cannot read baseline file: {exc}") from exc
     fps = data.get("fingerprints") if isinstance(data, dict) else None
     if not isinstance(fps, list) or not all(isinstance(x, str) for x in fps):

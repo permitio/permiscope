@@ -605,6 +605,38 @@ class Commands(unittest.TestCase):
                 self.assertRegex(err, r"warning: --fail-on did not check 1 file or step.*auth\.py")
                 self.assertEqual("", run_cli(*command, "-q")[2], "no gate, no warning")
 
+    def test_saved_scans_with_values_outside_the_format_are_refused(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        good = json.loads(run_cli("scan", str(tmp), "--format", "json")[1])
+        saved = tmp / ".permiscope" / "scan.json"
+        saved.parent.mkdir()
+        review = {"verdict": "confirmed", "probability": 0.9, "combined": 0.9, "note": "", "reviewer": ""}
+        for field, value in (("severity", "HIGH"), ("confidence", "sure"), ("status", "closed"), ("kind", "x"), ("category", "x"),
+                             ("probability", float("nan")), ("probability", 7), ("screening", [{"key": "x", "detail": 5}]),
+                             ("review", {}), ("review", {"verdict": "maybe"}), ("review", {**review, "combined": "high"}),
+                             ("review", {**review, "note": ["x"]})):
+            with self.subTest(field=field, value=value):
+                data = json.loads(json.dumps(good))
+                data["findings"][0][field] = value
+                saved.write_text(json.dumps(data), encoding="utf-8")
+                code, out, err = run_cli("report", str(saved), "--format", "html")
+                self.assertEqual((2, ""), (code, out))
+                self.assertIn(field, err)
+        good["findings"][0]["review"] = review
+        saved.write_text(json.dumps(good), encoding="utf-8")
+        for fmt in ("terminal", "md", "json", "sarif", "agent", "html"):
+            self.assertEqual(0, run_cli("report", str(saved), "--format", fmt)[0], fmt)
+
+    def test_deeply_nested_input_files_are_usage_errors(self):
+        tmp = write_tree(temp_dir("psc-cli-"), MIXED)
+        deep = tmp / "deep.json"
+        deep.write_text('{"verdicts":' + "[" * 200_000 + "]" * 200_000 + "}", encoding="utf-8")
+        for flag in ("--verdicts", "--baseline"):
+            with self.subTest(flag=flag):
+                code, out, err = run_cli("scan", str(tmp), flag, str(deep))
+                self.assertEqual((2, ""), (code, out))
+                self.assertIn("deep.json", err)
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.
