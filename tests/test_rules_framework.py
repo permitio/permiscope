@@ -142,7 +142,7 @@ class Runner(unittest.TestCase):
                 ctx.finding(meta, "a.js", line + 1, "twin", confidence="high"),
             ]
 
-        result, _ = run_with(emit)
+        result, _ = run_with(emit, rule_id="PSC-AUTHZ-001")  # the snippets of JWT rules are masked after the fingerprint
         self.assertEqual([1, 11, 12], sorted(f.location.line for f in result.findings))
         self.assertEqual("first", next(f for f in result.findings if f.location.line == 1).message,
                          "the first finding at a location wins")
@@ -188,7 +188,7 @@ class Runner(unittest.TestCase):
 
         long_line = "x = '" + "y" * 400 + "'\n"
         result, _ = run_with(lambda ctx, meta: [ctx.finding(meta, "long.py", 1, "m", confidence="low")],
-                             {"long.py": long_line})
+                             {"long.py": long_line}, rule_id="PSC-AUTHZ-001")
         self.assertEqual(240, len(result.findings[0].location.snippet))
 
 

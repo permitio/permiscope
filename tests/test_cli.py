@@ -648,7 +648,7 @@ class Commands(unittest.TestCase):
         self.assertEqual((0, ""), (proc.returncode, proc.stderr))
         self.assertTrue(json.loads(proc.stdout)["findings"])
         fifo = tmp / "pipe"
-        os.mkfifo(fifo)
+        subprocess.run(["mkfifo", str(fifo)], check=True)
         reader = subprocess.Popen(["cat", str(fifo)], stdout=subprocess.PIPE, text=True)
         self.assertEqual(0, run_cli("scan", str(tmp), "--format", "json", "-o", str(fifo))[0])
         self.assertTrue(json.loads(reader.communicate(timeout=30)[0])["findings"])

@@ -67,12 +67,12 @@ class DiffResult:
 def compare(base: ScanResult, head: ScanResult, *, renamed: Optional[Mapping[str, str]] = None,
             unchanged: Collection[str] = ()) -> DiffResult:
     """``renamed`` maps base paths to head paths; ``unchanged`` names the renamed base files with the same content."""
-    renamed = renamed or {}
+    new_paths: Dict[str, str] = dict(renamed or {})
     base_open = {f.fingerprint for f in base.open_findings()}
     base_suppressed = {f.fingerprint for f in base.findings} - base_open
     suppressed = [f for f in head.findings if f.status != "open"]
     pairs, new_eps, removed = _pair_entrypoints(base.entrypoints, head.entrypoints)
-    moved = _moved_findings(base, head, {(b.id, b.file): h.file for b, h in pairs}, renamed, unchanged)
+    moved = _moved_findings(base, head, {(b.id, b.file): h.file for b, h in pairs}, new_paths, unchanged)
 
     def known_as(f: Finding) -> str:
         return moved.get(f.fingerprint, f.fingerprint)
@@ -95,7 +95,7 @@ def compare(base: ScanResult, head: ScanResult, *, renamed: Optional[Mapping[str
         new_findings=_sorted(f for f in head.open_findings() if known_as(f) not in base_open),
         # A finding that is only suppressed in head is still there.
         resolved_findings=_sorted(f for f in base.open_findings() if f.fingerprint not in head_all and not
-                                  {f.rule_id, f.location.path, renamed.get(f.location.path)}.intersection(failed)),
+                                  {f.rule_id, f.location.path, new_paths.get(f.location.path)}.intersection(failed)),
         newly_suppressed=_sorted(f for f in suppressed if known_as(f) not in base_suppressed),
         suppressed=len(suppressed),
         new_entrypoints=new_eps,
@@ -127,7 +127,7 @@ def _moved_findings(base: ScanResult, head: ScanResult, moved_routes: Mapping[Tu
             pool[f.rule_id, target, f.location.snippet, f.entrypoint].append(f)
     out = {}
     for f in sorted(head.findings, key=lambda f: f.location.line):
-        candidates = pool.get((f.rule_id, f.location.path, f.location.snippet, f.entrypoint))
+        candidates = pool[f.rule_id, f.location.path, f.location.snippet, f.entrypoint]
         if f.fingerprint not in same and candidates:
             out[f.fingerprint] = candidates.popleft().fingerprint
     return out
