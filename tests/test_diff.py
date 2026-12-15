@@ -166,6 +166,33 @@ class Compare(unittest.TestCase):
         self.assertEqual(["lib/app.js"], [w["file"] for w in moved.weakened_entrypoints], "a moved route keeps its history")
         self.assertEqual(([], []), (moved.new_entrypoints, moved.removed_entrypoints))
 
+    def test_a_moved_route_keeps_its_findings_but_not_a_secret(self):
+        pkg = {"package.json": self.PKG}
+        key = "const jwt = require('jsonwebtoken');\njwt.sign({{ a: 1 }}, '{}', {{ expiresIn: '1h' }});\n"
+        route = HEAD_APP["src/app.js"]
+        base = scan_files({**pkg, "a.js": route + key.format("made-up-key-1")})
+        moved = compare(base, scan_files({**pkg, "b.js": route + key.format("made-up-key-2")}))
+        # PSC-AUTHZ-006 names no entrypoint here, so without a rename from git nothing ties the two findings together.
+        self.assertEqual(["PSC-AUTHN-004", "PSC-AUTHZ-006"], rules(moved.new_findings))
+        self.assertEqual(["PSC-AUTHN-004", "PSC-AUTHZ-006"], rules(moved.resolved_findings))
+        rewritten = compare(base, scan_files({**pkg, "b.js": route.replace("{ id: req.params.id }", "{ id: req.params.id, x: 1 }")}))
+        self.assertIn("PSC-AUTHZ-001", rules(rewritten.new_findings), "another query is another finding")
+
+    PKG = '{"dependencies":{"express":"4.18.2","jsonwebtoken":"9.0.2"}}'
+
+    def test_findings_in_a_file_that_head_cannot_parse_are_not_resolved(self):
+        app = ("import jwt\n\n\ndef user(token):\n    return jwt.decode(token, options={'verify_signature': False})\n")
+        base = scan_files({"requirements.txt": "pyjwt==2.9.0\n", "auth.py": app, "other.py": app})
+        head = scan_files({"requirements.txt": "pyjwt==2.9.0\n", "auth.py": app + "match ! x:\n", "other.py": "x = 1\n"})
+        self.assertEqual({"auth.py", "other.py"}, {f.location.path for f in base.open_findings()})
+        diff = compare(base, head)
+        self.assertEqual({"other.py"}, {f.location.path for f in diff.resolved_findings})
+        self.assertEqual(1, len(diff.not_analyzed))
+        for fmt in ("terminal", "md", "json"):
+            with self.subTest(fmt=fmt):
+                self.assertIn("auth.py: ", render(diff, fmt))
+        self.assertNotIn("ould not be", render(compare(base, base), "terminal"))
+
     def test_new_destructive_tool_is_high_impact_but_a_read_only_tool_is_not(self):
         base, head = scan_files(TOOLS_BASE), scan_files(TOOLS_HEAD)
         diff = compare(base, head)
@@ -185,7 +212,8 @@ class Render(unittest.TestCase):
         self.assertEqual(self.diff.to_dict(), data)
         self.assertEqual(
             {"min_probability", "below_minimum", "new_findings", "resolved_findings", "newly_suppressed", "suppressed",
-             "new_entrypoints", "removed_entrypoints", "weakened_entrypoints", "new_roles", "new_high_impact_tools"},
+             "new_entrypoints", "removed_entrypoints", "weakened_entrypoints", "new_roles", "new_high_impact_tools",
+             "not_analyzed"},
             set(data),
         )
         self.assertEqual("role", data["new_entrypoints"][0]["authz"])
@@ -364,6 +392,53 @@ class DiffAgainstGit(unittest.TestCase):
         self.assertIn("New findings: 3", out)
         self.assertIn("no merge base of trunk and HEAD", err)
         self.assertEqual("", run_cli("diff", str(tmp), "--base", "trunk", "-q")[2])
+
+    MOVED_APP = {
+        "package.json": '{"dependencies":{"express":"4.18.2","jsonwebtoken":"9.0.2"}}',
+        "src/app.js": HEAD_APP["src/app.js"] + "const jwt = require('jsonwebtoken');\njwt.sign({ a: 1 }, 'made-up-key-1', { expiresIn: '1h' });\n",
+    }
+
+    def test_cli_does_not_report_the_findings_of_a_renamed_file_as_new(self):
+        from tests.test_cli import git, run_cli
+        app = self.MOVED_APP["src/app.js"]
+        tmp, _ = _commit_pair(BASE_APP, self.MOVED_APP)
+
+        def diff():
+            code, out, err = run_cli("diff", str(tmp), "--base", "HEAD", "--format", "json", "--fail-on", "low")
+            data = json.loads(out)
+            self.assertEqual(code, 1 if data["new_findings"] else 0, err)
+            return ([(f["rule_id"], f["location"]["path"]) for f in data["new_findings"]],
+                    [f["rule_id"] for f in data["resolved_findings"]])
+
+        git(tmp, "mv", "src/app.js", "src/server.js")
+        self.assertEqual(([], []), diff(), "staged")
+        self.assertEqual(([], []), self.renamed_and_committed(tmp, run_cli), "committed")
+        # A renamed file that also changed: its old findings stay known, and what it adds is new.
+        added = "app.get('/orders/:id', async (req, res) => {\n  res.json(await prisma.order.findUnique({ where: { id: req.params.id } }));\n});\n"
+        git(tmp, "mv", "src/server.js", "src/main.js")
+        write_tree(tmp, {"src/main.js": app + added})
+        git(tmp, "add", ".")
+        new, resolved = diff()
+        self.assertEqual({("PSC-AUTHZ-001", "src/main.js"), ("PSC-AUTHN-011", "src/main.js")},
+                         {n for n in new if n[0] != "PSC-AUTHN-004"})
+        self.assertLessEqual(set(resolved), {"PSC-AUTHN-004"})
+        # Another key under the same masked snippet is another finding.
+        write_tree(tmp, {"src/main.js": app.replace("made-up-key-1", "made-up-key-2")})
+        git(tmp, "add", ".")
+        self.assertEqual(([("PSC-AUTHN-004", "src/main.js")], ["PSC-AUTHN-004"]), diff())
+
+    def renamed_and_committed(self, tmp, run_cli):
+        git_commit_all(tmp, "rename")
+        data = json.loads(run_cli("diff", str(tmp), "--base", "HEAD~1", "--format", "json")[1])
+        return data["new_findings"], data["resolved_findings"]
+
+    def test_cli_reports_a_copied_or_replaced_file(self):
+        from tests.test_cli import run_cli
+        tmp, _ = _commit_pair(BASE_APP, HEAD_APP)
+        write_tree(tmp, {"src/copy.js": HEAD_APP["src/app.js"]})
+        code, out, _ = run_cli("diff", str(tmp), "--base", "HEAD", "--fail-on", "high")
+        self.assertEqual(1, code, "the original is still there, so the copy adds findings")
+        self.assertIn("New findings: 3", out)
 
     def test_unknown_base_ref_is_a_usage_error(self):
         from tests.test_cli import run_cli

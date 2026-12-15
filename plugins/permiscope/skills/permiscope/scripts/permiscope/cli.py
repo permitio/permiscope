@@ -14,7 +14,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set
 
 from . import __version__, outfile
 from .config import CONFIG_FILENAME, Config, ConfigError, load_config, parse_config
@@ -598,8 +598,13 @@ def cmd_diff(args: argparse.Namespace) -> int:
                     "count its newer commits. A shallow clone needs more history (actions/checkout with fetch-depth: 0).")
     suppress = not args.no_suppress
     base_result = engine.scan(root, config=base_config, fileset=base_files, suppress=suppress)
-    head_result = engine.scan(root, config=replace(base_config, ignore=config.ignore), suppress=suppress)
-    comparison = diffmod.compare(base_result, head_result)
+    head_config = replace(base_config, ignore=config.ignore)
+    head_files = FileSet.from_directory(root, head_config)
+    head_result = engine.scan(root, config=head_config, fileset=head_files, suppress=suppress)
+    renamed = _renamed_files(root, rev)
+    comparison = diffmod.compare(base_result, head_result, renamed=renamed, unchanged={
+        old for old, new in renamed.items()
+        if base_files.exists(old) and head_files.exists(new) and base_files.text(old) == head_files.text(new)})
     changed = {k: v for k, v in config.analysis_settings().items() if base_config.analysis_settings().get(k) != v}
     if changed:
         settings = "; ".join(f"{k} = {v}" for k, v in changed.items())
@@ -609,6 +614,17 @@ def cmd_diff(args: argparse.Namespace) -> int:
     comparison.filter_new(args.min_probability)
     _emit(diffmod.render(comparison, args.format), None)
     return _gate(comparison.new_findings, args.fail_on, args.min_confidence)
+
+
+def _renamed_files(root: Path, rev: str) -> Dict[str, str]:
+    """Files under ``root`` that git sees as renamed between ``rev`` and the index: old path to new path."""
+    from .files import run_git
+
+    proc = run_git(root, "diff-index", "--cached", "-r", "-z", "-M", "--diff-filter=R", "--name-status", "--relative", rev)
+    if proc.returncode != 0:
+        return {}
+    fields = [os.fsdecode(name) for name in proc.stdout.split(b"\x00")]  # status, old path, new path, and again
+    return dict(zip(fields[1::3], fields[2::3]))
 
 
 # ---------------------------------------------------------------------------
