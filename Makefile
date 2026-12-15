@@ -45,7 +45,7 @@ docs: ## Regenerate docs/rules.md and the site data after changing rules, CLI he
 check: lint test eval ## Run everything CI runs except the site build
 	cd site && $(SITE_PYTHON) scripts/export_data.py --check
 
-site: ## Build the site and check its internal links (needs Node.js; site/.node-version is what CI uses)
+site: ## Lint, type-check, and build the site, and check its internal links (needs Node.js; site/.node-version is what CI uses)
 	cd site && npm ci && npm run build
 
 site-dev: ## Serve the site at http://localhost:4321

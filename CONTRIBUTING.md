@@ -38,7 +38,7 @@ The type checker runs with every rule at error. `[[tool.ty.overrides]]` in `pypr
 | `make hooks` | Run those hooks before each of your commits (they need uv 0.12.19 or later) |
 | `make docs` | Regenerate `docs/rules.md` and the site data (uses `python3.12`, or uv to get it) |
 | `make check` | `make lint`, `make test`, and `make eval`, plus a check that the site data is current |
-| `make site` | Build the docs site and check its links (needs Node.js 22.23.4 or later) |
+| `make site` | Lint and type-check the docs site, build it, and check its links (needs Node.js 22.23.4 or later) |
 
 ## Project layout
 
@@ -78,6 +78,8 @@ cd site
 npm ci
 npm run dev         # http://localhost:4321
 ```
+
+`npm run build` starts with `npm run check`: oxlint, then Astro's type check with TypeScript's strict options. `.oxlintrc.jsonc` lists the files that broke a lint rule before it was added. `tsconfig.json` leaves out `astro.config.mjs` and turns `noUncheckedIndexedAccess` off until the code that breaks them is fixed.
 
 CI runs `npm run sync:check` with Python 3.12 and fails if the committed site data is stale. See [`site/README.md`](site/README.md) for deployment.
 

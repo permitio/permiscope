@@ -18,7 +18,7 @@ make eval                                   # recall and precision on the labell
 make lint                                   # every hook in .pre-commit-config.yaml, as CI runs them (needs uv or pipx)
 make docs                                   # regenerate docs/rules.md and site data (python3.12, or uv to get it)
 make check                                  # lint + test + eval + site data freshness, as CI runs them
-make site                                   # build the site and check its links (needs Node.js)
+make site                                   # lint, type-check, and build the site, and check its links (needs Node.js)
 ```
 
 `make help` lists every target, and each target echoes the command it runs. No install step is needed for the engine or tests. The linters and build tools are pinned in `uv.lock`, and `make` runs them through uv or pipx.
