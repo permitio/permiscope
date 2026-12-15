@@ -100,6 +100,7 @@ class PublishedFigures(unittest.TestCase):
 
     def test_totals_count_only_open_source_projects(self):
         spec = importlib.util.spec_from_file_location("export_data", SITE / "scripts" / "export_data.py")
+        assert spec is not None and spec.loader is not None
         export = importlib.util.module_from_spec(spec)
         with mock.patch.object(sys, "path", list(sys.path)):
             spec.loader.exec_module(export)
@@ -129,7 +130,7 @@ class PublishedFigures(unittest.TestCase):
     def test_judged_categories_are_described_as_judged(self):
         judged = json.loads((ROOT / "reports" / "calibration.json").read_text(encoding="utf-8"))["by_category"]
         text = (self.GUIDES / "concepts" / "findings.md").read_text(encoding="utf-8")
-        sentence = re.search(r"The judged findings are ([^.]*) findings", text).group(1)
+        sentence = " ".join(re.findall(r"The judged findings are ([^.]*) findings", text))
         names = {"agentic": "agent", "mcp": "MCP"}
         self.assertEqual([], [c for c in judged if names.get(c, c) not in sentence])
         self.assertNotIn("tokens", judged, "findings.md says that no token finding was judged")
