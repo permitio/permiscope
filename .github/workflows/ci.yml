@@ -64,7 +64,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Unit tests, with warnings as errors
-        run: python -W error -m unittest discover -s tests -t .
+        run: python -W error .github/scripts/run_tests.py
       - name: Example evaluation
         run: python tests/eval_examples.py
 

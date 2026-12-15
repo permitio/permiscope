@@ -181,6 +181,33 @@ class CiGate(unittest.TestCase):
                 self.assertEqual(2, self.run_gate(needs)[0])
 
 
+class RunTests(unittest.TestCase):
+    def outcome(self, body, may_skip=False, minimum=1):
+        """The exit code and the output for a run of one test that calls `body`, with the real runner."""
+        script = _script("run_tests")
+        suite = unittest.TestSuite([unittest.FunctionTestCase(body)] if body else [])
+        result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+        out = io.StringIO()
+        with mock.patch.object(script, "MIN_TESTS", minimum), contextlib.redirect_stdout(out):
+            return script.outcome(result, may_skip), out.getvalue()
+
+    def test_passes_when_enough_tests_passed(self):
+        self.assertEqual((0, ""), self.outcome(lambda: None))
+
+    def test_a_failed_test_fails(self):
+        self.assertEqual(1, self.outcome(lambda: self.fail("planted"))[0])
+
+    def test_a_skipped_test_fails_unless_skips_are_allowed(self):
+        code, out = self.outcome(lambda: self.skipTest("no bash"))
+        self.assertEqual(1, code)
+        self.assertIn("was skipped: no bash", out)
+        self.assertEqual(0, self.outcome(lambda: self.skipTest("no bash"), may_skip=True)[0])
+
+    def test_too_few_tests_do_not_pass(self):
+        self.assertEqual(2, self.outcome(None)[0])
+        self.assertEqual(2, self.outcome(lambda: None, minimum=2)[0])
+
+
 class ScanSecrets(unittest.TestCase):
     def setUp(self):
         self.scan = _script("scan_secrets")
