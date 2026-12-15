@@ -1287,54 +1287,89 @@ _SLOW_HASH = r"(?i:bcrypt|argon2|scrypt|pbkdf2)"
 _PY_SLOW_HASH = re.compile(rf"{_SLOW_HASH}|(?i:pwd_context|password_?hasher)|(?:^|\.)(?:hashpw|checkpw|ph\.hash|ph\.verify)$")
 
 
+def _py_hash_flow(mod: Any, scope: ast.AST) -> Tuple[Set[ast.AST], Set[ast.AST]]:
+    """The nodes of a function or module whose value goes into a slow password hash, and those it returns, directly or
+    through variables. Read once per scope."""
+    memo = mod.__dict__.setdefault("_hash_flow", {})
+    if scope not in memo:
+        assigned = py_assigned(mod, scope)
+        slow: List[ast.AST] = []
+        returned: List[ast.AST] = []
+        for n in ast.walk(scope):
+            if isinstance(n, ast.Call) and _PY_SLOW_HASH.search(ast.unparse(n.func)):
+                slow += [*n.args, *(k.value for k in n.keywords)]
+            elif isinstance(n, ast.Return) and n.value is not None:
+                returned.append(n.value)
+        flows: List[Set[ast.AST]] = []
+        for values in (slow, returned):
+            reached: Set[ast.AST] = set()
+            followed: Set[str] = set()
+            while values:
+                for n in ast.walk(values.pop()):
+                    reached.add(n)
+                    if isinstance(n, ast.Name) and n.id not in followed:
+                        followed.add(n.id)
+                        values += assigned.get(n.id, [])
+            flows.append(reached)
+        memo[scope] = (flows[0], flows[1])
+    return memo[scope]
+
+
+def _py_calls_by_name(mod: Any) -> Dict[str, List[ast.Call]]:
+    if "_calls_by_name" not in mod.__dict__:
+        calls: Dict[str, List[ast.Call]] = {}
+        for c in ast.walk(mod.tree):
+            if isinstance(c, ast.Call):
+                calls.setdefault((_call_name(c) or "").split(".")[-1], []).append(c)
+        mod.__dict__["_calls_by_name"] = calls
+    return mod.__dict__["_calls_by_name"]
+
+
 def _py_feeds_slow_hash(mod: Any, node: ast.AST, follow: bool = True) -> bool:
     """The value goes into bcrypt, scrypt, Argon2 or PBKDF2: directly, through variables, or as the result of a helper
     whose every call does so."""
     fn = py_function_at(mod, node.lineno)
-    scope = fn if fn is not None else mod.tree
-    held: Set[str] = set()
-
-    def holds(value: Optional[ast.AST]) -> bool:
-        return value is not None and any(n is node or (isinstance(n, ast.Name) and n.id in held) for n in ast.walk(value))
-
-    assigned = py_assigned(mod, scope)
-    for _ in assigned:
-        more = {name for name, values in assigned.items() if any(holds(v) for v in values)}
-        if more <= held:
-            break
-        held |= more
-    if any(isinstance(c, ast.Call) and _PY_SLOW_HASH.search(ast.unparse(c.func))
-           and any(holds(a) for a in [*c.args, *(k.value for k in c.keywords)]) for c in ast.walk(scope)):
+    slow, returned = _py_hash_flow(mod, fn if fn is not None else mod.tree)
+    if node in slow:
         return True
-    if not follow or fn is None or not any(isinstance(r, ast.Return) and holds(r.value) for r in ast.walk(fn)):
+    if not follow or fn is None or node not in returned:
         return False
-    calls = [c for c in ast.walk(mod.tree) if isinstance(c, ast.Call) and (_call_name(c) or "").split(".")[-1] == fn.name]
+    calls = _py_calls_by_name(mod).get(fn.name, [])
     return bool(calls) and all(_py_feeds_slow_hash(mod, c, follow=False) for c in calls)
 
 
-def _js_slow_hash(f: Any) -> str:
+def _js_slow_hashes(ctx: ScanContext, f: Any) -> List[Tuple[int, int, int]]:
+    """``(start, open, close)`` of each call to a slow password hash."""
+    key = f"js-slow-hashes:{f.path}"
+    if key in ctx.cache:
+        return ctx.cache[key]
     _, parts = js_names(f, "bcrypt", "bcryptjs", "argon2", "@node-rs/argon2", "@node-rs/bcrypt")
     local = "|".join(sorted(re.escape(n) for names in parts.values() for n in names)) or r"(?!)"
-    return rf"(?<![\w$])(?:[\w$]*{_SLOW_HASH}[\w$]*(?:\s*\.\s*[\w$]+)*|{local})\s*\("
+    slow = re.compile(rf"(?<![\w$])(?:[\w$]*{_SLOW_HASH}[\w$]*(?:\s*\.\s*[\w$]+)*|{local})\s*\(")
+    ctx.cache[key] = [(m.start(), o, c) for m, o, c in lexer.iter_calls(f.skel, slow)]
+    return ctx.cache[key]
 
 
-def _js_feeds_slow_hash(f: Any, offset: int, follow: bool = True) -> bool:
+def _js_feeds_slow_hash(ctx: ScanContext, f: Any, offset: int, follow: bool = True) -> bool:
     """As ``_py_feeds_slow_hash``, for one variable."""
-    slow = _js_slow_hash(f)
-    if any(re.search(slow + "$", f.skel[max(0, o - 80):o + 1]) for o in openers(f.skel, offset, 4)):
+    slow = _js_slow_hashes(ctx, f)
+    if not slow:
+        return False
+    around = set(openers(f.skel, offset, 4))
+    if any(o in around for _, o, _ in slow):
         return True
     before = f.skel[max(0, offset - 200):offset]
     var = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=(?:(?!=>)[^;\n])*$", before)
     if var:
         used, end = re.compile(rf"(?<![\w$.]){re.escape(var.group(1))}(?![\w$])"), js_scopes(f, offset)[0][1]
-        return any(offset < m.start() < end and used.search(f.skel, o, c) for m, o, c in lexer.iter_calls(f.skel, re.compile(slow)))
+        return any(offset < start < end and used.search(f.skel, o, c) for start, o, c in slow)
     if not follow or not re.search(r"(?:\breturn\s|=>)[^;\n]*$", before):
         return False
     arrow = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=[^;\n]*=>[^;\n]*$", before)
     name = arrow.group(1) if arrow else js_function_name(f, offset)
     calls = [m.start() for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\(", f.skel)
              if not f.skel[:m.start()].endswith("function ")] if name else []
-    return bool(calls) and all(_js_feeds_slow_hash(f, at, follow=False) for at in calls)
+    return bool(calls) and all(_js_feeds_slow_hash(ctx, f, at, follow=False) for at in calls)
 
 
 @rule(M009)
@@ -1353,7 +1388,7 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
         for m in _JS_FAST_HASH.finditer(f.code):
             start, end = js_scopes(f, m.start())[0]
             if (_names_password(_PASSWORDISH, m.group(2)) or _names_password(_HASHES_PASSWORDS, js_function_name(f, m.start()))) and (
-                    not found_between(_BREACH_CHECK, f.code, start, end) and not _js_feeds_slow_hash(f, m.start())):
+                    not found_between(_BREACH_CHECK, f.code, start, end) and not _js_feeds_slow_hash(ctx, f, m.start())):
                 yield fast(f.path, f.line(m.start()), m.group(1))
     for mod in py_modules(ctx):
         code = ctx.code(mod.path)
@@ -1366,8 +1401,8 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
                     continue
                 if not _names_password(_PASSWORDISH, m.group(2)) and (fn is None or not _names_password(_HASHES_PASSWORDS, fn.name)):
                     continue
-                digests = [n for n in ast.walk(fn if fn is not None else mod.tree) if isinstance(n, ast.Call) and n.lineno == line
-                           and ast.unparse(n.func).startswith("hashlib.")]
+                digests = [c for c in _py_calls_by_name(mod).get(m.group(1) if pattern is _PY_FAST_HASH else "new", ())
+                           if c.lineno == line and (_call_name(c) or "").startswith("hashlib.")]
                 if not digests or not all(_py_feeds_slow_hash(mod, n) for n in digests):
                     yield fast(mod.path, line, m.group(1))
     for path, line, m in ctx.grep(_BCRYPT_COST, JS | PY):
@@ -1439,7 +1474,7 @@ _STRIPPED = re.compile(r"\b(?:delete|del)\s+[\w$.]*$")
 _LIST_BEFORE = re.compile(r"(?:^|[^\w$)\].])$|(?<![\w$.])(?:return|yield|in|of|case|await|typeof)\s*$")
 _HEADER_OWNER = re.compile(r"(?<![\w$])([\w$]+)\s*[?!]?\s*(?:\.\s*headers\s*[?!]?\s*)?\.?\s*$")
 _RESPONSE_NAME = re.compile(r"(?i)^(?:res|resp|\w*response)$|\w(?:Res|_res|Resp|_resp)$")
-_TAKES_RESPONSE = r"\s*(?::[^=\n]+)?=\s*(?:await\s+)?(?:fetch|got|ky|axios|requests|httpx|urlopen)\b[\w$.]*\s*\("
+_TAKES_RESPONSE = re.compile(r"(?<![\w$.])([\w$]+)\s*(?::[^=\n]+)?=\s*(?:await\s+)?(?:fetch|got|ky|axios|requests|httpx|urlopen)\b[\w$.]*\s*\(")
 
 
 def _header_of_response(ctx: ScanContext, path: str, line: int, before: str) -> bool:
@@ -1448,8 +1483,15 @@ def _header_of_response(ctx: ScanContext, path: str, line: int, before: str) -> 
     if owner is None:
         return False
     name = owner.group(1)
-    return _RESPONSE_NAME.search(name) is not None or re.search(
-        rf"(?<![\w$.]){re.escape(name)}{_TAKES_RESPONSE}", _function_code(ctx, path, line)) is not None
+    if _RESPONSE_NAME.search(name):
+        return True
+    key = f"takes-response:{path}"
+    if key not in ctx.cache:
+        ctx.cache[key] = [(m.start(), m.group(1)) for m in _TAKES_RESPONSE.finditer(ctx.code(path))]
+    if not ctx.cache[key]:
+        return False
+    start, end = ctx.enclosing_function(path, ctx.offset_of(path, line))
+    return any(start <= at < end and taken == name for at, taken in ctx.cache[key])
 
 
 def _tenant_header_checked(ctx: ScanContext, path: str, line: int) -> bool:
