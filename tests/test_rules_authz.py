@@ -1209,7 +1209,7 @@ class ControllerInAnotherFile(unittest.TestCase):
 
 
 class ChecksThatCount(unittest.TestCase):
-    """Role and tenant checks that the rules on roles and object access must see, next to look-alikes that they must not."""
+    """Role and tenant checks that the rules on roles and object access must see, next to similar code that they must not."""
 
     def found(self, rule, files):
         return [f.entrypoint for f in hits(scan_files(files), rule)]

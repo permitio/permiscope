@@ -1968,7 +1968,7 @@ def analyze_body(
             if owner_attr.search(without_identity) or self_only:
                 at = compares[0].start()
         if at is None:
-            at = _own_tenant(line_text, compares, caller, lambda text: _names_a_record(code, skel, text, line_start, lang, taint))
+            at = _own_tenant(line_text, compares, caller, lambda text, before=line_start: _names_a_record(code, skel, text, before, lang, taint))
         if at is not None:
             hit = _hit(code, lines, line_start, line_offset)
             hit.enforced = enforced(line_start + at, line_start + at)
