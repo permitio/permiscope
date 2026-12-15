@@ -421,7 +421,7 @@ class McpToolShapes(unittest.TestCase):
 
     def test_registrations_that_cannot_be_read_are_reported(self):
         res = self.check({"src/s.ts": self.TS + "const server = new McpServer({ name: 's', version: '1' });\nfor (const t of tools) server.registerTool(t.name, t.config, t.handler);\nserver.tool('x', {}, missing);\n"}, {})
-        self.assertEqual(1, len([n for n in res.notes if n.startswith("2 MCP tool registrations") and "src/s.ts:3" in n]), res.notes)
+        self.assertEqual(1, len([n for n in res.notes if n.startswith("2 tool registrations") and "src/s.ts:3" in n]), res.notes)
         self.assertEqual(2, res.unread_tools)
 
 
@@ -720,6 +720,115 @@ class Agents(_Base):
     def test_test_files_are_ignored(self):
         _, res = self.extract({"tests/test_tools.ts": self.AI_TOOLS})
         self.assertEqual([], res.tools)
+
+
+class ToolClasses(unittest.TestCase):
+    """Tools that are written as a class."""
+
+    def tools(self, files):
+        res = agents({k: textwrap.dedent(v) for k, v in files.items()})
+        return {t.path: t for t in res.tools}, res
+
+    def test_python_frameworks(self):
+        for source, framework in (
+                ("from crewai.tools import BaseTool\n", "crewai"), ("from crewai_tools import BaseTool\n", "crewai"),
+                ("from langchain_core.tools import BaseTool\n", "langchain"), ("from langchain.tools import BaseTool as Base\n", "langchain")):
+            base = "Base" if " as Base" in source else "BaseTool"
+            with self.subTest(source=source):
+                tools, res = self.tools({"t.py": source + (
+                    f"class Shell({base}):\n    name: str = 'shell'\n    def _run(self, command: str, run_manager=None) -> str:\n"
+                    "        return subprocess.run(command, shell=True)\n")})
+                self.assertEqual({"shell": framework}, {n: t.framework for n, t in tools.items()})
+                self.assertIn("code-execution", tools["shell"].capabilities)
+                self.assertIn("input-reaches-execution", tools["shell"].tags)
+                self.assertEqual((2, 0), (tools["shell"].line, res.unread_tools))
+        tools, _ = self.tools({"t.py": "import smolagents\nclass Find(smolagents.Tool):\n    name = 'find'\n    def forward(self, order_id: str):\n        return db.get(Order, order_id)\n"})
+        self.assertEqual(("smolagents", ["order_id"]), (tools["find"].framework, tools["find"].id_params))
+
+    def test_other_classes_are_not_tools(self):
+        for source in ("from app.base import BaseTool\nclass T(BaseTool):\n    def _run(self, x):\n        pass\n",
+                       "from torch.nn import Module\nclass T(Module):\n    def forward(self, x):\n        return x\n",
+                       "class BaseTool:\n    pass\nclass T(BaseTool):\n    def _run(self, x):\n        return x\n"):
+            with self.subTest(source=source):
+                tools, res = self.tools({"t.py": source})
+                self.assertEqual(({}, 0), (tools, res.unread_tools))
+
+    def test_project_base_classes(self):
+        tools, res = self.tools({
+            "app/__init__.py": "",
+            "app/base.py": """
+                from abc import abstractmethod
+                from langchain_core.tools import BaseTool
+                class ProjectTool(BaseTool):
+                    tenant: str
+                class Checked(ProjectTool):
+                    @abstractmethod
+                    def _run(self, x): ...
+                class Reader(ProjectTool):
+                    def _run(self, order_id: str):
+                        return db.get(Order, order_id)
+            """,
+            "app/tools.py": """
+                from app.base import Checked, ProjectTool, Reader
+                class One(ProjectTool):
+                    name = "one"
+                    def _run(self, x): raise NotImplementedError
+                    async def _arun(self, x): return x
+                class Two(Checked):
+                    def _run(self, x): return x
+                class Three(Reader):
+                    name = "three"
+            """})
+        self.assertEqual({"one", "Two", "Reader", "three"}, set(tools))
+        self.assertEqual(0, res.unread_tools)
+        self.assertEqual(("app/tools.py", 9, ["app/base.py"]), (tools["three"].file, tools["three"].line, [op.file for op in tools["three"].data_ops]))
+
+    def test_a_class_without_a_handler_is_reported(self):
+        _, res = self.tools({"t.py": "from crewai.tools import BaseTool\nclass T(BaseTool):\n    name: str = 't'\n"})
+        self.assertEqual(1, res.unread_tools)
+        self.assertIn("t.py:2", res.notes[0])
+
+    def test_functions_made_into_tools_by_a_call(self):
+        tools, _ = self.tools({
+            "impl.py": "def get_order(order_id: str):\n    return db.get(Order, order_id)\n",
+            "t.py": "from agents import Agent, function_tool\nfrom impl import get_order\nagent = Agent(name='a', tools=[function_tool(get_order, name_override='order')])\n",
+            "s.py": "from fastmcp import FastMCP\nfrom impl import get_order\nmcp = FastMCP('x')\nmcp.tool()(get_order)\nprint(get_order)\n"})
+        self.assertEqual({"order": ("agent-tool", "openai-agents"), "get_order": ("mcp-tool", "fastmcp-standalone")}, {n: (t.kind, t.framework) for n, t in tools.items()})
+
+    def test_a_server_that_is_passed_to_an_untyped_parameter(self):
+        register = "def register({0}):\n    @{0}.tool()\n    def get_order(order_id: str):\n        return db.get(Order, order_id)\n"
+        tools, res = self.tools({
+            "reg.py": register.format("server"),
+            "main.py": "from fastmcp import FastMCP\nfrom reg import register\ndef make():\n    app = FastMCP('made')\n    register(app)\n    return app\nother = FastMCP('other')\n"})
+        self.assertEqual(["get_order"], list(tools))
+        self.assertEqual({"made": ["get_order"], "other": []}, {s.name: s.tools for s in res.mcp_servers})
+        tools, _ = self.tools({"reg.py": register.format("shed") + "register(Shed())\n", "main.py": "from fastmcp import FastMCP\nmcp = FastMCP('x')\n"})
+        self.assertEqual({}, tools)
+
+    def test_langchain_js(self):
+        head = "import { StructuredTool, Tool as Plain } from '@langchain/core/tools';\nimport { exec } from 'child_process';\nimport { z } from 'zod';\n"
+        tools, res = self.tools({
+            "src/shell.ts": head + """
+export class ShellTool extends StructuredTool<typeof schema> {
+  name = 'shell';
+  description = "Run a command";
+  schema = z.object({ command: z.string(), userId: z.string() });
+  protected async _call({ command }: { command: string }) {
+    const name = 'other';
+    return exec(command);
+  }
+}
+class Echo extends Plain { async _call(input: string) { return input; } }
+export abstract class Base extends StructuredTool { tenant = 1; }
+""",
+            "src/order.ts": "import { Base } from './shell';\nexport class GetOrder extends Base {\n  name = 'get_order';\n  async _call({ orderId }: { orderId: string }) {\n"
+                            "    return prisma.order.findUnique({ where: { id: orderId } });\n  }\n}\nclass Other extends Widget { _call(x) { return exec(x); } }\n"
+                            "class Bare extends Base { name = 'bare'; }\n"})
+        self.assertEqual({"shell", "Echo", "get_order"}, set(tools))
+        self.assertIn("input-reaches-execution", tools["shell"].tags)
+        self.assertEqual(["userId"], tools["shell"].id_params)
+        self.assertEqual((["orderId"], "src/order.ts"), (tools["get_order"].id_params, tools["get_order"].file))
+        self.assertEqual(1, res.unread_tools, "Bare has no _call")
 
 
 if __name__ == "__main__":

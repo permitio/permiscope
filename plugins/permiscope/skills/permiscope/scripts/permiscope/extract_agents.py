@@ -29,7 +29,19 @@ from .extract_js import (
     extract_js,
 )
 from .extract_js import _Project as _JsProject
-from .extract_py import PyModule, _body_checks, _body_code, _call_name, _kw, _PyBuilder, _PyProject, _str
+from .extract_py import (
+    PyModule,
+    _body_checks,
+    _body_code,
+    _call_name,
+    _chain_attr,
+    _class_chain,
+    _kw,
+    _parameters,
+    _PyBuilder,
+    _PyProject,
+    _str,
+)
 from .files import FileSet, guard, is_test_path
 from .model import Entrypoint, Location, McpServer
 from .signals import (
@@ -133,6 +145,12 @@ _PY_LOW_LEVEL = ((re.compile(r"\bStreamableHTTPSessionManager\s*\("), "streamabl
                  (re.compile(r"\bstdio_server\s*\("), "stdio"))
 _PY_RUNS = {"run", "run_async", "run_stdio_async", "streamable_http_app", "http_app", "sse_app", "run_streamable_http_async", "run_sse_async",
             "run_http_async"}
+_PY_TOOL_BASES = (("langchain", "BaseTool", "langchain"), ("crewai", "BaseTool", "crewai"), ("smolagents", "Tool", "smolagents"))
+_PY_TOOL_METHODS = ("_run", "_arun", "forward")
+_JS_IMPORT = re.compile(r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]")
+_JS_CLASS = re.compile(r"(?<![\w$.])(abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s*(?:<[^{}]*?>)?\s*extends\s+([A-Za-z_$][\w$]*)[^{;]*\{")
+_JS_TOOL_METHOD = re.compile(r"(?<![\w$.])_call\s*\(")
+_JS_CLASS_FIELD = re.compile(r"(?m)^[ \t]*(?:(?:public|protected|override|readonly|static)\s+)*(name|description|schema)\s*(?::[^=\n]+)?=")
 _AUTH_MIDDLEWARE_WORDS = {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}
 _JS_ASSIGNMENT = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
@@ -267,6 +285,7 @@ class _Js:
         self.p = project if project is not None else _JsProject(files, config)
         self.http = http if http is not None else extract_js(files, config).entrypoints
         self.unread: List[str] = []
+        self.tool_classes: Dict[Tuple[str, str], str] = {}  # (file, name) of an imported tool class -> framework
         self.b = _Builder(self.p)
         self.config = config
         self.result = result
@@ -426,6 +445,9 @@ class _Js:
         for path, f in self.p.files.items():
             with guard(self.result.parse_errors, path, "tool extraction"):
                 self.file_tools(path, f)
+        for path, f in self.p.files.items() if self.tool_classes else ():
+            with guard(self.result.parse_errors, path, "tool class extraction"):
+                self._class_tools(f)
 
     def file_tools(self, path: str, f: JsFile) -> None:
         cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
@@ -518,7 +540,7 @@ class _Js:
 
     def _agent_tools(self, f: JsFile, cred_vars: Dict[str, str]) -> None:
         frameworks: Dict[str, str] = {}
-        for m in re.finditer(r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]", f.code):
+        for m in _JS_IMPORT.finditer(f.code):
             fw = _JS_TOOL_SPECS.get(m.group(2))
             if not fw:
                 continue
@@ -526,6 +548,8 @@ class _Js:
                 part = part.strip()
                 orig, _, local = part.partition(" as ")
                 local = (local or orig).strip()
+                if fw == "langchain" and orig.strip() in ("StructuredTool", "Tool"):
+                    self.tool_classes[(f.path, local)] = fw
                 if orig.strip() in ("tool", "createTool", "DynamicStructuredTool", "DynamicTool"):
                     frameworks[local] = fw
         if not frameworks:
@@ -567,6 +591,43 @@ class _Js:
             self._emit(f, fn, kind="agent-tool", framework=fw, name=name, line=f.line(m.start()), inputs=inputs,
                        ctx_params=ctx_params, cred_vars=cred_vars, config_text=config_text, server=None,
                        group=self._group(f, m.start()), file_approval=any(_file_approval(pat, f.skel, f.code, name) for pat in approvals))
+
+    def _tool_class(self, f: JsFile, name: str, depth: int = 0) -> Tuple[str, Optional[Func]]:
+        """(framework, handler) of a class made from LangChain's tool class, directly or through other project classes."""
+        if (f.path, name) in self.tool_classes or depth > 4:
+            return self.tool_classes.get((f.path, name), ""), None
+        m = next((m for m in _JS_CLASS.finditer(f.skel) if m.group(2) == name), None)
+        if m is None:
+            found = self.p.imported(f, name)
+            path, orig = f.imports.get(name, (None, ""))
+            g, local = found or (self.p.files.get(path or ""), orig)
+            return self._tool_class(g, local, depth + 1) if g is not None and g is not f else ("", None)
+        framework, inherited = self._tool_class(f, m.group(3), depth + 1)
+        close = lexer.find_matching(f.skel, m.end() - 1) if framework else -1
+        methods = [_function_at(f, call.end() - 1, f"{name}._call") for call in _JS_TOOL_METHOD.finditer(f.skel, m.end(), max(close, m.end()))]
+        return framework, next((fn for fn in methods if fn is not None), inherited)
+
+    def _class_tools(self, f: JsFile) -> None:
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        for m in _JS_CLASS.finditer(f.skel):
+            framework, fn = self._tool_class(f, m.group(2))
+            close = lexer.find_matching(f.skel, m.end() - 1) if framework else -1
+            if close < 0:
+                continue
+            if fn is None:
+                bases = {sub.group(3) for g in self.p.files.values() for sub in _JS_CLASS.finditer(g.skel)}
+                if not m.group(1) and m.group(2) not in bases:
+                    self.unread.append(f"{f.path}:{f.line(m.start())}")
+                continue
+            own = fn.file == f.path and m.end() <= fn.body_start < close
+            fields = f.code[m.end(): fn.start] + f.code[fn.body_end: close] if own else f.code[m.end(): close]
+            config_text = _JS_CLASS_FIELD.sub(r", \1:", fields)
+            g = self.p.files[fn.file]
+            name = self._prop_string(config_text, ("name",)) or m.group(2)
+            self._emit(g, fn, kind="agent-tool", framework=framework, name=name, line=f.line(m.start()),
+                       inputs=self._inputs(g, fn, config_text), ctx_params=_top_params(g, fn)[1:], cred_vars=cred_vars,
+                       config_text=config_text, server=None, group=f.path, at=f,
+                       file_approval=_file_approval(_JS_FILE_APPROVAL["langchain"], f.skel, f.code, name))
 
     @staticmethod
     def _prop_string(obj_text: str, keys: Sequence[str]) -> Optional[str]:
@@ -707,6 +768,7 @@ class _Py:
         self.calls: Dict[Tuple[str, str], Tuple[PyModule, ast.Call]] = {}
         self.unread: List[str] = []
         self.parents: Dict[int, Dict[int, ast.AST]] = {}  # module -> its syntax tree, upwards
+        self.extended: Optional[Set[int]] = None
         self.factories: Dict[Tuple[str, str], str] = {}  # function that makes a server -> key of that server
         self.local: Dict[int, Dict[str, Optional[McpServer]]] = {}  # function -> servers in scope; None for one that is passed in
 
@@ -726,6 +788,10 @@ class _Py:
             if mod.tree is not None:
                 with guard(self.result.parse_errors, path, "MCP server extraction"):
                     self._module_servers(path, mod)
+        for path, mod in self.p.modules.items():
+            if mod.tree is not None and self.servers and ".tool" in mod.src:
+                with guard(self.result.parse_errors, path, "MCP server extraction"):
+                    self._passed_servers(mod)
         runs: Dict[Tuple[str, str], List[Tuple[str, PyModule, ast.Call]]] = {}
         for path, mod in self.p.modules.items():
             if mod.tree is not None and self.servers and re.search(r"run|_app\b", mod.src):
@@ -810,6 +876,36 @@ class _Py:
         for node in ast.walk(outer) if local else ():
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not outer:
                 self.local.setdefault(id(node), {}).update(local)
+
+    def _passed_servers(self, mod: PyModule) -> None:
+        """Parameters without a type that a caller passes a server for: ``def register(server)`` and ``register(mcp)``."""
+        for outer in ast.walk(mod.tree):  # type: ignore[arg-type]
+            if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            inner = [n for n in ast.walk(outer) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not outer]
+            used = {_call_name(d).rpartition(".")[0] for n in inner for d in n.decorator_list}
+            for i, (arg, _) in enumerate(_parameters(outer)):
+                if arg.annotation is not None or arg.arg not in used:
+                    continue
+                srv = self._passed_to(outer, i, arg.arg)
+                for n in inner if srv is not None else ():
+                    self.local.setdefault(id(n), {}).setdefault(arg.arg, srv)
+
+    def _passed_to(self, fn: ast.AST, index: int, name: str) -> Optional[McpServer]:
+        short = getattr(fn, "name", "")
+        for mod in self.p.modules.values():
+            for node in ast.walk(mod.tree) if mod.tree is not None and short in mod.src else ():
+                if isinstance(node, ast.Call) and _call_name(node).split(".")[-1] == short and self.p.resolve_func(mod, _call_name(node))[1] is fn:
+                    given = _kw(node, name) or (node.args[index] if index < len(node.args) else None)
+                    var = _call_name(given) if given is not None else ""
+                    srv = self._server_of(mod, var) if var else None
+                    around = self._parents(mod).get(id(node))
+                    while srv is None and var and around is not None:  # a server made in the function that passes it on
+                        srv = self.servers.get((mod.path, f"{getattr(around, 'name', '')}:{var}"))
+                        around = self._parents(mod).get(id(around))
+                    if srv is not None:
+                        return srv
+        return None
 
     def _configure(self, mod: PyModule, var: str, call: ast.Call, srv: McpServer, runs: Sequence[Tuple[str, PyModule, ast.Call]]) -> None:
         ctor_src = mod.seg(call)
@@ -913,12 +1009,15 @@ class _Py:
             results.append((verdict, evidence))
         return min(results, key=lambda r: ("none", "unknown", "enforced").index(r[0]), default=("none", []))
 
+    def _parents(self, mod: PyModule) -> Dict[int, ast.AST]:
+        if id(mod) not in self.parents:
+            self.parents[id(mod)] = {id(c): n for n in ast.walk(mod.tree) for c in ast.iter_child_nodes(n)}  # type: ignore[arg-type]
+        return self.parents[id(mod)]
+
     def _middleware_around(self, mod: PyModule, node: ast.AST, seen: Set[Tuple[str, str]]) -> List[Tuple[str, str]]:
         """Verdicts on the middleware that a request passes before it gets to the ASGI application ``node``: middleware
         it is made with, wrappers, and the applications it is assigned to or mounted in."""
-        if id(mod) not in self.parents:
-            self.parents[id(mod)] = {id(c): n for n in ast.walk(mod.tree) for c in ast.iter_child_nodes(n)}  # type: ignore[arg-type]
-        parents = self.parents[id(mod)]
+        parents = self._parents(mod)
         out = self._middleware_list(mod, _kw(node, "middleware")) if isinstance(node, ast.Call) else []
         child, parent = node, parents.get(id(node))
         while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
@@ -1023,6 +1122,7 @@ class _Py:
             return
         cred_vars = _cred_vars_from(mod.code, re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M))
         groups = self._groups(mod)
+        decorators = {id(d) for n in ast.walk(mod.tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for d in n.decorator_list}
         for node in ast.walk(mod.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for deco in node.decorator_list:
@@ -1046,6 +1146,53 @@ class _Py:
                     self._emit(fmod, fn, fn, ("mcp-tool", srv.sdk, name, srv), cred_vars, groups)
                 elif srv is not None:
                     self.unread.append(f"{mod.path}:{node.lineno}")
+            elif isinstance(node, ast.ClassDef):
+                self._class_tool(mod, node, cred_vars, groups)
+            elif isinstance(node, ast.Call) and node.args and id(node) not in decorators and isinstance(node.args[-1], (ast.Name, ast.Attribute)):
+                fmod, fn = self.p.resolve_func(mod, _call_name(node.args[-1]))  # function_tool(fn), mcp.tool()(fn)
+                if fmod is not None and fn is not None:
+                    info = self._classify_decorator(mod, node.func if isinstance(node.func, ast.Call) else node, fn)
+                    if info:
+                        self._emit(fmod, fn, fn, info, cred_vars, groups)
+
+    @staticmethod
+    def _tool_framework(chain: Sequence[Tuple[PyModule, ast.ClassDef]]) -> str:
+        """The framework whose tool class a class is made from."""
+        for cmod, klass in chain:
+            for base in klass.bases:
+                first, _, rest = _call_name(base.value if isinstance(base, ast.Subscript) else base).partition(".")
+                origin = ".".join(filter(None, (cmod.imports.get(first, ""), rest)))
+                for package, name, framework in _PY_TOOL_BASES:
+                    if origin.startswith(package) and origin.endswith("." + name):
+                        return framework
+        return ""
+
+    def _class_tool(self, mod: PyModule, klass: ast.ClassDef, cred_vars: Dict[str, str], groups: Dict[str, str]) -> None:
+        """A tool that is a class with a ``_run`` or ``forward`` method, its own or a project base's."""
+        chain = _class_chain(self.p, mod, klass)
+        framework = self._tool_framework(chain)
+        if not framework:
+            return
+        methods = [(cmod, item) for name in _PY_TOOL_METHODS for cmod, owner in chain for item in owner.body
+                   if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name]
+        written = [(cmod, fn) for cmod, fn in methods if not any(_call_name(d).endswith("abstractmethod") for d in fn.decorator_list)
+                   and not re.match(r"\s*(?:raise NotImplementedError|pass\b|\.\.\.)", _body_code(cmod, fn)[0])]
+        if not written:
+            abstract = bool(methods) or any(_call_name(b).split(".")[-1] == "ABC" for b in klass.bases)
+            if not abstract and id(klass) not in self._extended():
+                self.unread.append(f"{mod.path}:{klass.lineno}")
+            return
+        fmod, fn = written[0]
+        name = _str(_chain_attr(chain, "name")[1]) or klass.name
+        self._emit(fmod, fn, klass, ("agent-tool", framework, name, None), cred_vars, groups, at=mod,
+                   description=_str(_chain_attr(chain, "description")[1]) or ast.get_docstring(klass) or "")
+
+    def _extended(self) -> Set[int]:
+        """Project classes that another project class is made from."""
+        if self.extended is None:
+            self.extended = {id(base) for mod in self.p.modules.values() for klass in mod.classes.values()
+                             for _, base in _class_chain(self.p, mod, klass)[1:]}
+        return self.extended
 
     def _classify_decorator(self, mod: PyModule, deco: ast.AST, fn: ast.AST) -> Optional[Tuple[str, str, str, Optional[McpServer]]]:
         call = deco if isinstance(deco, ast.Call) else None
@@ -1099,8 +1246,10 @@ class _Py:
         return out
 
     def _emit(self, mod: PyModule, fn: ast.AST, anchor: ast.AST, info: Tuple[str, str, str, Optional[McpServer]],
-              cred_vars: Dict[str, str], groups: Dict[str, str]) -> None:
+              cred_vars: Dict[str, str], groups: Dict[str, str], at: Optional[PyModule] = None, description: str = "") -> None:
+        """Emit a tool. ``mod`` holds its handler; ``at`` is the module of its class, when that is another one."""
         kind, framework, name, srv = info
+        at = at or mod
         args = getattr(fn, "args", None)
         params = (list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)) if args else []
         inputs, ctx = [], []
@@ -1121,15 +1270,19 @@ class _Py:
             srv.tools.append(name)
         authn, authn_ev = _tool_authn(srv, kind)
         authz, authz_ev = _authz(body, scope_ev, via, unresolved)
-        doc = ast.get_docstring(fn) or ""  # type: ignore[arg-type]
+        doc = description or ast.get_docstring(fn) or ""  # type: ignore[arg-type]
         caps = _capabilities(body, name, doc, inputs, code, "python")
-        anchor_src = mod.seg(anchor)
+        anchor_src = at.seg(anchor)
         pattern = _PY_FILE_APPROVAL.get(framework)
-        file_approval = pattern is not None and _file_approval(pattern, lexer.skeleton_py(mod.code), mod.code, name)
-        group = (srv.name or f"{srv.file}:{srv.line}") if srv else groups.get(getattr(fn, "name", ""), mod.path)
+        file_approval = pattern is not None and _file_approval(pattern, lexer.skeleton_py(at.code), at.code, name)
+        made_by = anchor if isinstance(anchor, ast.ClassDef) else fn
+        group = (srv.name or f"{srv.file}:{srv.line}") if srv else groups.get(getattr(made_by, "name", ""), at.path)
+        if at is not mod:
+            for op in body.data_ops:
+                op.file = op.file or mod.path
         self.result.tools.append(Entrypoint(
-            id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=mod.path,
-            line=anchor.lineno, end_line=getattr(fn, "end_lineno", anchor.lineno) or anchor.lineno,
+            id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=at.path,
+            line=anchor.lineno, end_line=(getattr(fn, "end_lineno", None) if at is mod else None) or anchor.lineno,
             handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
             authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps),
             capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
@@ -1306,7 +1459,7 @@ def extract_agents(files: FileSet, config: Config, js_project: Optional[_JsProje
     unread = js.unread + py.unread
     result.unread_tools = len(unread)
     if unread:
-        result.notes.append(f"{len(unread)} MCP tool registrations could not be read, so those tools were not assessed (first: {unread[0]}).")
+        result.notes.append(f"{len(unread)} tool registrations could not be read, so those tools were not assessed (first: {unread[0]}).")
     result.parse_errors += py.p.errors
     result.mcp_servers = sorted(list(js.servers.values()) + list(py.servers.values()), key=lambda s: (s.file, s.line))
     seen: Set[Tuple[str, int, str]] = set()
