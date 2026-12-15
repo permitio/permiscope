@@ -39,8 +39,10 @@ FIELDS = [
     (".github/ISSUE_TEMPLATE/missed-finding.yml", r'placeholder: "({v})"'),
     ("README.md", r"^Permiscope ({v}) — authN/authZ review$"),
 ]
-# Release pins in docs, such as permitio/permiscope@v0.3.0 and pre-commit's rev: v0.3.0.
-PIN = re.compile(rf"(permitio/permiscope@v)({VERSION})\b|(^\s*rev: v)({VERSION})\b", re.M)
+# Release pins in docs, such as permitio/permiscope@v0.3.0, pre-commit's rev: v0.3.0, and permit-permiscope==0.3.0.
+PIN = re.compile(
+    rf"(permitio/permiscope@v)({VERSION})\b|(^\s*rev: v)({VERSION})\b|(permit-permiscope==)({VERSION})\b", re.M
+)
 PIN_SKIP = ("CHANGELOG.md", "RELEASING.md", "docs/design/", "reports/", "examples/", "site/src/content/docs/docs/project/changelog.md")
 
 
@@ -66,7 +68,7 @@ def pinned_files() -> List[Path]:
 
 
 def pins(text: str) -> List[str]:
-    return [m.group(2) or m.group(4) for m in PIN.finditer(text)]
+    return [m.group(2) or m.group(4) or m.group(6) for m in PIN.finditer(text)]
 
 
 def notes(version: str) -> Optional[str]:
@@ -111,7 +113,7 @@ def bump(new: str, date: str) -> List[str]:
 def _pin_docs(new: str) -> List[str]:
     changed = []
     for path in pinned_files():
-        text = PIN.sub(lambda m: (m.group(1) or m.group(3)) + new, path.read_text(encoding="utf-8"))
+        text = PIN.sub(lambda m: (m.group(1) or m.group(3) or m.group(5)) + new, path.read_text(encoding="utf-8"))
         _write(path, text)
         changed.append(str(path.relative_to(ROOT)))
 

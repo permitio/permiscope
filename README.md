@@ -44,6 +44,8 @@ It's open source, runs locally in your coding assistant or terminal, and doesn't
 | **Any Agent Skills client** | `npx skills add permitio/permiscope` |
 | **Manual** | Copy `plugins/permiscope/skills/permiscope/` into your project's skills folder |
 
+Permiscope isn't in Anthropic's or OpenAI's plugin directories yet: both list plugins that ship scripts only from verified organizations. The rows above install the same plugin directly. [Where Permiscope is published](https://permiscope.permit.io/docs/getting-started/installation/#where-permiscope-is-published) has the status of each channel.
+
 Then ask: *"Review my application's authentication and authorization with Permiscope."*
 
 The skill runs the scanner, verifies each candidate finding, has high-severity findings challenged by fresh zero-context subagents, and asks before it changes your code. Its working files go to `.permiscope/`, a folder git ignores.
@@ -53,7 +55,7 @@ Planning something new? Ask: *"Design authentication and authorization for this 
 ### From the command line
 
 ```bash
-pipx install git+https://github.com/permitio/permiscope
+pipx install permit-permiscope       # the command is `permiscope`
 
 permiscope scan .                          # terminal summary
 permiscope scan . --format md -o .permiscope/report.md   # full report
@@ -63,6 +65,8 @@ permiscope scan . --rule authz --min-severity high   # only high+ authorization 
 permiscope goldfish . --min-severity high --briefs-dir .permiscope/goldfish   # one brief file per finding
 permiscope explain PSC-AUTHZ-001           # what a rule means and how to fix it
 ```
+
+The PyPI package is [`permit-permiscope`](https://pypi.org/project/permit-permiscope/) because `permiscope` is taken there by an unrelated project. To run an unreleased commit, use `pipx install git+https://github.com/permitio/permiscope`.
 
 Reports list your open findings. The scanner skips `.permiscope/`, so a later scan doesn't read its own reports; add it to `.gitignore` to keep them out of commits.
 
