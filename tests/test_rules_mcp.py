@@ -105,6 +105,55 @@ class TokenPassthrough(_Base):
             with self.subTest(body):
                 self.assertEqual(1, forwards(body))
 
+    def _forwards(self, *statements, python=False):
+        """The lines reported in a tool whose body is ``statements``, with their confidence."""
+        if python:
+            source = ("from mcp.server.fastmcp import FastMCP\nfrom mcp.server.auth.middleware.auth_context import get_access_token\n"
+                      "mcp = FastMCP('ops')\n@mcp.tool()\nasync def lookup(q: str) -> str:\n"
+                      + "".join(f"    {s}\n" for s in statements) + "    return 'ok'\n")
+            result = self.scan({"server.py": source})
+        else:
+            source = ("import { z } from 'zod';\nimport { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';\n"
+                      "const server = new McpServer({ name: 'ops', version: '1.0.0' });\n"
+                      "server.registerTool('lookup', { description: 'p', inputSchema: { q: z.string() } }, async ({ q }, extra) => {\n"
+                      + "".join(f"  {s}\n" for s in statements) + "  return { content: [] };\n});\n")
+            result = self.scan({"server.ts": source})
+        return [(line, f.confidence) for line, f in zip(self.lines(result, "PSC-MCP-002"), hits(result, "PSC-MCP-002"))]
+
+    def test_a_call_on_one_line_forwards_the_token(self):
+        for line in ("const r = await fetch(`https://api.x.example?q=${q}`, { headers: { Authorization: `Bearer ${extra.authInfo.token}` } });",
+                     "const headers = { Authorization: `Bearer ${extra.authInfo?.token}` };",
+                     "const headers = { Authorization: 'Bearer ' + extra.authInfo.token };"):
+            with self.subTest(line=line):
+                self.assertEqual([(line, "high")], self._forwards(line, "await fetch(url, { headers });"))
+        for line in ('r = await client.get(url, headers={"Authorization": f"Bearer {get_access_token().token}"})',
+                     'headers = {"Authorization": f"Bearer {get_access_token().token}"}'):
+            with self.subTest(line=line):
+                self.assertEqual([(line, "high")], self._forwards(line, python=True))
+
+    def test_a_copied_token_is_reported_where_it_is_sent(self):
+        send = "await fetch(url, { headers: { Authorization: auth } });"
+        for copy in ("const auth = extra.authInfo.token;", "const auth = `Bearer ${extra.authInfo.token}`;",
+                     "const auth = 'Bearer ' + extra.authInfo.token;"):
+            with self.subTest(copy=copy):
+                self.assertEqual([(send, "high")], self._forwards(copy, send))
+        send = "await fetch(url, { headers: { Authorization: caller.token } });"
+        self.assertEqual([(send, "high")], self._forwards("const caller = { token: extra.authInfo.token };", send))
+        send = "await fetch(url, { headers: { Authorization: caller.token } });"
+        self.assertEqual([(send, "high")], self._forwards("const caller = { token: extra.authInfo.token };", send))
+        send = 'await client.get(url, headers={"Authorization": auth})'
+        for copy in ('auth = get_access_token().token', 'auth = f"Bearer {get_access_token().token}"',
+                     'auth = "Bearer " + get_access_token().token'):
+            with self.subTest(copy=copy):
+                self.assertEqual([(send, "high")], self._forwards(copy, send, python=True))
+
+    def test_a_token_that_is_checked_or_traded_on_one_line_is_not_forwarded(self):
+        own = "await fetch(url, { headers: { Authorization: `Bearer ${SERVICE_TOKEN}` } });"
+        for line in ("const claims = await verifyToken(extra.authInfo.token);", "const user = await loadUser(extra.authInfo.token);",
+                     "const form = { grant_type: 'token-exchange', subject_token: extra.authInfo.token };"):
+            with self.subTest(line=line):
+                self.assertEqual([], self._forwards(line, own))
+
     def test_python_access_token_forwarded(self):
         src = PY_PROTECTED_SERVER.replace(
             "if __name__",

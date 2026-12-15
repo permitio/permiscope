@@ -98,14 +98,20 @@ _INCOMING_AUTH = (r"\b(?:req|request)\s*\.\s*headers\s*(?:\.\s*authorization\b|\
 _EXCHANGE = re.compile(r"subject_token|token-exchange|introspect|exchange\w*token|on_?behalf_?of|token_?vault", re.I)
 # The token handed to a function that checks it or trades it for another.
 _CONSUMED = re.compile(rf"(?i)\b\w*(?:verif|decode|validat|parse|introspect|exchange|on_?behalf_?of)\w*\s*\([^()]*?(?:{_TOKEN_EXPR})")
+# What may stand before the token when a variable takes only the token or a string built from it.
+_STRING_AROUND = r"(?:[^;\n(`{]*?|`[^`(]*?|[fF][rR]?['\"][^'\"\n(]*?\{\s*)"
+_COPIES = re.compile(rf"\s*(?:const|let|var)?\s*\w+\s*=\s*{_STRING_AROUND}(?:{_TOKEN_EXPR})[\s}}`'\")]*;?\s*$")
+_ASSIGNS = re.compile(rf"\s*(?:const|let|var)?\s*\w+\s*=\s*[^;\n]*(?:{_TOKEN_EXPR})[\s}}`'\")]*;?\s*$")
 _OUTBOUND_AUTH = re.compile(r"[Aa]uthorization|Bearer|\bheaders\b|\bauth\s*=")
 
 
 def _aliases(code: str) -> Tuple[Set[str], Set[str]]:
     """Variables holding the client token, and Python variables holding the access-token object."""
     # Only the token itself or a string built from it: the result of a call made with it is something else.
-    tokens = set(re.findall(rf"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:[^;\n(`]*?|`[^`(]*?)(?:{_TOKEN_EXPR})", code))
-    tokens |= set(re.findall(rf"^\s*(\w+)\s*=\s*(?:{_TOKEN_EXPR})", code, re.M))
+    # An object that already holds the token as a header is the place to report, not its later uses.
+    tokens = {m.group(1) for m in re.finditer(
+        rf"(?:\b(?:const|let|var)\s+|^\s*)(\w+)\s*=\s*(?:{_STRING_AROUND}|([^;\n(`]*?))(?:{_TOKEN_EXPR})", code, re.M)
+        if not _OUTBOUND_AUTH.search(m.group(2) or "")}
     for m in re.finditer(r"\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*[^;\n]*\bauthInfo\b", code):
         for part in m.group(1).split(","):
             key, _, alias = part.partition(":")
@@ -128,12 +134,11 @@ def _mcp_002(ctx: ScanContext) -> Iterator[Finding]:
         uses += [rf"\b{re.escape(o)}\s*\.\s*token\b" for o in objects]
         use = re.compile("|".join(f"(?:{u})" for u in uses))
         for i, text in enumerate(lines):
-            if not use.search(text) or re.match(rf"\s*(?:const|let|var)?\s*\w+\s*=\s*[^;\n]*(?:{_TOKEN_EXPR})[\s}}`'\")]*;?\s*$", text):
-                continue
-            if _CONSUMED.search(text):
+            if not use.search(text) or _COPIES.match(text) or _CONSUMED.search(text):
                 continue
             window = "\n".join(lines[max(0, i - 3): i + 2])
-            if _EXCHANGE.search(window) or not _OUTBOUND_AUTH.search(window):
+            # `const user = await load(token);` sends nothing itself, whatever the lines around it do.
+            if _EXCHANGE.search(window) or not _OUTBOUND_AUTH.search(text if _ASSIGNS.match(text) else window):
                 continue
             line = t.line + i
             if (t.file, line) in seen:
