@@ -12,7 +12,8 @@ Express 5, Prisma, the Vercel AI SDK and the MCP TypeScript SDK.
 - **Identity:** a Redis-backed session cookie (`__Host-`, `Secure`,
   `HttpOnly`, `SameSite=Lax`) for the web app, or a short-lived bearer token
   checked for signature, issuer and audience. Passwords are argon2id hashes;
-  sign-in, sign-up and invitation acceptance are rate limited.
+  sign-in, sign-up and invitation acceptance are rate limited, and the whole
+  API allows 300 requests a minute per client address.
 - **Tenancy:** every `/api` route requires a signed-in user, and every query is
   scoped to the caller's organization. Routes that take an `:orgId` check
   membership first.

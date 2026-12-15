@@ -1,6 +1,7 @@
 import RedisStore from 'connect-redis';
 import cors from 'cors';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import session from 'express-session';
 import helmet from 'helmet';
 import { createClient } from 'redis';
@@ -28,6 +29,13 @@ function redisSessionStore(): session.Store {
 
 export function createApp(options: AppOptions = {}) {
   const app = express();
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 300,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'too_many_requests' },
+  });
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -62,7 +70,8 @@ export function createApp(options: AppOptions = {}) {
   app.use('/auth', authRouter);
   app.use('/share', shareRouter);
 
-  app.use('/api', requireAuth);
+  // Before the login check, so that guessing tokens is limited too.
+  app.use('/api', apiLimiter, requireAuth);
   app.use('/api/invoices', invoicesRouter);
   app.use('/api/projects', projectsRouter);
   app.use('/api/orgs', orgsRouter);
