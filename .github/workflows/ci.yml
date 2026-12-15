@@ -186,8 +186,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read # checkout
+    # These replace the workflow's defaults instead of adding to them, so the shell is repeated.
     defaults:
       run:
+        shell: bash --noprofile --norc -euo pipefail {0}
         working-directory: site
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

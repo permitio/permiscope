@@ -72,6 +72,35 @@ class Workflows(unittest.TestCase):
                     self.assertTrue(images)
                     self.assertFalse([i for i in images if i.endswith("-latest")], images)
 
+    def test_every_step_stops_at_the_first_error(self):
+        """A job's `defaults: run:` replaces the workflow's, so a job that has one must name the shell again."""
+        shell = "shell: bash --noprofile --norc -euo pipefail {0}\n"
+        for path in _workflows():
+            self.assertIn(f"\ndefaults:\n  run:\n    {shell}", path.read_text(encoding="utf-8"), path.name)
+            for job, block in _jobs(path).items():
+                if "\n    defaults:\n" in block:
+                    with self.subTest(workflow=path.name, job=job):
+                        self.assertIn(f"\n        {shell}", block)
+
+    def test_a_pull_request_gets_one_run_from_its_tip_whatever_its_base(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("\non:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\n", text)
+        self.assertIn(
+            "\nconcurrency:\n"
+            "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", text)
+        for path in _workflows():
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                if path.name != "ci.yml":
+                    self.assertNotRegex(text, r"(?m)^  pull_request:")
+                if re.search(r"(?m)^  workflow_call:", text):
+                    # A called workflow has its caller's name, so the same group would cancel the run that called it.
+                    self.assertNotIn("\nconcurrency:", text)
+                # A cancelled run stops, except for the gate, which must fail instead of being skipped.
+                always = [job for job, block in _jobs(path).items() if re.search(r"(?m)^ +if: .*always\(\)", block)]
+                self.assertEqual(["ci"] if path.name == "ci.yml" else [], always)
+
     def test_a_caller_grants_what_the_called_workflow_needs(self):
         """GitHub refuses the whole run when a called job asks for a permission its caller does not grant."""
         def grants(block):
