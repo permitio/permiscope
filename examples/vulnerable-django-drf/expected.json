@@ -68,6 +68,12 @@
       "note": "Staff status alone grants full create, update and delete over reps, every account and every deal."
     },
     {
+      "rule": "PSC-AUTHZ-004",
+      "file": "crm/backoffice.py",
+      "contains": "class RepViewSet(viewsets.ModelViewSet)",
+      "note": "RepViewSet writes through UserSerializer (fields = \"__all__\"), so any staff user can PATCH is_superuser: true onto their own account."
+    },
+    {
       "rule": "PSC-AUTHZ-002",
       "file": "crm/views.py",
       "contains": "queryset = Deal.objects.all()",

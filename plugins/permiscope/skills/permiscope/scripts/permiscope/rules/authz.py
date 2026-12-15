@@ -641,6 +641,11 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             f = ctx.js_files.get(path)
             if op.op in ("create", "update") and (_op_writes_body(f, op) if f is not None else op.raw_body):
                 yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
+    for path, line, view, serializer, columns in ctx.py_settings.get("user_serializer_writes", []):
+        yield ctx.finding(
+            M004, path, line,
+            f"`{view}` accepts writes through `{serializer}`, whose `fields = \"__all__\"` covers the user model, so callers "
+            f"can set {', '.join(f'`{c}`' for c in columns)} from the request body.", confidence="high")
     for f in js_files(ctx):
         if not _JS_BODY.search(f.code):
             continue

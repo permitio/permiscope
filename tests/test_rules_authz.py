@@ -1436,5 +1436,52 @@ class LifecycleStateIsNotVisibility(unittest.TestCase):
         self.assertEqual([], self.node("findFirst({ where: { id: req.params.id, visibility: 'public' } })"))
 
 
+class WritableUserSerializer(unittest.TestCase):
+    """``fields = "__all__"`` on the user model lets clients set ``is_superuser`` when the viewset accepts writes."""
+
+    def scan(self, view="", meta="", base="ModelViewSet", perms="IsAuthenticated", fields="", user="User = get_user_model()"):
+        return hits(scan_files({
+            "requirements.txt": "django\ndjangorestframework\n",
+            "app/views.py": f"""
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+from rest_framework import serializers, viewsets
+from rest_framework.permissions import IsAuthenticated
+{user}
+class UserSerializer(serializers.ModelSerializer):
+    {fields or 'pass'}
+    class Meta:
+        model = User
+        fields = "__all__"
+        {meta}
+class UserViewSet(viewsets.{base}):
+    serializer_class = UserSerializer
+    permission_classes = [{perms}]
+    {view}
+    def get_queryset(self):
+        return User.objects.filter(pk=self.request.user.pk)
+""",
+            "app/urls.py": "from rest_framework.routers import DefaultRouter\nfrom .views import UserViewSet\n"
+                           "router = DefaultRouter()\nrouter.register('users', UserViewSet, basename='users')\nurlpatterns = router.urls\n",
+        }), "PSC-AUTHZ-004")
+
+    def test_writable(self):
+        for case in ({}, {"meta": "read_only_fields = ['id']"}, {"meta": "read_only_fields = ['is_superuser', 'is_staff']"},
+                     {"user": "class User(AbstractUser):\n    pass"}):
+            found = self.scan(**case)
+            self.assertEqual([("high", "high")], [(f.severity, f.confidence) for f in found], case)
+            self.assertIn("class UserViewSet", found[0].location.snippet)
+        self.assertNotIn("is_superuser", self.scan(meta="read_only_fields = ['is_superuser', 'is_staff']")[0].message)
+
+    def test_not_writable(self):
+        columns = ("is_superuser", "is_staff", "groups", "user_permissions")
+        for case in ({"base": "ReadOnlyModelViewSet"}, {"meta": f"read_only_fields = {columns}"}, {"meta": "read_only_fields = SAFE"},
+                     {"view": "http_method_names = ['get', 'delete']"}, {"perms": "IsSuperUser"},
+                     {"meta": f"extra_kwargs = { {c: {'read_only': True} for c in columns} }"},
+                     {"user": "class User(models.Model):\n    email = models.EmailField()"}):
+            self.assertEqual([], self.scan(**case), case)
+
+
 if __name__ == "__main__":
     unittest.main()

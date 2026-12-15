@@ -201,6 +201,7 @@ class _PyProject:
         self.errors: List[str] = []
         self.notes: List[str] = []
         self.unread_routes = 0
+        self.user_serializer_writes: Set[Tuple[str, int, str, str, Tuple[str, ...]]] = set()
         for path in files.paths({"python"}):
             if is_test_path(path) or "/migrations/" in "/" + path:
                 continue
@@ -2638,6 +2639,57 @@ def _own_get_object(b: _PyBuilder, view: _ViewClass) -> Optional[_Getter]:
     return _Getter(body, f"{mod.path}:{fn.lineno}", extends or "check_object_permissions" in code, extends, by_caller)  # type: ignore[attr-defined]
 
 
+_DJANGO_USER_BASES = {"AbstractUser", "PermissionsMixin"}
+_PRIVILEGE_COLUMNS = ("is_superuser", "is_staff", "groups", "user_permissions")
+
+
+def _is_django_user(p: _PyProject, mod: PyModule, name: str) -> bool:
+    """``name`` is a user model with Django's privilege columns."""
+    cmod, local = p.resolve_symbol(mod, name)
+    if cmod is not None and local in cmod.classes:
+        return any(base in _DJANGO_USER_BASES for m, k in _class_chain(p, cmod, cmod.classes[local]) for base in _class_bases(m, k))
+    value = cmod.values.get(local) if cmod is not None and local else None
+    made_by = _call_name(value).split(".")[-1] if isinstance(value, ast.Call) else ""
+    return "get_user_model" in (made_by, name.split(".")[-1]) or (cmod or mod).imports.get(local or name) == "django.contrib.auth.models.User"
+
+
+def _writable_privileges(p: _PyProject, mod: PyModule, name: str) -> Tuple[str, ...]:
+    """Privilege columns that clients can set through a user serializer with ``fields = "__all__"``."""
+    cmod, local = p.resolve_symbol(mod, name)
+    klass = cmod.classes.get(local) if cmod is not None and local else None
+    if cmod is None or klass is None:
+        return ()
+    chain = _class_chain(p, cmod, klass)
+    found = next(((m, item) for m, k in chain for item in k.body if isinstance(item, ast.ClassDef) and item.name == "Meta"), None)
+    if found is None:
+        return ()
+    meta = {key: getattr(_class_attr(found[1], key), "value", None) for key in ("model", "fields", "read_only_fields", "extra_kwargs")}
+    if _str(meta["fields"]) != "__all__" or not _is_django_user(p, found[0], _call_name(meta["model"])):
+        return ()
+    read_only, extra = _literal(meta["read_only_fields"]), _literal(meta["extra_kwargs"])
+    if (meta["read_only_fields"] is not None and not isinstance(read_only, (list, tuple, set))) or (
+            meta["extra_kwargs"] is not None and not isinstance(extra, dict)):
+        return ()
+    fixed = set(read_only or ()) | {c for c, kw in (extra or {}).items() if isinstance(kw, dict) and kw.get("read_only")}
+    # A field declared on the serializer replaces the model's; only its own arguments say whether it can be written.
+    fixed |= {c for c in _PRIVILEGE_COLUMNS if _chain_attr(chain, c)[1] is not None}
+    return tuple(c for c in _PRIVILEGE_COLUMNS if c not in fixed)
+
+
+def _note_user_writes(p: _PyProject, view: _ViewClass, route: _ViewRoute, perm: _Perm) -> None:
+    """Record a generic create or update that lets clients set a user's privilege columns."""
+    smod, serializer = _chain_attr(view.chain, "serializer_class")
+    verbs = _literal(_chain_attr(view.chain, "http_method_names")[1])
+    if route.op not in ("create", "update") or route.fn is not None or smod is None or "get_serializer_class" in view.methods:
+        return
+    if (isinstance(verbs, (list, tuple)) and route.method.lower() not in verbs) or re.search(r"(?i)super_?user", " ".join(perm.evidence)):
+        return
+    name = _call_name(serializer)
+    columns = _writable_privileges(p, smod, name)
+    if columns:
+        p.user_serializer_writes.add((view.mod.path, view.node.lineno, view.node.name, name, columns))
+
+
 def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.ClassDef, entry: _UrlEntry, facts: _Django) -> None:
     view = _view_class(p, mod, klass)
     is_drf = any(re.search(r"APIView|ViewSet", base) for base in view.bases)
@@ -2698,6 +2750,7 @@ def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.C
             perm = _view_perms(p, view, entry, facts, _Request(route.method, route.action), route.perms, view.owners.get(getattr(fn, "name", ""), mod))
             if perm_value is not None:
                 deps.names.append(f"permission_classes = {_chain_attr(view.chain, 'permission_classes')[0].seg(perm_value)}")  # type: ignore[union-attr]
+            _note_user_writes(p, view, route, perm)
             if fetches and getter is not None and unchecked and perm.obj_authz == "resource":
                 perm.evidence = [e for e in perm.evidence if "has_object_permission" not in e] + [
                     f"get_object never calls check_object_permissions, so the object permissions do not run ({getter.where})"]
@@ -2747,6 +2800,7 @@ def extract_py(files: FileSet, config: Config) -> PyResult:
     _web_routes(p, b)
     _django(p, b, settings)
     _fallback(p, b)
+    settings["user_serializer_writes"] = sorted(p.user_serializer_writes)
     seen: Set[str] = set()
     eps: List[Entrypoint] = []
     for ep in b.out:
