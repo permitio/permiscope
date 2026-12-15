@@ -2,7 +2,7 @@
 
 **Tool:** permiscope 0.4.2  
 **Root:** `examples/secure-express-api`  
-**Scanned at:** 2026-12-14T15:10:39+00:00  
+**Scanned at:** 2026-12-15T13:06:24+00:00  
 
 > This report is a static, evidence-backed review of repository contents. It is not a penetration test, compliance audit, or certification. Statuses such as "Potential gap" and "Supported by observed evidence" describe code-level observations only. Permiscope never claims a system is compliant or certified.
 
@@ -16,7 +16,7 @@
 | tokens | **no-issues-detected** | No open findings in this area at the configured analysis depth. This is not a certification of correctness. |
 | agentic | **no-issues-detected** | No open findings in this area at the configured analysis depth. This is not a certification of correctness. |
 | lifecycle | **no-issues-detected** | No open findings in this area at the configured analysis depth. This is not a certification of correctness. |
-| coverage | **good** | Analyzed 28 files and 31 entrypoints with 3 unknown-authn. |
+| coverage | **good** | Analyzed 29 files and 31 entrypoints with 3 unknown-authn. |
 
 
 
@@ -237,7 +237,7 @@ Upload SARIF to GitHub Code Scanning for reviewable annotations.
 
 ## Coverage and limitations
 
-- Files seen/analyzed: 28/28
+- Files seen/analyzed: 29/29
 - Entrypoints: 31 (authn unknown=3, authz unknown=0)
 - Skipped: {}
 - Unsupported languages: {}
