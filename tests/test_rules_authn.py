@@ -1699,6 +1699,59 @@ class AuthnRules(unittest.TestCase):
                 self.assertEqual(csrf, found({path: off.strip() + "\n"}, "PSC-AUTHN-007"))
                 self.assertEqual(cookie, found({path: insecure.strip() + "\n"}, "PSC-AUTHN-006"))
 
+    def test_a_digest_that_a_slow_hash_takes_is_not_password_storage(self):
+        js, py = "const crypto = require('crypto');\nconst bcrypt = require('bcrypt');\n", "import base64, hashlib, bcrypt\n"
+        sha = "crypto.createHash('sha256').update(password).digest('base64')"
+        digest = "hashlib.sha256(password.encode()).digest()"
+        for path, source, reported in (
+            ("a.py", f"def hash_password(password):\n    return bcrypt.hashpw(base64.b64encode({digest}), bcrypt.gensalt())\n", False),
+            ("a.py", f"def hash_password(password):\n    raw = {digest}\n    encoded = base64.b64encode(raw)\n"
+             "    return bcrypt.hashpw(encoded, bcrypt.gensalt())\n", False),
+            ("a.py", f"def check(password, stored):\n    return bcrypt.checkpw(base64.b64encode({digest}), stored)\n", False),
+            ("a.py", f"def prehash(password):\n    return base64.b64encode({digest})\ndef hash_password(password):\n"
+             "    return bcrypt.hashpw(prehash(password), bcrypt.gensalt())\n", False),
+            ("a.py", "def store_reset(password_reset_token):\n    return hashlib.sha256(password_reset_token.encode()).hexdigest()\n", False),
+            ("a.js", f"function hashPassword(password) {{\n  const pre = {sha};\n  return bcrypt.hash(pre, 12);\n}}\n", False),
+            ("a.js", f"const hashPassword = (password) => bcrypt.hash({sha}, 12);\n", False),
+            ("a.js", f"const prehash = (password) => {sha};\nconst hashPassword = (password) => bcrypt.hash(prehash(password), 12);\n", False),
+            ("a.js", "const { hash } = require('bcrypt');\n"
+             f"function hashPassword(password) {{\n  const pre = {sha};\n  return hash(pre, 12);\n}}\n", False),
+            ("a.js", "const stored = crypto.createHash('sha256').update(passwordResetToken).digest('hex');\n", False),
+            # The fast hash decides, and the slow one only replaces it afterwards.
+            ("a.py", "def login(user, password):\n    if user.pw == hashlib.sha256(password.encode()).hexdigest():\n"
+             "        user.pw = bcrypt.hashpw(password.encode(), bcrypt.gensalt())\n", True),
+            ("a.js", "function login(user, password) {\n  const old = crypto.createHash('sha256').update(password).digest('hex');\n"
+             "  if (user.pw === old) user.pw = bcrypt.hashSync(password, 12);\n}\n", True),
+            # A helper that is also stored without the slow hash.
+            ("a.py", f"def prehash(password):\n    return {digest}\ndef save(user, password):\n    user.legacy = prehash(password)\n"
+             "    user.pw = bcrypt.hashpw(prehash(password), bcrypt.gensalt())\n", True),
+            ("a.py", "def store(password, reset_token):\n    return hashlib.sha256((password + reset_token).encode()).hexdigest()\n", True),
+            ("a.py", f"def store(password):\n    return {digest}\n", True),
+        ):
+            with self.subTest(source=source):
+                found = hits(self._scan({path: (js if path == "a.js" else py) + source}), "PSC-AUTHN-009")
+                self.assertEqual(reported, bool(found), [f.message for f in found])
+
+    def test_a_session_kept_in_the_cookie_has_no_id_to_fix(self):
+        js = ("const express = require('express');\n{}const app = express();\napp.post('/login', async (req, res) => {{\n"
+              "  const user = await check(req.body.password);\n  req.session.userId = user.id;\n  res.end();\n}});\n")
+        cookie, server = "const cookieSession = require('cookie-session');\n", "const session = require('express-session');\n"
+        for files, reported in (({"app.js": js.format(cookie)}, False), ({"app.js": js.format(server)}, True),
+                                ({"app.js": js.format("")}, True), ({"app.js": js.format(cookie), "admin.js": js.format(server)}, True),
+                                ({"app.js": js.format(cookie), "package.json": '{"dependencies": {"express-session": "1.18.0"}}'}, True)):
+            with self.subTest(files=files):
+                self.assertEqual(reported, bool(hits(self._scan(files), "PSC-AUTHN-018")))
+        py = "{}\ndef sign_in(request):\n    check(request.form['password'])\n    request.session['user'] = 1\n"
+        starlette = "from starlette.middleware.sessions import SessionMiddleware"
+        for files, reported in (({"main.py": py.format(starlette)}, False),
+                                ({"main.py": starlette + "\n", "views.py": py.format("")}, False),
+                                ({"main.py": py.format("from starsessions import SessionMiddleware")}, True),
+                                ({"main.py": py.format(starlette + "\nfrom starsessions import SessionAutoloadMiddleware")}, True),
+                                ({"main.py": py.format("from django.contrib.sessions.middleware import SessionMiddleware")}, True),
+                                ({"main.py": py.format("")}, True)):
+            with self.subTest(files=files):
+                self.assertEqual(reported, bool(hits(self._scan(files), "PSC-AUTHN-018")))
+
     def test_standard_labels(self):
         self.assertEqual("OWASP ASVS v5.0.0-8.2.2", standards.label("asvs:8.2.2"))
         self.assertEqual("CWE-639", standards.label("cwe:639"))

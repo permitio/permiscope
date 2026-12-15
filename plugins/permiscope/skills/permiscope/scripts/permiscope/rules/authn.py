@@ -2140,11 +2140,29 @@ _PY_NEW_SESSION = re.compile(r"cycle_key\s*\(|\.flush\s*\(|(?<![\w.])login\s*\(\
 _LOGINISH = re.compile(r"(?i)password|login|signin|sign_in|authenticate|verify")
 
 
+# The whole session is in the cookie: there is no ID to plant, and a copy of the cookie from before login stays logged out.
+_COOKIE_SESSIONS = ("cookie-session", "iron-session", "next-iron-session", "client-sessions", "@fastify/secure-session")
+_SERVER_SESSIONS = ("express-session", "@fastify/session", "fastify-session", "koa-session")
+
+
+def _js_sessions_in_cookies(ctx: ScanContext) -> bool:
+    files = list(js_files(ctx))
+    return any(imports(f, *_COOKIE_SESSIONS) for f in files) and not any(
+        imports(f, *_SERVER_SESSIONS) for f in files) and not any(lib.name in _SERVER_SESSIONS for lib in ctx.inventory.libraries)
+
+
+def _py_sessions_in_cookies(ctx: ScanContext) -> bool:
+    """Starlette's own middleware is the only one; `starsessions` and Django keep the session on the server."""
+    targets = {t for mod in py_modules(ctx) for t in mod.imports.values()}
+    return any(t.startswith("starlette.middleware.sessions") for t in targets) and not any(
+        re.match(r"django\b|\w*sessions?\b", t) for t in targets)
+
+
 @rule(M018)
 def _authn_018(ctx: ScanContext) -> Iterator[Finding]:
     message = ("Login stores the user in the existing session without regenerating the session ID, so an attacker who "
                "planted a session ID before login (session fixation) ends up logged in as the victim.")
-    for f in js_files(ctx):
+    for f in js_files(ctx) if not _js_sessions_in_cookies(ctx) else ():
         renewals = [r.start() for r in _NEW_SESSION.finditer(f.code)]
         sign_in = [(e.line, e.end_line) for e in ctx.entrypoints if e.file == f.path and "auth-flow" in e.tags]
         for m in _JS_SESSION_LOGIN.finditer(f.skel):
@@ -2155,7 +2173,7 @@ def _authn_018(ctx: ScanContext) -> Iterator[Finding]:
             if not (in_auth_route or found_between(_LOGINISH, f.code, *js_scopes(f, m.start())[-1])):
                 continue
             yield ctx.finding(M018, f.path, line, message, confidence="high" if in_auth_route else "medium")
-    for mod in py_modules(ctx):
+    for mod in py_modules(ctx) if not _py_sessions_in_cookies(ctx) else ():
         for m in _PY_SESSION_LOGIN.finditer(ctx.code(mod.path)):
             line = ctx.line_of(mod.path, m.start())
             span = py_func_span(mod, line)
