@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+### Security of the scanner
+
+- A crafted version number or a long run of escapes in a scanned file no longer makes a scan hang
+
 ### Examples
 
 - The secure Next.js app runs on Next.js 15, and the example apps no longer declare versions with known vulnerabilities, except the ones that are planted bugs
-- The secure Django app limits requests per user and sign-in attempts per address
+- The secure Django app limits requests per user and sign-in attempts per address, and the secure Express app limits API requests per address
 
 ## 0.5.0 — 2026-12-15
 
