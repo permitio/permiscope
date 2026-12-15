@@ -463,5 +463,12 @@ class ApprovalUsage(_Base):
         self.assertNotIn("TOOL checkedApproval", eps)
 
 
+class AgentConfigFiles(_Base):
+    def test_dont_ask_denies_what_would_prompt(self):
+        locked = '{"permissions": {"defaultMode": "dontAsk", "allow": [%s]}}'
+        self.assertEqual([], hits(self.scan({".claude/settings.json": locked % '"Read"'}), "PSC-AGENT-006"))
+        self.assertEqual(1, len(hits(self.scan({".claude/settings.json": locked % '"Bash(*)"'}), "PSC-AGENT-006")))
+
+
 if __name__ == "__main__":
     unittest.main()

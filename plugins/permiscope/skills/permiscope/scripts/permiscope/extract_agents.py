@@ -1053,7 +1053,7 @@ _AGENT_JSON_NAMES = (
     ".cursor/hooks.json",
     ".gemini/settings.json",
 )
-_BYPASS_MODES = {"bypassPermissions", "dontAsk", "yolo", "autoApprove"}
+_BYPASS_MODES = {"bypassPermissions", "yolo", "autoApprove"}  # not "dontAsk", which denies what would prompt
 _BYPASS_BOOL_KEYS = ("autoApprove", "dangerouslySkipPermissions", "skipPermissions", "yolo", "autoRun")
 _WILDCARD_ALLOW = {"*", "Bash", "Bash(*)", "Bash(:*)", "Shell(*)"}
 _TOML_APPROVAL = re.compile(r"^[ \t]*approval_policy[ \t]*=[ \t]*['\"]([^'\"]+)['\"]", re.M)
@@ -1102,76 +1102,78 @@ def _agent_tool_label(path: str, data: dict) -> str:
 
 
 def _extract_agent_configs(files: FileSet, result: AgentResult) -> None:
-    for path in files.paths({"json"}):
-        if is_test_path(path):
-            continue
-        text = files.text(path)
-        try:
-            data = json.loads(text)
-        except ValueError:
-            continue
-        if not _is_agent_settings_json(path, data):
-            continue
-        tool = _agent_tool_label(path, data)
-        perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
-        tools_cfg = data.get("tools") if isinstance(data.get("tools"), dict) else {}
-        allow = perms.get("allow") if isinstance(perms.get("allow"), list) else (
-            tools_cfg.get("allowed") if isinstance(tools_cfg.get("allowed"), list) else [])
-        deny = perms.get("deny") if isinstance(perms.get("deny"), list) else (
-            tools_cfg.get("exclude") if isinstance(tools_cfg.get("exclude"), list) else [])
-        mode = perms.get("defaultMode") or data.get("defaultMode") or data.get("approvalMode")
-        hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+    for language, read in (("json", _json_config), ("toml", _toml_config)):
+        for path in files.paths({language}):
+            if not is_test_path(path):
+                with guard(result.parse_errors, path, "agent configuration"):
+                    read(path, files.text(path), result)
 
-        parts: List[str] = []
-        if isinstance(mode, str) and mode:
-            parts.append(f"mode={mode}")
-        if allow:
-            parts.append(f"{len(allow)} allow")
-        if deny:
-            parts.append(f"{len(deny)} deny")
-        for ev, entries in hooks.items():
-            if isinstance(entries, list) and entries:
-                parts.append(f"{len(entries)} {ev} hook" + ("s" if len(entries) != 1 else ""))
-        summary = f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else "")
-        result.agent_configs.append(summary)
 
-        if isinstance(mode, str) and mode in _BYPASS_MODES:
-            ln, snip = _line_of_pattern(text, re.escape(mode))
+def _json_config(path: str, text: str, result: AgentResult) -> None:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return
+    if not _is_agent_settings_json(path, data):
+        return
+    tool = _agent_tool_label(path, data)
+    perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+    tools_cfg = data.get("tools") if isinstance(data.get("tools"), dict) else {}
+    allow = perms.get("allow") if isinstance(perms.get("allow"), list) else (
+        tools_cfg.get("allowed") if isinstance(tools_cfg.get("allowed"), list) else [])
+    deny = perms.get("deny") if isinstance(perms.get("deny"), list) else (
+        tools_cfg.get("exclude") if isinstance(tools_cfg.get("exclude"), list) else [])
+    mode = perms.get("defaultMode") or data.get("defaultMode") or data.get("approvalMode")
+    hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+
+    parts: List[str] = []
+    if isinstance(mode, str) and mode:
+        parts.append(f"mode={mode}")
+    if allow:
+        parts.append(f"{len(allow)} allow")
+    if deny:
+        parts.append(f"{len(deny)} deny")
+    for ev, entries in hooks.items():
+        if isinstance(entries, list) and entries:
+            parts.append(f"{len(entries)} {ev} hook" + ("s" if len(entries) != 1 else ""))
+    summary = f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else "")
+    result.agent_configs.append(summary)
+
+    if isinstance(mode, str) and mode in _BYPASS_MODES:
+        ln, snip = _line_of_pattern(text, re.escape(mode))
+        result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
+    for key in _BYPASS_BOOL_KEYS:
+        if data.get(key) is True or perms.get(key) is True:
+            ln, snip = _line_of_pattern(text, rf'"{re.escape(key)}"')
             result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
-        for key in _BYPASS_BOOL_KEYS:
-            if data.get(key) is True or perms.get(key) is True:
-                ln, snip = _line_of_pattern(text, rf'"{re.escape(key)}"')
+    if not deny:
+        for entry in allow:
+            if isinstance(entry, str) and entry.strip() in _WILDCARD_ALLOW:
+                ln, snip = _line_of_pattern(text, re.escape(entry.strip()))
                 result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
-        if not deny:
-            for entry in allow:
-                if isinstance(entry, str) and entry.strip() in _WILDCARD_ALLOW:
-                    ln, snip = _line_of_pattern(text, re.escape(entry.strip()))
-                    result.permission_modes.append(Location(path=path, line=ln, snippet=snip))
-                    break
+                break
 
-    for path in files.paths({"toml"}):
-        if is_test_path(path):
-            continue
-        norm = path.replace("\\", "/")
-        text = files.text(path)
-        ap = _TOML_APPROVAL.search(text)
-        sm = _TOML_SANDBOX.search(text)
-        is_codex = norm.endswith(".codex/config.toml") or norm.endswith("/codex.toml") or norm == "codex.toml"
-        if not (is_codex or ap or sm):
-            continue
-        parts = []
-        if ap:
-            parts.append(f"approval_policy={ap.group(1)}")
-        if sm:
-            parts.append(f"sandbox_mode={sm.group(1)}")
-        tool = "codex" if is_codex else "coding-agent"
-        result.agent_configs.append(f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else ""))
-        if ap and ap.group(1) == "never":
-            ln = text.count("\n", 0, ap.start()) + 1
-            result.permission_modes.append(Location(path=path, line=ln, snippet=ap.group(0).strip()[:200]))
-        if sm and sm.group(1) == "danger-full-access":
-            ln = text.count("\n", 0, sm.start()) + 1
-            result.permission_modes.append(Location(path=path, line=ln, snippet=sm.group(0).strip()[:200]))
+
+def _toml_config(path: str, text: str, result: AgentResult) -> None:
+    norm = path.replace("\\", "/")
+    ap = _TOML_APPROVAL.search(text)
+    sm = _TOML_SANDBOX.search(text)
+    is_codex = norm.endswith(".codex/config.toml") or norm.endswith("/codex.toml") or norm == "codex.toml"
+    if not (is_codex or ap or sm):
+        return
+    parts = []
+    if ap:
+        parts.append(f"approval_policy={ap.group(1)}")
+    if sm:
+        parts.append(f"sandbox_mode={sm.group(1)}")
+    tool = "codex" if is_codex else "coding-agent"
+    result.agent_configs.append(f"{tool}: {path}" + (f" ({', '.join(parts)})" if parts else ""))
+    if ap and ap.group(1) == "never":
+        ln = text.count("\n", 0, ap.start()) + 1
+        result.permission_modes.append(Location(path=path, line=ln, snippet=ap.group(0).strip()[:200]))
+    if sm and sm.group(1) == "danger-full-access":
+        ln = text.count("\n", 0, sm.start()) + 1
+        result.permission_modes.append(Location(path=path, line=ln, snippet=sm.group(0).strip()[:200]))
 
 
 # ---------------------------------------------------------------------------
