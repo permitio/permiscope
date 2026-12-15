@@ -18,8 +18,8 @@ from ..model import Finding
 from . import RuleMeta, ScanContext, rule
 from .common import (
     CONFIG_LANGS, JS, PY, REQUEST_KINDS, TOOL_KINDS, first_between, found_between, imports, is_const, js_args, js_files,
-    js_function_name, js_scopes, jsonwebtoken_call, last_named, named_between, names, openers, option_present, py_function_at,
-    py_jwt_callee, py_modules,
+    js_function_name, js_names, js_scopes, js_set_elsewhere, jsonwebtoken_call, last_named, named_between, names, openers,
+    option_present, py_function_at, py_jwt_callee, py_modules,
 )
 
 
@@ -338,6 +338,8 @@ class _Issue:
     ttl_how: str = ""
     never: bool = False
     no_exp: bool = False
+    exp_unknown: bool = False  # nothing here sets an expiry, but code that was not followed may
+    encrypted: bool = False
     note: str = ""
 
 
@@ -432,9 +434,76 @@ def _js_exp_from_payload(ctx: ScanContext, f: Any, payload_exp: Optional[str]) -
 _JOSE_SIGN, _JOSE_EXPIRY = re.compile(r"\.sign\("), re.compile(r"\.\s*setExpirationTime\s*\(")
 
 
+_PLUGIN_TTL = {"nestjs": _NEST_MODULE_TTL, "fastify": re.compile(r"\bsign\s*:\s*\{[^{}]*?\bexpiresIn\s*:\s*([^,}\n]+)")}
+_PLUGIN_SIGN_KEY = {"nestjs": "signOptions", "fastify": "sign"}
+_REGISTERS = {"nestjs": re.compile(r"\bJwtModule\s*\.\s*register(?:Async)?\s*\("), "fastify": re.compile(r"\.\s*register\s*\(")}
+_FASTIFY_PLUGIN = re.compile(r"""(?:require|import)\s*\(\s*['"](?:@fastify/jwt|fastify-jwt)['"]""")
+_RETURNED_OBJECT = re.compile(r"=>\s*\(\s*(\{)|\breturn\s*(\{)")
+
+
+def _registered_options(ctx: ScanContext, lib: str) -> Iterator[Optional[str]]:
+    """The options object each registration of the JWT plugin gets; None when it is built elsewhere."""
+    for f in js_files(ctx):
+        plugin = js_names(f, "@fastify/jwt", "fastify-jwt")[0] if lib == "fastify" else set()
+        for _, o, c in lexer.iter_calls(f.skel, _REGISTERS[lib]):
+            args = js_args(f, o, c)
+            if lib == "fastify":
+                if not args or not (args[0].strip() in plugin or _FASTIFY_PLUGIN.search(args[0])):
+                    continue
+                args = args[1:]
+            options = args[0].strip() if args else ""
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", options):
+                options = _js_local_object(f, (0, len(f.code)), options) or ""
+            factory = re.search(r"\buseFactory\b", options)
+            if factory or re.search(r"\buse(?:Class|Existing)\b", options):
+                made = _RETURNED_OBJECT.search(options, factory.end()) if factory else None
+                at = max(made.start(1), made.start(2)) if made else -1
+                options = options[at:lexer.find_matching(lexer.skeleton_js(options), at) + 1] if at >= 0 else ""
+            yield options if _js_object(options) is not None else None
+
+
+def _plugin_expiry(ctx: ScanContext, lib: str) -> Tuple[Optional[bool], Optional[float], str]:
+    """``(sets an expiry, lifetime, how)`` of the options NestJS or Fastify sign every token with. The first is None when
+    the options were not found or are built elsewhere."""
+    key = f"token-plugin-expiry:{lib}"
+    if key not in ctx.cache:
+        found: Tuple[Optional[bool], Optional[float], str] = (None, None, "")
+        for f in js_files(ctx):
+            m = _PLUGIN_TTL[lib].search(f.code) if lib == "nestjs" or "fastify" in f.code else None
+            if m:
+                found = (True, *_js_seconds(_js_values(ctx, f, m.group(1)), bare=0.001, numbers=1.0))
+                break
+        else:
+            registered = list(_registered_options(ctx, lib))
+            plain = []
+            for options in registered:
+                sign = _js_prop(options, _PLUGIN_SIGN_KEY[lib]) if options is not None else None
+                plain.append(options is not None and "..." not in options and (sign is None or _js_object(sign) is not None))
+            if any(o is not None and re.search(r"\bexpiresIn\b", o) for o in registered):
+                found = (True, None, "")
+            elif plain and all(plain):
+                found = (False, None, "")
+        ctx.cache[key] = found
+    return ctx.cache[key]
+
+
+def _plugin_issue_expiry(ctx: ScanContext, f: Any, offset: int, args: List[str], options_at: int, issue: _Issue) -> None:
+    """The expiry of a NestJS, Fastify or Hono token whose call sets none: a default, a claim, or nothing."""
+    default: Optional[bool] = False  # Hono has no default
+    if issue.lib != "hono":
+        default, issue.ttl, issue.ttl_how = _plugin_expiry(ctx, issue.lib)
+    scope, payload = js_scopes(f, offset)[0], _unwrap_js(args[0])
+    parsed = _js_object(payload)
+    held = parsed[1] if parsed else [payload]
+    if default or any(k == "exp" for k, _ in issue.claims) or (held and found_between(_EXP_SET, f.code, *scope)):
+        return
+    followed = all(_js_local_object(f, scope, _unwrap_js(name)) is not None for name in held)
+    issue.exp_unknown = default is None or not followed or js_set_elsewhere(f, offset, args, options_at)
+    issue.no_exp = not issue.exp_unknown
+
+
 def _js_issues(ctx: ScanContext) -> List[_Issue]:
     out: List[_Issue] = []
-    nest_default: Optional[Tuple[Optional[float], str]] = None
     for f in js_files(ctx):
         uses_jsonwebtoken = imports(f, "jsonwebtoken")
         calls: List[Tuple[str, Any, int, int, int]] = []
@@ -468,16 +537,9 @@ def _js_issues(ctx: ScanContext) -> List[_Issue]:
                 issue.ttl, issue.ttl_how = _js_seconds(_js_values(ctx, f, expires), bare=0.001, numbers=1.0)
             elif payload_exp is not None:
                 issue.ttl, issue.ttl_how = _js_exp_from_payload(ctx, f, payload_exp)
-            elif lib == "nestjs":
-                if nest_default is None:
-                    nest_default = (None, "")
-                    for g in js_files(ctx):
-                        mm = _NEST_MODULE_TTL.search(g.code)
-                        if mm:
-                            nest_default = _js_seconds(_js_values(ctx, g, mm.group(1)), bare=0.001, numbers=1.0)
-                            break
-                issue.ttl, issue.ttl_how = nest_default
-            elif lib == "jsonwebtoken" and not option_present(f, args, 2, "expiresIn"):
+            elif lib != "jsonwebtoken":
+                _plugin_issue_expiry(ctx, f, m.start(), args, opt_idx, issue)
+            elif not option_present(f, args, 2, "expiresIn"):
                 issue.no_exp = not (re.fullmatch(r"\s*[\w$]+\s*", args[0]) and found_between(_EXP_SET, f.code, *scope))
             out.append(issue)
         if imports(f, "jose"):
@@ -530,6 +592,8 @@ def _nextauth_issues(ctx: ScanContext, f: Any) -> List[_Issue]:
     else:
         issue.ttl, issue.ttl_how = 30 * _DAY, "default"
         issue.note = "NextAuth's default `session.maxAge`"
+    # Auth.js encrypts its session token; a project that replaces `jwt.encode` usually signs a readable one.
+    issue.encrypted = re.search(r"\bjwt\s*:\s*\{(?:[^{}]|\{[^{}]*\})*?\bencode\b", f.code) is None
     for cm in _NEXTAUTH_CLAIM.finditer(f.code):
         issue.claims.append((cm.group(1) or cm.group(2), cm.group(3).strip()))
     for rm in re.finditer(r"return\s*(\{)\s*\.\.\.\s*token\s*,", f.skel):
@@ -971,12 +1035,8 @@ def _max_ttl(ctx: ScanContext) -> Tuple[Optional[float], bool]:
     return (max(ttls) if ttls else None), never
 
 
-def _expiry_phrase(ttl: Optional[float], never: bool) -> str:
-    if never:
-        return "never expires"
-    if ttl is not None:
-        return f"expires (up to {_human(ttl)})"
-    return "expires"
+def _expiry_phrase(ttl: Optional[float]) -> str:
+    return f"expires (up to {_human(ttl)})" if ttl is not None else "expires"
 
 
 # ---------------------------------------------------------------------------
@@ -1130,14 +1190,14 @@ def _token_001(ctx: ScanContext) -> Iterator[Finding]:
         if not many and not (one and long_lived):
             continue
         carried = names(many + one)
-        expiry = ("never expires" if issue.never or issue.no_exp else
-                  f"expires in {_human(issue.ttl)}" if issue.ttl is not None else "expires")
+        until = ("indefinitely, because the token never expires" if issue.never or issue.no_exp else
+                 f"until the token expires in {_human(issue.ttl)}" if issue.ttl is not None else "until the token expires")
         parts = [f"This token carries {carried}. Those values are copied in when the token is issued, so a removed "
-                 f"role, a revoked permission, or an offboarded user keeps that access until the token {expiry}."]
+                 f"role, a revoked permission, or an offboarded user keeps that access {until}."]
         if many:
             parts.append("Every role, group, or permission a user gains makes every token and request bigger (browsers "
-                         "drop cookies over 4 KB and many servers reject headers over 8 KB), and anyone holding the "
-                         "token can read your authorization model.")
+                         "drop cookies over 4 KB and many servers reject headers over 8 KB)"
+                         + ("." if issue.encrypted else ", and anyone holding the token can read your authorization model."))
         if issue.note:
             parts.append(issue.note + ".")
         severe = bool(many) and (issue.never or issue.no_exp or (issue.ttl is not None and issue.ttl > _DAY))
@@ -1457,11 +1517,11 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
         if not _CLEARS_COOKIE.search(code) or _SERVER_LOGOUT.search(code):
             continue
         what = "signed token" if bearer else "session"
+        lasts = "never expires" if never else f"stays valid until it {_expiry_phrase(ttl)}"
         yield ctx.finding(
             M005, path, line,
-            f"Logout only deletes the cookie. The {what} itself stays valid until it "
-            f"{_expiry_phrase(ttl, never)}, so a copy taken before logout (from another device, a log, or an attacker) "
-            "keeps working.",
+            f"Logout only deletes the cookie. The {what} itself {lasts}, so a copy taken before logout (from another device, a "
+            "log, or an attacker) keeps working.",
             confidence="medium", severity="medium" if long_lived else None,
             evidence=["logout clears the cookie with no server-side invalidation"],
         )
@@ -1480,15 +1540,15 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
         message = (
             f"Self-contained tokens are issued here{others} with no per-token revocation (no token version, "
             "deny-list, or session store). Requests re-check account status (so deleting or disabling an account "
-            f"ends its tokens), but logout, a password reset, or a leaked token cannot be revoked before it "
-            f"{_expiry_phrase(ttl, never)}."
+            "ends its tokens), but after logout, a password reset, or a leak, nothing can revoke a token "
+            + ("that never expires." if never else f"before it {_expiry_phrase(ttl)}.")
         )
         evidence.append("per-request account status lookup observed (mitigates deactivation, not logout or token theft)")
     else:
         message = (
             f"Self-contained tokens are issued here{others} but nothing in the code can revoke one: no token version, "
-            f"deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token before "
-            f"it {_expiry_phrase(ttl, never)}."
+            "deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token "
+            + ("that never expires." if never else f"before it {_expiry_phrase(ttl)}.")
         )
     yield ctx.finding(
         M005, first.path, first.line,
@@ -1626,7 +1686,8 @@ def _token_006(ctx: ScanContext) -> Iterator[Finding]:
         return
     ttl, never = _max_ttl(ctx)
     tenant_claims = any(_TENANT_CLAIM.match(_claim_key(k)) for i in bearer for k, _ in i.claims)
-    until = (f"until their token {_expiry_phrase(ttl, never)}" if bearer else "until their session expires")
+    until = ("until their session expires" if not bearer else "indefinitely, because their token never expires" if never else
+             f"until their token {_expiry_phrase(ttl)}")
     shown = 0
     for path, line, kind, code in sites:
         if _REVOKES.search(code):
@@ -1707,6 +1768,8 @@ _ENTRA = re.compile(r"login\.microsoftonline\.com|@azure/msal|\bmsal\b|passport-
                     r"PublicClientApplication|\bsts\.windows\.net\b")
 _GROUPS_READ = re.compile(r"\b(?:claims|idTokenClaims|tokenClaims|payload|decoded|profile|account|token|user|jwt|idToken|id_token|"
                           r"info|principal)\s*(?:[?!]?\.\s*groups\b|\[\s*['\"]groups['\"]\s*\])|\.\s*get\s*\(\s*['\"]groups['\"]")
+# `request.user.groups.filter(...)`: Django's relation to the app's own groups. In JavaScript `.filter(` reads the claim's array.
+_DJANGO_GROUPS = re.compile(r"\s*\.\s*(?:filter|exclude|all|values|values_list|exists|first|order_by|add|remove|set|clear)\s*\(")
 _OVERAGE = re.compile(r"_claim_names|_claim_sources|\bhasgroups\b|\boverage\b|getMemberGroups|checkMemberGroups|getMemberObjects|"
                       r"transitiveMemberOf|/memberOf\b|groupMembershipClaims")
 
@@ -1714,6 +1777,7 @@ _OVERAGE = re.compile(r"_claim_names|_claim_sources|\bhasgroups\b|\boverage\b|ge
 @rule(M008)
 def _token_008(ctx: ScanContext) -> Iterator[Finding]:
     paths = ctx.paths(JS | PY | CONFIG_LANGS)
+    copied = any("django_auth_adfs" in ctx.code(p) for p in paths)
     if not any(_ENTRA.search(ctx.code(p)) for p in paths) and not any(
             "msal" in lib.name or "azure" in lib.name for lib in ctx.inventory.libraries):
         return
@@ -1721,13 +1785,17 @@ def _token_008(ctx: ScanContext) -> Iterator[Finding]:
         return
     shown = 0
     for path, line, m in ctx.grep(_GROUPS_READ, JS | PY):
+        local = path in ctx.py_modules and m.group(0).endswith("groups") and _DJANGO_GROUPS.match(ctx.code(path), m.end()) is not None
+        if local and not copied:
+            continue
         yield ctx.finding(
             M008, path, line,
             "Group membership is read from the token's `groups` claim. Microsoft Entra ID leaves that claim out when a "
             "user is in more than 200 groups (150 in SAML tokens, 6 in implicit-flow tokens) and sends an overage "
             "pointer instead, so for those users this check sees no groups: they are denied, or allowed if a missing "
             "claim is treated as unrestricted.",
-            confidence="high",
+            confidence="medium" if local else "high",
+            assumptions=["Assumes django_auth_adfs fills these Django groups from the claim at sign-in."] if local else (),
         )
         shown += 1
         if shown >= 5:

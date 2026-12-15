@@ -513,6 +513,10 @@ class AuthzRules(unittest.TestCase):
                          "  try { allowed = await permit.check(u, 'read', r); } catch (e) { log(e); }\n  return allowed;\n}\n"),
             "src/c.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch(() => true);\n",
             "src/d.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch((e) => { return true; });\n",
+            "src/g.ts": ("export function requireAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n"
+                         "  catch (e) { req.isAuth = false; next(); }\n}\n"),
+            "src/h.ts": ("export function isAuth(req, res, next) {\n  req.isAuth = false;\n"
+                         "  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n  catch (e) { next(); }\n}\n"),
             "app/e.py": ("def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
                          "    except Exception:\n        log()\n    return allowed\n"),
             "app/f.py": ("def has_access(user, doc):\n    try:\n        allowed = policy.check(user, doc)\n"
@@ -535,6 +539,8 @@ class AuthzRules(unittest.TestCase):
                          "export const load = (p) => fetchAll(p).catch(() => true);\n"),
             "src/e.ts": ("export function authenticate(req, res, next) {\n  try { req.user = jwt.verify(req.token, KEY); next(); }\n"
                          "  catch (e) { req.user = null; next(); }\n}\n"),
+            "src/g.ts": ("export function isAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; }\n"
+                         "  catch (e) { req.isAuth = false; return next(); }\n  req.isAuth = true;\n  next();\n}\n"),
             "app/f.py": ("def is_token_revoked(t):\n    try:\n        return store.check(t)\n    except Exception:\n        return True\n"
                          "def is_session_expired(t):\n    try:\n        return t.exp < now()\n    except KeyError:\n        return True\n"
                          "def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
@@ -570,6 +576,40 @@ class AuthzRules(unittest.TestCase):
             with self.subTest(query):
                 self.assertEqual(1, len(me(query)))
         self.assertEqual([], me("User.findById(req.user.id)", "res.json(toPublicUser(user));"))
+
+    def _exposed(self, *statements):
+        body = "".join(f"  {s}\n" for s in statements)
+        return hits(self._scan(express(f"app.get('/api/me', async (req, res) => {{\n{body}}});\n")), "PSC-AUTHZ-008")
+
+    def test_a_user_record_sent_inside_an_object(self):
+        read = "const user = await prisma.user.findUnique({ where: { id: req.user.id } });"
+        for send, reported in (("res.json(user);", True), ("res.json({ user });", True), ("res.json({ user, ok: true });", True),
+                               ("res.status(200).json({ user });", True), ("res.json({ ok: true, user });", True),
+                               ("res.json({ user: user });", True), ("return Response.json({ user });", True),
+                               ("res.json({ user: publicView(user) });", False), ("res.json({ user: { id: user.id } });", False),
+                               ("res.json({ userId });", False), ("res.json({ user: user.name });", False)):
+            with self.subTest(send=send):
+                self.assertEqual(reported, bool(self._exposed(read, send)))
+
+    def test_a_password_removed_before_the_response_is_not_claimed(self):
+        mongoose = "const user = await User.findById(req.user.id);"
+        lean, prisma = "const user = await User.findById(req.user.id).lean();", "const user = await prisma.user.findUnique({ where: { id } });"
+        for statements, removed in (
+            ((mongoose, "user.password = undefined;", "res.json(user);"), True),
+            ((prisma, "delete user.passwordHash;", "res.json({ user });"), True),
+            ((lean, "delete user.password;", "res.json(user);"), True),
+            # `delete` does not take a field out of a Mongoose document's JSON.
+            ((mongoose, "delete user.password;", "res.json(user);"), False),
+            ((mongoose, "if (hide) user.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "if (hide) {", "user.password = undefined;", "}", "res.json(user);"), False),
+            ((mongoose, "other.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "user.nickname = undefined;", "res.json(user);"), False),
+            ((mongoose, "res.json(user);", "user.password = undefined;"), False),
+        ):
+            with self.subTest(statements=statements):
+                found = self._exposed(*statements)
+                self.assertEqual(["low" if removed else "medium"], [f.confidence for f in found])
+                self.assertEqual(not removed, "so password hashes" in found[0].message)
 
     def test_cached_permission_sets_and_render_checks_are_fine(self):
         cached = {"src/perms.ts": "export async function permissionsFor(user) {\n  const key = `permissions:${user.id}`;\n"
@@ -621,6 +661,44 @@ class AuthzRules(unittest.TestCase):
             });
             """))
         self.assertEqual([], hits(result, "PSC-AUTHZ-004"))
+
+    def test_a_body_replaced_by_its_parsed_form_is_not_raw(self):
+        def found(files):
+            return [(f.confidence, bool(f.assumptions)) for f in hits(self._scan(files), "PSC-AUTHZ-004")]
+
+        schema = "const postSchema = z.object({ title: z.string() });\n"
+        route = "app.post('/api/posts', validate(postSchema), async (req, res) => {\n  await prisma.post.create({ data: req.body });\n});\n"
+        zod = "const r = schema.safeParse(req.body); if (!r.success) return res.status(400).end(); {}"
+        for body, expected in (
+            (zod.format("req.body = r.data; next();"), []),
+            ("req.body = schema.parse(req.body); next();", []),
+            ("req.body = await schema.parseAsync(req.body); next();", []),
+            ("const { error, value } = schema.validate(req.body); if (error) return next(error); req.body = value; next();", []),
+            ("const parsed = schema.parse({ body: req.body, query: req.query }); req.body = parsed.body; next();", []),
+            ("req.body = await schema.validate(req.body, { stripUnknown: true }); next();", []),
+            # Checked, but the raw body goes on to the handler.
+            (zod.format("next();"), [("high", False)]),
+            ("schema.parse(req.body); next();", [("high", False)]),
+            ("req.body = JSON.parse(req.body); next();", [("high", False)]),
+            ("req.body = await schema.validate(req.body); next();", [("high", False)]),
+            ("const { value } = schema.validate(req.body, { allowUnknown: true }); req.body = value; next();", [("high", False)]),
+        ):
+            mw = f"const validate = (schema) => async (req, res, next) => {{ {body} }};\n"
+            with self.subTest(body=body):
+                self.assertEqual(expected, found(express(schema + mw + route)))
+        replaces = "validate = (schema) => (req, res, next) => { req.body = schema.parse(req.body); next(); };\n"
+        imported = express("import { validate } from './validate';\n" + schema + route)
+        self.assertEqual([], found({**imported, "src/validate.ts": "export const " + replaces}))
+        for loose in ("z.object({ title: z.string() }).passthrough()", "z.looseObject({ title: z.string() })", "z.any()"):
+            with self.subTest(schema=loose):
+                self.assertEqual([("high", False)], found(express(f"const postSchema = {loose};\nconst {replaces}{route}")))
+        self.assertEqual([("low", True)], found(express(f"const {replaces}{route}")), "the schema was not found")
+        inline = ("app.post('/api/posts', async (req, res) => {\n  req.body = postSchema.parse(req.body);\n"
+                  "  await prisma.post.create({ data: req.body });\n});\n")
+        self.assertEqual([], found(express(schema + inline)))
+        raw = "  app.post('/api/drafts', async (req, res) => {\n    await prisma.post.create({ data: req.body });\n  });\n"
+        both = express(f"{schema}module.exports = (app) => {{\n{inline}{raw}}};\n")
+        self.assertEqual([("high", False)], found(both), "another route's parse says nothing about this one")
 
     def test_tenant_from_request_with_membership_middleware_negative(self):
         result = self._scan(express("""
@@ -1181,6 +1259,258 @@ class AuthzRules(unittest.TestCase):
                 """,
         })
         self.assertEqual([], hits(nest, "PSC-AUTHN-011"))
+
+
+class ControllerInAnotherFile(unittest.TestCase):
+    """A finding in a handler that the route file only names is reported where the handler is."""
+
+    ROUTES = ("const express = require('express');\nconst { remove } = require('./controller');\nconst app = express();\n"
+              "app.use((req, res, next) => { if (!req.user) return res.status(401).end(); next(); });\napp.delete('/notes/:id', remove);\n")
+    CONTROLLER = "\n" * 8 + "exports.remove = async (req, res) => {\n  %s\n  await prisma.note.delete({ where: { id: req.params.id } });\n  res.end();\n};\n"
+
+    def test_location_and_suppression(self):
+        for comment, status in (("// deletes the note", "open"), ("// permiscope-ignore PSC-AUTHZ-001 -- shared notes", "suppressed")):
+            with self.subTest(comment=comment):
+                found = hits(scan_files({"routes.js": self.ROUTES, "controller.js": self.CONTROLLER % comment}), "PSC-AUTHZ-001")
+                self.assertEqual([("controller.js", 11, status)], [(f.location.path, f.location.line, f.status) for f in found])
+                self.assertIn("prisma.note.delete", found[0].location.snippet)
+
+    def test_a_service_next_to_the_controller(self):
+        service = ("const drop = async (id) => {\n  await prisma.note.delete({ where: { id } });\n};\n"
+                   "exports.remove = async (req, res) => {\n  await drop(req.params.id);\n  res.end();\n};\n")
+        self.assertEqual([("controller.js", 2)], [(f.location.path, f.location.line) for f in hits(scan_files({"routes.js": self.ROUTES, "controller.js": service}), "PSC-AUTHZ-001")])
+
+    def test_a_handler_that_a_route_file_passes_on(self):
+        files = {"app/api/notes/[id]/route.ts": "export { DELETE } from '@/lib/handler';\n",
+                 "lib/handler.ts": "\n\nexport async function DELETE(req, { params }) {\n  await prisma.note.delete({ where: { id: params.id } });\n}\n"}
+        self.assertEqual([("lib/handler.ts", 4)], [(f.location.path, f.location.line) for f in hits(scan_files(files), "PSC-AUTHZ-001")])
+
+
+class ChecksThatCount(unittest.TestCase):
+    """Role and tenant checks that the rules on roles and object access must see, next to similar code that they must not."""
+
+    def found(self, rule, files):
+        return [f.entrypoint for f in hits(scan_files(files), rule)]
+
+    def test_a_role_in_a_list(self):
+        route = ("const app = require('express')();\napp.use(requireAuth);\napp.delete('/admin/users/:id', async (req, res) => {\n  if (!['admin', 'owner'].includes(%s)) return res.status(403).end();\n"
+                 "  await prisma.user.delete({ where: { id: req.params.id } });\n  res.end();\n});\n")
+        self.assertEqual([], self.found("PSC-AUTHZ-003", {"app.js": route % "req.user.role"}))
+        self.assertEqual(["DELETE /admin/users/:id"], self.found("PSC-AUTHZ-003", {"app.js": route % "req.body.role"}))
+
+    def test_the_tenant_of_the_caller(self):
+        route = ("from fastapi import APIRouter, Depends, HTTPException\nrouter = APIRouter()\n\n@router.get('/orgs/{org_id}/invoices')\ndef invoices(org_id: str, user=Depends(get_current_user), db=Depends(get_db)):\n"
+                 "    if %s:\n        raise HTTPException(403)\n    return db.query(Invoice).filter(Invoice.org_id == org_id).all()\n")
+        for condition in ("org_id != user.org_id", "user.org_id != org_id", "org_id not in user.org_ids"):
+            with self.subTest(condition=condition):
+                self.assertEqual([], self.found("PSC-AUTHZ-005", {"main.py": route % condition}))
+        for condition in ("user.org_id is None", "user.org_id == 'acme'", "org_id not in ALLOWED"):
+            with self.subTest(condition=condition):
+                self.assertEqual(["GET /orgs/{org_id}/invoices"], self.found("PSC-AUTHZ-005", {"main.py": route % condition}))
+
+    def test_a_nest_handler_without_a_role(self):
+        guard = ("@Injectable()\nexport class RolesGuard implements CanActivate {\n  canActivate(context) {\n    const roles = this.reflector.get('roles', context.getHandler());\n    if (!roles) return true;\n"
+                 "    return roles.includes(context.switchToHttp().getRequest().user.role);\n  }\n}\n")
+        controller = ("import { RolesGuard } from './roles.guard';\n@UseGuards(AuthGuard('jwt'), RolesGuard)\n@Controller('admin/users')\nexport class Users {\n  %s@Post(':id/ban')\n"
+                      "  ban(@Param('id') id: string) { return prisma.user.update({ where: { id }, data: { banned: true } }); }\n}\n")
+        for declared, expected in (("", ["POST /admin/users/:id/ban"]), ("@Roles('admin') ", [])):
+            self.assertEqual(expected, self.found("PSC-AUTHZ-003", {"src/roles.guard.ts": guard, "src/users.controller.ts": controller % declared}))
+
+
+class PythonIdentityAndHelpers(unittest.TestCase):
+    """Who the caller is, and checks that a Python helper makes."""
+
+    JWT_APP = (
+        "from flask import Flask, abort\nfrom flask_jwt_extended import get_current_user, get_jwt, get_jwt_identity, jwt_required\n"
+        "app = Flask(__name__)\n@app.delete('/orders/<int:order_id>')\n@jwt_required()\ndef remove(order_id):\n{body}\n    db.session.delete(order)\n    return '', 204\n")
+
+    def flask_jwt(self, body):
+        result = scan_files({"app.py": self.JWT_APP.format(body=textwrap.indent(body, "    "))})
+        return len(hits(result, "PSC-AUTHZ-001"))
+
+    def test_flask_jwt_extended_identity(self):
+        compare = "order = Order.query.get_or_404(order_id)\nif order.{field} != {caller}:\n    abort(403)"
+        for body in (
+                "user_id = get_jwt_identity()\norder = Order.query.filter_by(id=order_id, user_id=user_id).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_jwt_identity()).first_or_404()",
+                "order = Order.query.filter_by(id=order_id, user_id=get_current_user().id).first_or_404()",
+                compare.format(field="user_id", caller="get_jwt_identity()"), compare.format(field="user_id", caller="get_jwt()['sub']"),
+                "claims = get_jwt()\n" + compare.format(field="tenant_id", caller="claims['tenant_id']")):
+            with self.subTest(body=body):
+                self.assertEqual(0, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_without_a_check(self):
+        for body in ("order = Order.query.get_or_404(order_id)", "log(get_jwt_identity())\norder = Order.query.get_or_404(order_id)",
+                     "order = Order.query.filter_by(id=order_id, region=get_jwt()['region']).first_or_404()"):
+            with self.subTest(body=body):
+                self.assertEqual(1, self.flask_jwt(body))
+
+    def test_flask_jwt_extended_list(self):
+        app = self.JWT_APP.split("@app.delete")[0] + "@app.get('/orders')\n@jwt_required()\ndef mine():\n    return Order.query{query}.all()\n"
+        self.assertEqual([], hits(scan_files({"app.py": app.format(query=".filter_by(user_id=get_jwt_identity())")}), "PSC-AUTHZ-002"))
+        self.assertEqual(1, len(hits(scan_files({"app.py": app.format(query="")}), "PSC-AUTHZ-002")))
+
+    API = (
+        "from fastapi import FastAPI, Depends, HTTPException\nfrom fastapi.security import HTTPBearer\nfrom db import get_db, Order\nimport jwt\n"
+        "app = FastAPI()\nbearer = HTTPBearer()\ndef get_current_user(cred=Depends(bearer)):\n    return jwt.decode(cred.credentials, KEY, algorithms=['HS256'], audience='a')\n"
+        "{helper}\n@app.delete('/orders/{{order_id}}')\ndef remove(order_id: int, user=Depends(get_current_user), db=Depends(get_db)):\n"
+        "    order = db.get(Order, order_id)\n{body}\n    db.delete(order)\n    return order\n")
+
+    def helper(self, helper, body):
+        result = scan_files({"main.py": self.API.format(helper=textwrap.dedent(helper).strip(), body=textwrap.indent(textwrap.dedent(body).strip(), "    "))})
+        return result.entrypoints[0].authz, len(hits(result, "PSC-AUTHZ-001"))
+
+    RAISES = "def {name}(order, user):\n    if order.owner_id != user.id:\n        raise HTTPException(status_code=403)"
+    ANSWERS = "def is_mine(order, user):\n    return order.owner_id == user.id"
+    BRANCHES = "def is_mine(order, user):\n    if order.owner_id != user.id:\n        return False\n    return True"
+
+    def test_a_helper_that_is_given_the_record(self):
+        for name in ("ensure_owner", "check_order_access", "guard_it"):
+            with self.subTest(name=name):
+                self.assertEqual(("resource", 0), self.helper(self.RAISES.format(name=name), f"{name}(order, user)"))
+        busy = "\n".join(f"def step{i}(order):\n    return order.total" for i in range(8)) + "\n" + self.RAISES.format(name="ensure_owner")
+        self.assertEqual(("resource", 0), self.helper(busy, "\n".join(f"step{i}(order)" for i in range(8)) + "\nensure_owner(order, user)"))
+
+    def test_a_helper_that_only_uses_the_record(self):
+        for helper, body in (
+                ("def serialize(order, user):\n    return {'id': order.id, 'viewer': user.id}", "serialize(order, user)"),
+                ("def log_access(order, user):\n    if order.owner_id != user.id:\n        logger.warning('other user')", "log_access(order, user)"),
+                ("def lines(db, order):\n    return db.query(Line).filter(Line.order_id == order.id).all()", "lines(db, order)")):
+            with self.subTest(helper=helper):
+                self.assertEqual(("none", 1), self.helper(helper, body))
+
+    def test_the_answer_of_a_helper_is_used(self):
+        refuse = "    raise HTTPException(403)"
+        for answer in (self.ANSWERS, self.BRANCHES):
+            for body in (
+                    "if not is_mine(order, user):\n" + refuse, "mine = is_mine(order, user)\nif not mine:\n" + refuse,
+                    "allowed = is_mine(order, user) or user.is_admin\nif not allowed:\n" + refuse, "assert is_mine(order, user)",
+                    "if not (mine := is_mine(order, user)):\n" + refuse, "require(is_mine(order, user))"):
+                with self.subTest(answer=answer, body=body):
+                    self.assertEqual(("resource", 0), self.helper(answer, body))
+
+    def test_the_answer_of_a_helper_is_ignored(self):
+        for answer in (self.ANSWERS, self.BRANCHES):
+            for body in ("is_mine(order, user)", "mine = is_mine(order, user)\nprint(mine)", "logger.info('mine: %s', is_mine(order, user))",
+                         "mine = is_mine(order, user)\nlabel = f'{mine}'\nlogger.info(label)", "mine = is_mine(order, user)\nif order.total > 5:\n    print('big')"):
+                with self.subTest(answer=answer, body=body):
+                    self.assertEqual(("none", 1), self.helper(answer, body))
+
+
+class LifecycleStateIsNotVisibility(unittest.TestCase):
+    """A record that is active is not thereby public."""
+
+    def node(self, query, guard=""):
+        return hits(scan_files({"package.json": '{"dependencies": {"express": "4.21.0"}}', "app.js": f"""
+            const app = require('express')();
+            app.get('/api/accounts/:id', async (req, res) => {{
+              const account = await prisma.account.{query};
+              {guard}
+              res.json(account);
+            }});
+            """}), "PSC-AUTHZ-001")
+
+    def test_active_records_are_still_reported(self):
+        by_id = "findUnique({ where: { id: req.params.id } })"
+        for query, guard in (
+            (by_id, "if (!account || account.status !== 'active') return res.status(404).end();"),
+            (by_id, "if (account.state === 'live') return res.json(account);"),
+            ("findFirst({ where: { id: req.params.id, status: 'active' } })", ""),
+        ):
+            self.assertEqual(["high"], [f.confidence for f in self.node(query, guard)], (query, guard))
+        python = scan_files({"app.py": textwrap.dedent("""
+            from fastapi import FastAPI, HTTPException
+            app = FastAPI()
+            @app.get("/accounts/{account_id}")
+            def read(account_id: int):
+                account = db.query(Account).filter(Account.id == account_id).first()
+                if account is None or account.status != "active":
+                    raise HTTPException(404)
+                return account
+            """)})
+        self.assertEqual(1, len(hits(python, "PSC-AUTHZ-001")))
+
+    def test_published_records_are_not(self):
+        by_id = "findUnique({ where: { id: req.params.id } })"
+        self.assertEqual([], self.node(by_id, "if (!account || account.status !== 'published') return res.status(404).end();"))
+        self.assertEqual([], self.node("findFirst({ where: { id: req.params.id, visibility: 'public' } })"))
+
+
+class WritableUserSerializer(unittest.TestCase):
+    """``fields = "__all__"`` on the user model lets clients set ``is_superuser`` when the viewset accepts writes."""
+
+    def scan(self, view="", meta="", base="ModelViewSet", perms="IsAuthenticated", fields="", user="User = get_user_model()"):
+        return hits(scan_files({
+            "requirements.txt": "django\ndjangorestframework\n",
+            "app/views.py": f"""
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+from rest_framework import serializers, viewsets
+from rest_framework.permissions import IsAuthenticated
+{user}
+class UserSerializer(serializers.ModelSerializer):
+    {fields or 'pass'}
+    class Meta:
+        model = User
+        fields = "__all__"
+        {meta}
+class UserViewSet(viewsets.{base}):
+    serializer_class = UserSerializer
+    permission_classes = [{perms}]
+    {view}
+    def get_queryset(self):
+        return User.objects.filter(pk=self.request.user.pk)
+""",
+            "app/urls.py": "from rest_framework.routers import DefaultRouter\nfrom .views import UserViewSet\n"
+                           "router = DefaultRouter()\nrouter.register('users', UserViewSet, basename='users')\nurlpatterns = router.urls\n",
+        }), "PSC-AUTHZ-004")
+
+    def test_writable(self):
+        for case in ({}, {"meta": "read_only_fields = ['id']"}, {"meta": "read_only_fields = ['is_superuser', 'is_staff']"},
+                     {"user": "class User(AbstractUser):\n    pass"}):
+            found = self.scan(**case)
+            self.assertEqual([("high", "high")], [(f.severity, f.confidence) for f in found], case)
+            self.assertIn("class UserViewSet", found[0].location.snippet)
+        self.assertNotIn("is_superuser", self.scan(meta="read_only_fields = ['is_superuser', 'is_staff']")[0].message)
+
+    def test_not_writable(self):
+        columns = ("is_superuser", "is_staff", "groups", "user_permissions")
+        for case in ({"base": "ReadOnlyModelViewSet"}, {"meta": f"read_only_fields = {columns}"}, {"meta": "read_only_fields = SAFE"},
+                     {"view": "http_method_names = ['get', 'delete']"}, {"perms": "IsSuperUser"},
+                     {"meta": f"extra_kwargs = { {c: {'read_only': True} for c in columns} }"},
+                     {"user": "class User(models.Model):\n    email = models.EmailField()"}):
+            self.assertEqual([], self.scan(**case), case)
+
+
+class JavaScriptHelperAnswers(unittest.TestCase):
+    """A helper that compares the owner counts when the handler may act on its answer."""
+
+    HELPER = "const owns = (order, userId) => order.userId === userId;\n"
+
+    def found(self, body, helper=HELPER):
+        app = ("const app = require('express')();\napp.use(requireAuth);\n" + helper + "app.delete('/orders/:id', async (req, res) => {\n"
+               "  const order = await prisma.order.findUnique({ where: { id: req.params.id } });\n" + body +
+               "\n  await prisma.order.delete({ where: { id: order.id } });\n  res.end();\n});\n")
+        return len(hits(scan_files({"app.js": app}), "PSC-AUTHZ-001"))
+
+    def test_the_answer_is_used(self):
+        refuse = " return res.status(403).end();"
+        for body in ("  if (!owns(order, req.user.id))" + refuse, "  const mine = owns(order, req.user.id);\n  if (!mine)" + refuse,
+                     "  const mine = owns(order, req.user.id);\n  console.log(mine);\n  if (!mine)" + refuse,
+                     "  const allowed = owns(order, req.user.id) || req.user.isAdmin;\n  if (!allowed)" + refuse, "  assert(owns(order, req.user.id));"):
+            with self.subTest(body=body):
+                self.assertEqual(0, self.found(body))
+
+    def test_the_answer_is_only_logged(self):
+        for body in ("  owns(order, req.user.id);", "  console.log(owns(order, req.user.id));", "  const mine = owns(order, req.user.id);\n  console.log(mine);",
+                     "  const mine = owns(order, req.user.id);\n  logger.info('mine', { mine });", "  const mine = owns(order, req.user.id);"):
+            with self.subTest(body=body):
+                self.assertLess(0, self.found(body))
+
+    def test_a_block_body(self):
+        block = "const owns = (order, userId) => { return order.userId === userId; };\n"
+        self.assertEqual(0, self.found("  if (!owns(order, req.user.id)) return res.status(403).end();", block))
 
 
 if __name__ == "__main__":

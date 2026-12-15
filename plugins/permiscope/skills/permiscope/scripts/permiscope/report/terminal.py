@@ -50,6 +50,13 @@ def render(result: ScanResult, *, color: bool = False, verbose: bool = False,
     gap = next((p for p in result.posture if p.area == "coverage" and p.rating != "good"), None)
     if gap:
         lines.append(c(f"Coverage {gap.rating}: {gap.rationale}", "medium"))
+    failed = result.coverage.parse_errors + result.coverage.rule_errors
+    if failed:
+        what = "file or step" if len(failed) == 1 else "files or steps"
+        lines.append(c(f"{len(failed)} {what} could not be analyzed, so findings there may be missing:", "medium"))
+        lines += [f"  {e}" for e in (failed if verbose else failed[:5])]
+        if len(failed) > 5 and not verbose:
+            lines.append(f"  and {len(failed) - 5} more; -v lists them")
     lines.append("")
 
     if not shown:
@@ -90,7 +97,7 @@ def render(result: ScanResult, *, color: bool = False, verbose: bool = False,
     lines.append("")
     root = shlex.quote(result.root)
     lines.append(c("Next steps", "bold"))
-    lines.append(f"  · {command} explain <RULE_ID>    details, verification steps, and fix guidance")
+    lines.append(f"  · {command} explain <RULE_ID>    details, fix guidance, and suggested tests")
     lines.append(f"  · {command} scan {root} --format html -o .permiscope/report.html")
     lines.append(f"  · {command} scan {root} --format md -o .permiscope/report.md")
     lines.append(f"  · {command} scan {root} --format sarif -o permiscope.sarif")

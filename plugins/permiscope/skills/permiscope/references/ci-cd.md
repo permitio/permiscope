@@ -66,7 +66,7 @@ Build failures are limited to **verified security regressions** and **determinis
 - **The CLI gate is opt-in.** `--fail-on` defaults to `none`. The documented recipe, which is also the default of the GitHub Action and the pre-commit hook, is `--fail-on high --min-confidence high`.
 - **What the gate counts:** only `status=open` findings with severity ≥ `--fail-on` **and** confidence ≥ `--min-confidence`. For `diff`, it counts only `new_findings`.
 - **Tighten gradually.** Move to `--min-confidence medium` only after a few weeks of triage show that medium-confidence findings in this repo are mostly real.
-- **Probability filter (optional).** `--min-probability balanced` drops open findings below the calibrated cutoff before the gate and the report see them, on `scan`, `report`, `diff`, and `goldfish`, except critical and high vulnerabilities at high confidence that nothing argues against. It also takes a number (`0.5` or `50%`). On held-out judged real-world findings the balanced cutoff (`0.39`) kept 71.9% of real findings at 71.9% precision and hid over 80% of what the scan reports; on the example apps it kept 96.1% of the planted vulnerabilities. Use it to quiet a noisy PR check, and keep the unfiltered JSON as the artifact so nothing is lost.
+- **Probability filter (optional).** `--min-probability balanced` drops open findings below the calibrated cutoff before the gate and the report see them, on `scan`, `report`, `diff`, and `goldfish`, except critical and high vulnerabilities at high confidence that nothing argues against. It also takes a number (`0.5` or `50%`). The [benchmarks](https://permiscope.permit.io/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) show how many real findings the cutoff keeps and how much output it hides. Use it to quiet a noisy PR check, and keep the unfiltered JSON as the artifact so nothing is lost.
 - **Exit codes.** `1` means the gate failed. `2` (usage or config error) and `3` (internal error) are pipeline faults to fix. Never append `|| true` to a Permiscope command, because that hides 2 and 3 as well.
 
 **Baselines for brownfield adoption**
@@ -78,6 +78,7 @@ permiscope scan . --baseline .permiscope-baseline.json --fail-on high --min-conf
 
 - Baselined findings get `status=baseline`. They are still reported, but only new findings gate.
 - A scan with a baseline that doesn't exist exits `2`, so create the file before a pipeline passes it.
+- A fingerprint includes the file path, so renaming a file makes its baselined findings new to `scan --baseline`. Regenerate the baseline after a rename. `permiscope diff` recognizes renames that git reports.
 - Fingerprints hash the rule, path, normalized snippet, and entrypoint. They survive line shifts, but moving code to another file makes the finding look new. Project-wide findings hash the rule instead, and a secret's fingerprint includes a short digest of its value.
 - Burn the baseline down and track its size. Regenerate it only in a dedicated PR reviewed by the security owner, never in a PR that also introduces findings.
 
@@ -115,6 +116,7 @@ git diff -U0 "origin/$BASE_REF...HEAD" | grep -E '^\+.*permiscope-ignore' || tru
 - **Exit codes:** `0` ok, `1` gate failed, `2` usage or config error (including running `diff` outside a git repository), `3` internal error.
 - **Behaviour.** Output goes to stdout and diagnostics to stderr. `NO_COLOR` or a non-TTY disables color, and `-q` quiets output. The engine makes no network calls, never executes target code, and writes files only for `-o`, `--briefs-dir`, and `baseline`.
 - **Where baselines and suppressions apply.** They take effect at scan time (`--baseline`, `--no-suppress`). `report` only re-renders and re-gates the saved result. `--no-suppress` ignores every suppression and the project's `.permiscope.json` settings.
+- **What the Action uploads.** The upload leaves out suppressed and baselined findings, so they don't become open alerts. The SARIF that the CLI writes keeps them, marked as suppressed; if you upload that file yourself, code scanning opens alerts for them.
 - **Settings in a pull request.** `diff` scans both sides with the base revision's `.permiscope.json` (or the file named by `--config`), so a change can't hide its own findings by editing settings. It lists the settings change under `weakened_entrypoints`. The change's own `ignore` entries still apply, because they stay visible: what they hide is listed under `newly_suppressed`.
 - **`--changed-since` vs `diff`.** `--changed-since` filters findings by file. Suppose a PR deletes `app.use(requireAuth)` in `server.ts`: the resulting findings can sit in route files the PR never touched, and `--changed-since` hides them. Use `diff --base` for PRs and full scans on the default branch. Both commands need git history, so use `fetch-depth: 0` on GitHub or `GIT_DEPTH: "0"` on GitLab.
 - **Engine location.** The examples run a pinned release: the Action at a tag, or `pipx install "git+https://github.com/permitio/permiscope@v0.5.0"` for the `permiscope` command. A vendored copy of the skill works too, as `python3 <skill-dir>/scripts/permiscope.py`. Either way it needs Python 3.9 or later and the standard library only.
@@ -154,7 +156,7 @@ jobs:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    permissions: {contents: read, security-events: write}
+    permissions: {contents: read, security-events: write, actions: read}   # actions: read is for private repositories
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
@@ -261,12 +263,13 @@ With `--changed-since HEAD`, the committed range is empty and only uncommitted (
 
 ## 8. PR review with permiscope diff
 
-`permiscope diff . --base origin/main --format md` reads the base revision straight from git (no checkout), scans both revisions, and compares them. The gate applies only to `new_findings`. Treat the other sections as a reviewer checklist.
+`permiscope diff . --base origin/main --format md` reads the base revision straight from git (no checkout), scans both revisions, and compares them. It compares with the merge base of the two revisions, so commits that the base branch gained later don't count. Without a merge base, as in a shallow clone, it compares with the base revision itself and says so; check out with `fetch-depth: 0`. The gate applies only to `new_findings`. Treat the other sections as a reviewer checklist.
 
 | Output | Meaning | Reviewer action |
 |---|---|---|
 | `new_findings` | Findings that are not present at base | Verify them; these are what gate |
 | `resolved_findings` | Findings fixed by this PR | Confirm the fix, and that a regression test exists (§9) |
+| `not_analyzed` | Files and steps that failed on this side, so their findings don't count as resolved | Run a newer Python, or check those files by hand |
 | `newly_suppressed` | Findings this PR suppresses. They count as neither new nor resolved, and `suppressed` gives the total on this side | Read the reason, and ask for one when there is none |
 | `new_entrypoints` | New routes, server actions, RPC procedures, MCP tools, agent tools | Check the authn/authz classification. A new **unauthenticated** entrypoint needs a reviewed reason: add it to `public_paths` in `.permiscope.json` |
 | `weakened_entrypoints` | Authn or authz downgraded (for example `enforced` to `none`, or `resource` to `role`) | Treat it as a regression until explained |

@@ -274,5 +274,25 @@ class ExampleDocs(unittest.TestCase):
                 self.assertEqual(str(len(labels(app)["expected"])), cells[-1])
 
 
+class NodeExampleInstalls(unittest.TestCase):
+    """``npm install`` and the documented database step work from a fresh checkout."""
+
+    def test_lockfiles_are_complete_or_absent(self):
+        for manifest in sorted(EXAMPLES.glob("*/package.json")):
+            lock = manifest.with_name("package-lock.json")
+            if lock.is_file():
+                packages = json.loads(lock.read_text(encoding="utf-8"))["packages"]
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                wanted = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
+                with self.subTest(app=manifest.parent.name):
+                    self.assertEqual([], [name for name in wanted if f"node_modules/{name}" not in packages])
+
+    def test_apps_that_deploy_migrations_ship_them(self):
+        for readme in sorted(EXAMPLES.glob("*/README.md")):
+            if "prisma migrate deploy" in readme.read_text(encoding="utf-8"):
+                with self.subTest(app=readme.parent.name):
+                    self.assertTrue(list(readme.parent.glob("prisma/migrations/*/migration.sql")))
+
+
 if __name__ == "__main__":
     unittest.main()

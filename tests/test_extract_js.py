@@ -398,7 +398,7 @@ class MiddlewareDefinitions(unittest.TestCase):
               "exports.currentUser = (req, res, next) => {\n  if (!req.session?.jwt) { return next(); }\n"
               "  try { req.user = jwt.verify(req.session.jwt, KEY); } catch (e) {}\n  next();\n};\n")
         self.assertEqual("enforced", self.authn("const { validateToken } = require('./mw');\napp.use(validateToken);", {"mw.js": mw}))
-        self.assertEqual("public", self.authn("const { currentUser } = require('./mw');\napp.use(currentUser);", {"mw.js": mw}))
+        self.assertEqual("none", self.authn("const { currentUser } = require('./mw');\napp.use(currentUser);", {"mw.js": mw}))
 
     def test_what_cannot_be_resolved_is_unknown(self):
         for before in ("const { gate } = require('./not-here');\napp.use(gate);", "const { attachContext } = require('@acme/server');\napp.use(attachContext);",
@@ -1298,6 +1298,402 @@ class Robustness(_Base):
         )
         self.assertEqual("enforced", eps["POST /items/a"].authn)
         self.assertEqual("enforced", eps["POST /items/b"].authn)
+
+
+GATE = "exports.gate = (req, res, next) => { if (!req.user) return res.status(401).end(); next(); };\n"
+
+
+class NextLayouts(unittest.TestCase):
+    """Which middleware and which URL belong to a route file."""
+
+    MIDDLEWARE = NextMiddleware.COOKIE
+    ROUTE = NextMiddleware.ROUTE
+
+    def authn(self, *paths):
+        return {e.file: (e.path, e.authn) for e in entrypoints({path: self.MIDDLEWARE if "middleware" in path else self.ROUTE for path in paths})}
+
+    def test_where_the_app_is(self):
+        for top, root in (("src/", "src/"), ("", ""), ("apps/web/src/", "apps/web/src/"), ("apps/app/", "apps/app/"), ("frontend/app/src/", "frontend/app/src/")):
+            with self.subTest(top=top):
+                route = f"{root}app/api/notes/route.ts"
+                self.assertEqual("enforced", self.authn(f"{top}middleware.ts", route)[route][1])
+        page = {"src/middleware.ts": self.MIDDLEWARE, "src/pages/api/a.ts": "export default async function handler(req, res) { res.end(); }\n"}
+        self.assertEqual(["enforced"], [e.authn for e in entrypoints(page)])
+
+    def test_a_url_with_a_segment_called_app_or_pages(self):
+        got = self.authn("middleware.ts", "app/api/app/route.ts", "app/api/pages/[id]/route.ts", "src/app/api/pages/route.ts")
+        self.assertEqual({"app/api/app/route.ts": ("/api/app", "enforced"), "app/api/pages/[id]/route.ts": ("/api/pages/:id", "enforced"),
+                          "src/app/api/pages/route.ts": ("/api/pages", "enforced")}, got)
+        self.assertEqual({}, self.authn("pages/app/x/route.ts"))
+
+    def test_the_middleware_of_another_app(self):
+        route = "apps/web/app/api/notes/route.ts"
+        self.assertEqual("none", self.authn("apps/admin/middleware.ts", "apps/admin/app/api/a/route.ts", route)[route][1])
+
+
+class BareImports(unittest.TestCase):
+    """`import { keep } from 'middlewares/keep'` with a `baseUrl` in tsconfig.json."""
+
+    def authn(self, files, spec="middlewares/keep"):
+        app = f"import express from 'express';\nimport {{ gate }} from '{spec}';\nconst app = express();\napp.post('/notes', gate, async (req, res) => {{ res.end(); }});\n"
+        return entrypoints({"api/src/app.ts": app, **files})[0].authn
+
+    def test_base_url(self):
+        gate = {"api/src/middlewares/keep.ts": GATE.replace("exports.gate", "export const gate")}
+        config = '{\n  // paths\n  "compilerOptions": { "baseUrl": "%s" }\n}\n'
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "src"}))
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "./src"}))
+        self.assertEqual("enforced", self.authn({**gate, "api/tsconfig.json": config % "."}, "src/middlewares/keep"))
+        self.assertEqual("none", self.authn({**gate, "api/tsconfig.json": config % "src"}, "left-pad"), "a package that is not in the project")
+        self.assertEqual("none", self.authn({**gate, "web/tsconfig.json": config % "src"}), "the configuration of another package")
+
+
+class OpenApiRoutes(unittest.TestCase):
+    HEAD = "import { OpenAPIHono, createRoute } from '@hono/zod-openapi';\n"
+    HANDLER = "async (c) => { await prisma.note.delete({ where: { id: c.req.valid('param').id } }); return c.json({}); }"
+
+    def scan(self, source, files=None):
+        cfg = Config()
+        files = {"index.ts": self.HEAD + source, **(files or {})}
+        return extract_js(FileSet.from_directory(write_tree(temp_dir("psc-js-"), files), cfg), cfg)
+
+    def test_routes(self):
+        route = "createRoute({ method: 'delete', path: '/notes/{id}', responses: {} })"
+        shared = {"routes.ts": self.HEAD + f"export const route = {route};\n"}
+        for source, files in ((f"const route = {route};\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n", {}), (f"const app = new OpenAPIHono();\napp.openapi({route}, {self.HANDLER});\n", {}),
+                              (f"export const app = new OpenAPIHono().openapi({route}, {self.HANDLER});\n", {}),
+                              (f"import {{ route }} from './routes';\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n", shared)):
+            with self.subTest(source=source):
+                result = self.scan(source, files)
+                self.assertEqual([("DELETE /notes/:id", "none", ["id"], [True])], [(e.id, e.authn, e.id_params, [o.by_id for o in e.data_ops]) for e in result.entrypoints])
+                self.assertEqual(0, result.unread_routes)
+
+    def test_its_middleware(self):
+        for middleware in ("[requireAuth] as const", "requireAuth"):
+            source = f"const app = new OpenAPIHono();\napp.openapi(createRoute({{ method: 'delete', path: '/notes/{{id}}', middleware: {middleware} }}), {self.HANDLER});\n"
+            self.assertEqual(["enforced"], [e.authn for e in self.scan(source).entrypoints])
+
+    def test_a_route_that_cannot_be_read_is_counted(self):
+        result = self.scan(f"import {{ route }} from '@acme/routes';\nconst app = new OpenAPIHono();\napp.openapi(route, {self.HANDLER});\n")
+        self.assertEqual(([], 1), (result.entrypoints, result.unread_routes))
+
+
+class HandlersInOtherFiles(unittest.TestCase):
+    """A controller in another file is read however it exports its functions."""
+
+    ROUTES = "import express from 'express';\n%s\nconst app = express();\napp.delete('/notes/:id', requireAuth, %s);\n"
+    BODY = "async (req, res) => { await prisma.note.delete({ where: { id: req.params.id } }); res.end(); }"
+    METHOD = "(req, res) { await prisma.note.delete({ where: { id: req.params.id } }); res.end(); }"
+    ONE = "const { remove } = require('./c');"
+    ALL = "const c = require('./c');"
+
+    def read(self, controller, imports=ONE, handler="remove"):
+        return entrypoints({"app.js": self.ROUTES % (imports, handler), "c.js": controller})[0]
+
+    def test_exports(self):
+        body, method = self.BODY, self.METHOD
+        for controller in (f"exports.remove = asyncHandler({body});\n", f"exports.remove = catchAsync(trace({body}));\n", f"module.exports.remove = {body};\n",
+                           f"const remove = asyncHandler({body});\nmodule.exports = {{ remove }};\n",
+                           f"module.exports = {{ remove: asyncHandler({body}) }};\n", f"module.exports = {{ remove: {body} }};\n", f"module.exports = {{ async remove{method} }};\n",
+                           f"module.exports = {{\n  async remove{method},\n  async list(req, res) {{ res.end(); }},\n}};\n",
+                           f"const ctl = {{}};\nctl.remove = {body};\nmodule.exports = ctl;\n", f"const ctl = {{ remove: {body} }};\nmodule.exports = ctl;\n"):
+            for imports, handler in ((self.ONE, "remove"), (self.ALL, "c.remove"), (self.ALL, "c.remove.bind(c)")):
+                with self.subTest(controller=controller, handler=handler):
+                    found = self.read(controller, imports, handler)
+                    self.assertEqual((["delete"], "enforced", "none"), ([o.op for o in found.data_ops], found.authn, found.authz))
+
+    def test_members_of_an_imported_value(self):
+        body, method = self.BODY, self.METHOD
+        for controller, imports in ((f"export const c = {{ remove: {body} }};\n", "import { c } from './c';"), (f"export default {{ remove: asyncHandler({body}) }};\n", "import c from './c';"),
+                                    (f"class C {{\n  remove = {body};\n}}\nmodule.exports = new C();\n", self.ALL), (f"class C {{\n  remove = asyncHandler({body});\n}}\nexport const c = new C();\n", "import { c } from './c';"),
+                                    (f"class C {{\n  async remove{method}\n}}\nmodule.exports = new C();\n", self.ALL)):
+            for handler in ("c.remove", "c.remove.bind(c)"):
+                with self.subTest(controller=controller, handler=handler):
+                    self.assertEqual(["delete"], [o.op for o in self.read(controller, imports, handler).data_ops])
+
+    def test_a_check_around_the_handler_is_kept(self):
+        for controller in (f"exports.remove = requireAdmin({self.BODY});\n", f"module.exports = {{ remove: requireAdmin({self.BODY}) }};\n", f"exports.remove = asyncHandler(requireAdmin({self.BODY}));\n"):
+            with self.subTest(controller=controller):
+                self.assertEqual("role", self.read(controller).authz)
+
+    def test_a_handler_that_cannot_be_read(self):
+        for controller in ("exports.remove = createThing({ onDone: 1 });\n", "exports.remove = factory.remove;\n"):
+            for guard, authn, evidence in (("logger", "unknown", ["the handler could not be resolved"]), ("requireAuth", "enforced", ["requireAuth (authentication)"])):
+                with self.subTest(controller=controller, guard=guard):
+                    found = entrypoints({"app.js": (self.ROUTES % (self.ONE, "remove")).replace("requireAuth", guard), "c.js": controller})[0]
+                    self.assertEqual(([], "unknown", authn, evidence), (found.data_ops, found.authz, found.authn, found.authn_evidence))
+
+    def test_an_audit_entry_is_not_the_change(self):
+        service = "export const %s = { async %s(e) { await prisma.entry.create({ data: e }); } };\n"
+        source = "import { %s } from './c';\nconst app = require('express')();\napp.post('/r', async (req, res) => { await %s(req.body); res.end(); });\n"
+        for holder, method, ops in (("auditLog", "record", []), ("audit", "log", []), ("auditService", "create", ["create"]), ("notes", "record", ["create"])):
+            with self.subTest(holder=holder):
+                found = entrypoints({"app.js": source % (holder, f"{holder}.{method}"), "c.js": service % (holder, method)})[0]
+                self.assertEqual(ops, [o.op for o in found.data_ops])
+
+
+class HandlersInAnArray(unittest.TestCase):
+    def authn(self, handlers, before=""):
+        source = f"const app = require('express')();\nconst create = async (req, res) => {{ await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }};\n{before}app.post('/notes', {handlers});\n"
+        found = entrypoints({"app.js": source})[0]
+        return found.authn, [o.op for o in found.data_ops]
+
+    def test_the_handler_is_the_last_one(self):
+        for handlers, before, authn in (("[requireAuth, create]", "", "enforced"), ("[requireAuth, [limit, create]]", "", "enforced"), ("chain", "const chain = [requireAuth, create];\n", "enforced"),
+                                        ("requireAuth, [create]", "", "enforced"), ("[logger, create]", "", "none"), ("[create]", "", "none")):
+            with self.subTest(handlers=handlers):
+                self.assertEqual((authn, ["create"]), self.authn(handlers, before))
+
+
+class WrappersOfTheProject(unittest.TestCase):
+    """What a wrapper does is read from its definition, whatever its name says."""
+
+    def authn(self, wrapper, definition):
+        return entrypoints({"lib/w.ts": definition, "app/api/notes/route.ts": f"import {{ {wrapper} }} from '@/lib/w';\nexport const POST = {wrapper}(async (req) => {{ await prisma.note.create({{ data: {{}} }}); }});\n"})[0].authn
+
+    def test_wrappers(self):
+        check = "const session = await auth(); if (!session) return new Response(null, { status: 401 }); return fn(req);"
+        errors = "try { return await fn(req); } catch (e) { return new Response(null, { status: 401 }); }"
+        for name in ("apiHandler", "asyncHandler", "withErrors"):
+            with self.subTest(name=name):
+                self.assertEqual("enforced", self.authn(name, f"export const {name} = (fn) => async (req) => {{ {check} }};\n"))
+                self.assertEqual("none", self.authn(name, f"export const {name} = (fn) => async (req) => {{ {errors} }};\n"))
+
+
+class FastifyPlugins(unittest.TestCase):
+    HOOK = "async (app) => { app.addHook('onRequest', async (req, reply) => { if (!req.user) return reply.code(401).send(); }); }"
+    SERVER = "const app = require('fastify')();\n%sapp.post('/notes', async (req, reply) => { await prisma.note.create({ data: {} }); });\n"
+
+    def authn(self, register, files=None):
+        return entrypoints({"server.js": self.SERVER % register, **(files or {})})[0].authn
+
+    def test_hooks_reach_the_parent_only_through_fastify_plugin(self):
+        fp = "const fp = require('fastify-plugin');\n"
+        register = "app.register(require('./auth'));\n"
+        for plugin, authn in ((f"{fp}module.exports = fp({self.HOOK});\n", "enforced"), (f"{fp}module.exports = fp({self.HOOK}, {{ name: 'auth' }});\n", "enforced"),
+                              (f"{fp}const gate = {self.HOOK};\nmodule.exports = fp(gate);\n", "enforced"), (f"module.exports = {self.HOOK};\n", "none")):
+            with self.subTest(plugin=plugin):
+                self.assertEqual(authn, self.authn(register, {"auth.js": plugin}))
+        self.assertEqual("enforced", self.authn("const gate = require('./auth');\napp.register(gate);\n", {"auth.js": f"{fp}module.exports = fp({self.HOOK});\n"}))
+        self.assertEqual("enforced", self.authn(f"{fp}app.register(fp({self.HOOK}));\n"))
+        self.assertEqual("unknown", self.authn(f"if (process.env.SECURE) {{ {register} }}\n", {"auth.js": f"{fp}module.exports = fp({self.HOOK});\n"}))
+
+    def test_plugins_that_cannot_be_read(self):
+        built = "module.exports = build({ hook: (app) => app.addHook('onRequest', check) }).plugin;\n"
+        self.assertEqual("unknown", self.authn("app.register(require('./gate'));\n", {"gate.js": built}))
+        self.assertEqual("none", self.authn("app.register(require('./gate'));\n", {"gate.js": "module.exports = build({}).plugin;\n"}))
+        for register in ("app.register(require('@fastify/cors'));\n", "const cors = require('@fastify/cors');\napp.register(cors, { origin: true });\n", "app.register(require('@fastify/jwt'), { secret: s });\n"):
+            with self.subTest(register=register):
+                self.assertEqual("none", self.authn(register))
+
+
+class SharedOptionalIdentity(unittest.TestCase):
+    """Middleware that identifies whoever it can says nothing about the routes behind it; on one route it is a decision."""
+
+    BODY = "async (req, res) => { await prisma.note.create({ data: { t: 1 } }); res.end(); }"
+
+    def authn(self, setup, route="app.post('/notes', %s);\n"):
+        found = entrypoints({"app.js": "const express = require('express');\nconst app = express();\n" + setup + route % self.BODY})[0]
+        return found.authn, " ".join(found.authn_evidence)
+
+    def test_app_and_router_level(self):
+        reads = "(req, res, next) => { const user = load(req); if (!user) return next(); req.user = user; next(); }"
+        for setup in ("app.use(optionalAuth);\n", f"app.use({reads});\n", "app.use('/notes', optionalAuth);\n", "const { auth } = require('express-openid-connect');\napp.use(auth({ authRequired: false }));\n"):
+            with self.subTest(setup=setup):
+                authn, evidence = self.authn(setup)
+                self.assertEqual("none", authn)
+                self.assertIn("optional", evidence)
+        self.assertEqual("none", self.authn("const r = express.Router();\nr.use(optionalAuth);\napp.use('/r', r);\n", "r.post('/notes', %s);\n")[0])
+        self.assertEqual("none", self.authn("const r = express.Router();\napp.use('/r', optionalAuth, r);\n", "r.post('/notes', %s);\n")[0])
+
+    def test_on_the_route(self):
+        self.assertEqual("public", self.authn("", "app.post('/notes', optionalAuth, %s);\n")[0])
+
+    def test_with_a_check_behind_it(self):
+        self.assertEqual("enforced", self.authn("app.use(optionalAuth);\napp.use(requireAuth);\n")[0])
+        self.BODY = "async (req, res) => { if (!req.user) return res.status(401).end(); await prisma.note.create({ data: { t: 1 } }); }"
+        self.assertEqual("enforced", self.authn("app.use(optionalAuth);\n")[0])
+
+
+class ChecksByHelpers(unittest.TestCase):
+    """A caller is turned away because of what another function says about the request."""
+
+    def both(self, check, files=None, imports=""):
+        """The verdict with the check in the handler, and in middleware."""
+        out = []
+        for mw, first in (("", check), (f"app.use(async (req, res, next) => {{ {check} next(); }});\n", "")):
+            source = f"{imports}const app = require('express')();\n{mw}app.post('/notes', async (req, res) => {{ {first} await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }});\n"
+            out.append(entrypoints({"app.js": source, **(files or {})})[0].authn)
+        return out
+
+    LOAD = "const { load } = require('./load');\n"
+    CHECK = "const user = await load(req); if (!user) return res.status(401).end();"
+
+    def test_a_helper_that_reads_the_credential(self):
+        for helper in ("exports.load = async (req) => { const t = req.headers.authorization; if (!t) return null; return db.user.findFirst({ where: { token: t } }); };\n",
+                       "exports.load = async (req) => { const t = req.cookies.sid; return t ? sessions.find(t) : null; };\n"):
+            with self.subTest(helper=helper):
+                self.assertEqual(["enforced"] * 2, self.both(self.CHECK, {"load.js": helper}, self.LOAD))
+
+    def test_a_helper_that_is_not_in_the_scan(self):
+        for check in (self.CHECK, "if (!(await load(req))) return res.status(401).end();", "const u = await load(req.headers); if (!u) return res.status(403).end();"):
+            with self.subTest(check=check):
+                self.assertEqual(["unknown"] * 2, self.both(check))
+                self.assertEqual(["unknown"] * 2, self.both(check, imports=self.LOAD))
+
+    def test_what_is_not_a_check_of_the_caller(self):
+        for check in ("const n = await load(req.params.id); if (!n) return res.status(404).end();", "const r = await upstream(req); if (r.status === 401) return res.status(401).end();",
+                      "const ok = verifyCaptcha(req); if (!ok) return res.status(403).end();", "const n = await load(req.body); if (!n) return res.status(403).end();"):
+            with self.subTest(check=check):
+                self.assertEqual(["none"] * 2, self.both(check))
+        helper = {"load.js": "exports.load = async (req) => notes.find(req.body.id) || null;\n"}
+        self.assertEqual(["none"] * 2, self.both("const n = await load(req); if (!n) return res.status(404).end();", helper, self.LOAD))
+
+
+class PathConditions(unittest.TestCase):
+    """Middleware that checks some paths only."""
+
+    def next(self, body, head="", path="app/api/a/route.ts"):
+        mw = ("import { NextResponse } from 'next/server';\n" + head + "export function middleware(req) {\n  const { pathname } = req.nextUrl;\n  const token = req.cookies.get('session');\n  "
+              + body + "\n  return NextResponse.next();\n}\n")
+        return entrypoints({"middleware.ts": mw, path: "export async function POST() { await prisma.note.create({ data: { t: 'x' } }); }\n"})[0].authn
+
+    LOGIN = "return NextResponse.redirect(new URL('/login', req.url));"
+    PASS = "return NextResponse.next();"
+
+    def test_paths_that_are_let_through(self):
+        for body, head in ((f"if (pathname.startsWith('/dashboard') && !token) {{ {self.LOGIN} }}", ""), (f"if (req.nextUrl.pathname.startsWith('/dashboard')) {{ if (!token) {self.LOGIN} }}", ""),
+                           (f"if (pathname.startsWith('/api')) {self.PASS} if (!token) {self.LOGIN}", ""), (f"if (pathname === '/api/a') return; if (!token) {self.LOGIN}", ""),
+                           (f"if (PUBLIC.some((p) => pathname.startsWith(p))) {self.PASS} if (!token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/a'];\n"),
+                           (f"if (!PUBLIC.includes(pathname) && !token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/a'];\n"), (f"if (token || PUBLIC.has(pathname)) {self.PASS} {self.LOGIN}", "const PUBLIC = new Set(['/api/a']);\n"),
+                           (f"const open = pathname.startsWith('/api'); if (!open && !token) {self.LOGIN}", ""), (f"if (isOpen(pathname)) {self.PASS} if (!token) {self.LOGIN}", "const isOpen = (p) => p === '/' || p.startsWith('/api/');\n"),
+                           (f"if (isOpen(req)) {self.PASS} if (!token) {self.LOGIN}", "function isOpen(request) { return request.nextUrl.pathname.startsWith('/api/'); }\n"),
+                           (f"if (/^\\/dashboard/.test(pathname) && !token) {self.LOGIN}", ""), (f"if (pathname.startsWith('/app')) {{ if (!token) {self.LOGIN} }} else {{ {self.PASS} }}", ""),
+                           (f"if (pathname.startsWith('/api')) {{ {self.PASS} }} else if (!token) {{ {self.LOGIN} }}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("none", self.next(body, head))
+
+    def test_paths_that_are_checked(self):
+        for body, head in ((f"if (pathname.startsWith('/api') && !token) {self.LOGIN}", ""), (f"if (pathname.startsWith('/_next') || pathname.includes('.')) {self.PASS} if (!token) {self.LOGIN}", ""),
+                           (f"if (pathname === '/login') {{ if (token) return NextResponse.redirect(new URL('/', req.url)); {self.PASS} }} if (!token) {self.LOGIN}", ""),
+                           (f"if (/\\.(png|svg)$/.test(pathname)) {self.PASS} if (!token) {self.LOGIN}", ""), (f"if (PUBLIC.some((p) => pathname === p || pathname.startsWith(`${{p}}/`))) {self.PASS} if (!token) {self.LOGIN}", "const PUBLIC = ['/login', '/api/auth'];\n"),
+                           (f"const names = OPEN.map((p) => {{ return p.trim(); }}); if (names.length > 9 && pathname === '/x') {self.PASS} if (!token) {self.LOGIN}", ""),
+                           (f"if (!token && pathname !== '/login') {self.LOGIN}", ""), (f"if (token) {self.PASS} {self.LOGIN}", ""), (f"if (pathname.startsWith('/app')) {{ if (!token) {self.LOGIN} }} else if (!token) {{ return new NextResponse(null, {{ status: 401 }}); }}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("enforced", self.next(body, head))
+
+    def test_paths_that_cannot_be_read(self):
+        for body, head in ((f"if (isOpen(pathname)) {self.PASS} if (!token) {self.LOGIN}", "import { isOpen } from '@acme/paths';\n"), (f"if (OPEN.includes(pathname)) {self.PASS} if (!token) {self.LOGIN}", "import { OPEN } from '@acme/paths';\n"),
+                           (f"switch (pathname) {{ case '/login': {self.PASS} }} if (!token) {self.LOGIN}", ""), (f"if (process.env.OPEN.split(',').includes(pathname)) {self.PASS} if (!token) {self.LOGIN}", "")):
+            with self.subTest(body=body):
+                self.assertEqual("unknown", self.next(body, head))
+
+    def test_a_check_in_another_file(self):
+        session = ("export async function updateSession(request) {\n  const { data: { user } } = await supabase.auth.getUser();\n"
+                   "  if (!user && %s) {\n    const url = request.nextUrl.clone(); url.pathname = '/login'; return NextResponse.redirect(url);\n  }\n  return NextResponse.next({ request });\n}\n")
+        for condition, authn in (("!request.nextUrl.pathname.startsWith('/login')", "enforced"), ("!request.nextUrl.pathname.startsWith('/api')", "none")):
+            files = {"middleware.ts": "import { updateSession } from '@/lib/session';\nexport async function middleware(request) {\n  return await updateSession(request);\n}\n",
+                     "lib/session.ts": session % condition, "app/api/a/route.ts": "export async function POST() { await prisma.note.create({ data: { t: 'x' } }); }\n"}
+            with self.subTest(condition=condition):
+                self.assertEqual([authn], [e.authn for e in entrypoints(files)])
+
+    def express(self, middleware, routes=("/open/notes", "/closed/notes"), use="app.use(%s);\n"):
+        source = "const express = require('express');\nconst app = express();\n" + use % middleware + "".join(f"app.post('{r}', async (req, res) => {{ await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }});\n" for r in routes)
+        return [e.authn for e in entrypoints({"app.js": source})]
+
+    def test_express(self):
+        for condition, refuse in (("req.path.startsWith('/open')", "return requireAuth(req, res, next);"), ("req.path.startsWith('/open')", "if (!req.user) return res.status(401).end(); next();"),
+                                  ("['/open/notes'].includes(req.path)", "return requireAuth(req, res, next);"), ("req.originalUrl.startsWith('/open')", "if (!req.user) return res.status(401).end(); next();")):
+            with self.subTest(condition=condition, refuse=refuse):
+                self.assertEqual(["none", "enforced"], self.express(f"(req, res, next) => {{ if ({condition}) return next(); {refuse} }}"))
+        self.assertEqual(["enforced", "enforced"], self.express("(req, res, next) => { if (req.path === '/health') return next(); return requireAuth(req, res, next); }"))
+        self.assertEqual(["unknown", "unknown"], self.express("(req, res, next) => { if (OPEN.test(req.path)) return next(); return requireAuth(req, res, next); }"))
+
+    def test_middleware_made_by_a_function(self):
+        made = "((open) => { return (req, res, next) => { if (req.path.startsWith('/open')) return next(); return requireAuth(req, res, next); }; })()"
+        self.assertEqual("none", self.express("gate()", use=f"const gate = {made[1:-3]};\napp.use(%s);\n")[0])
+        hook = "(req, res, next) => { if (req.path === '/x') return next(); jwt.verify(req.headers.authorization, KEY, (err, user) => { if (err) return res.sendStatus(401); req.user = user; next(); }); }"
+        self.assertEqual(["enforced", "enforced"], self.express(hook))
+
+    def test_a_path_below_a_mount(self):
+        gate = "(req, res, next) => { if (%s.startsWith('/open')) return next(); if (!req.user) return res.status(401).end(); next(); }"
+        self.assertEqual(["none", "enforced"], self.express(gate % "req.path", ("/api/open", "/api/closed"), "app.use('/api', %s);\n"))
+        self.assertEqual(["enforced", "enforced"], self.express(gate % "req.originalUrl", ("/api/open", "/api/closed"), "app.use('/api', %s);\n"))
+
+
+class NestDeclarations(unittest.TestCase):
+    """A guard that asks the Reflector which role a handler wants lets everyone in where none is declared."""
+
+    KEY = "export const ROLES_KEY = 'roles';\nexport const Roles = (...roles) => SetMetadata(ROLES_KEY, roles);\n"
+    JWT = "@Injectable()\nexport class JwtAuthGuard extends AuthGuard('jwt') {}\n"
+    GUARD = ("import { ROLES_KEY } from './roles';\n@Injectable()\nexport class RolesGuard implements CanActivate {\n  constructor(private reflector: Reflector) {}\n  canActivate(context) {\n"
+             "    const roles = this.reflector.getAllAndOverride(ROLES_KEY, [context.getHandler(), context.getClass()]);\n    if (!roles) { return %s; }\n"
+             "    const { user } = context.switchToHttp().getRequest();\n    return roles.some((role) => user.roles?.includes(role));\n  }\n}\n")
+
+    def read(self, method="", klass="", guard=GUARD % "true", extra="", everywhere=True):
+        guards = "" if everywhere else "@UseGuards(JwtAuthGuard, RolesGuard)\n"
+        files = {"src/roles.ts": self.KEY + extra, "src/jwt.ts": self.JWT, "src/a.controller.ts": (
+            "import { RolesGuard } from './roles.guard';\nimport { JwtAuthGuard } from './jwt';\nimport { Roles, Admin, Auth, Wants } from './roles';\n"
+            f"{guards}{klass}@Controller('users')\nexport class A {{\n  {method}@Post(':id/ban')\n  ban(@Param('id') id: string) {{ return prisma.user.update({{ where: {{ id }}, data: {{ banned: true }} }}); }}\n}}\n")}
+        if guard:
+            files["src/roles.guard.ts"] = guard
+        if everywhere:
+            files["src/app.module.ts"] = ("import { RolesGuard } from './roles.guard';\nimport { JwtAuthGuard } from './jwt';\n"
+                                          "@Module({ providers: [{ provide: APP_GUARD, useClass: JwtAuthGuard }, { provide: APP_GUARD, useClass: RolesGuard }] })\nexport class AppModule {}\n")
+        found = entrypoints(files)[0]
+        return found.authn, found.authz
+
+    def test_no_role_declared(self):
+        for everywhere in (True, False):
+            self.assertEqual(("enforced", "none"), self.read(everywhere=everywhere))
+            self.assertEqual(("enforced", "none"), self.read("@HttpCode(200) ", everywhere=everywhere))
+
+    def test_a_role_declared(self):
+        for everywhere in (True, False):
+            self.assertEqual(("enforced", "role"), self.read("@Roles('admin') ", everywhere=everywhere))
+            self.assertEqual(("enforced", "role"), self.read(klass="@Roles('admin')\n", everywhere=everywhere))
+        for method, extra in (("@Admin() ", "export const Admin = () => SetMetadata(ROLES_KEY, ['admin']);\n"), ("@Auth('admin') ", "export function Auth(...roles) {\n  return applyDecorators(Roles(...roles), ApiBearerAuth());\n}\n"),
+                              ("@Auth('admin') ", "export const Auth = (...roles) => applyDecorators(SetMetadata('roles', roles), UseGuards(JwtAuthGuard, RolesGuard));\n")):
+            with self.subTest(extra=extra):
+                self.assertEqual(("enforced", "role"), self.read(method, extra=extra))
+        wants = self.GUARD.replace("ROLES_KEY", "Wants") % "true"
+        self.assertEqual(("enforced", "role"), self.read("@Wants(['admin']) ", guard=wants, extra="export const Wants = Reflector.createDecorator<string[]>();\n"))
+
+    def test_other_metadata_is_not_a_role(self):
+        self.assertEqual(("enforced", "none"), self.read("@Auth() ", extra="export const Auth = () => applyDecorators(SetMetadata('cache', 60), HttpCode(200));\n"))
+
+    def test_guards_that_need_no_declaration(self):
+        self.assertEqual(("enforced", "role"), self.read(guard=self.GUARD % "false"))
+        fixed = "@Injectable()\nexport class RolesGuard implements CanActivate {\n  canActivate(context) {\n    const { user } = context.switchToHttp().getRequest();\n    return user.role === 'admin';\n  }\n}\n"
+        self.assertEqual(("enforced", "role"), self.read(guard=fixed))
+
+    def test_a_roles_guard_alone_is_no_login(self):
+        module = "import { RolesGuard } from './roles.guard';\n@Module({ providers: [{ provide: APP_GUARD, useClass: RolesGuard }] })\nexport class M {}\n"
+        files = {"src/m.ts": module, "src/roles.ts": self.KEY, "src/roles.guard.ts": self.GUARD % "true", "src/a.controller.ts": "@Controller('a')\nexport class A {\n  @Post()\n  add() { return prisma.a.create({ data: {} }); }\n}\n"}
+        self.assertEqual([("none", "none")], [(e.authn, e.authz) for e in entrypoints(files)])
+
+
+class NestMiddleware(unittest.TestCase):
+    CHECK = "@Injectable()\nexport class Gate implements NestMiddleware {\n  use(req, res, next) {\n    if (!req.headers.authorization) throw new UnauthorizedException();\n    req.user = verify(req.headers.authorization);\n    next();\n  }\n}\n"
+    LOG = "@Injectable()\nexport class Gate implements NestMiddleware {\n  use(req, res, next) {\n    console.log(req.url);\n    next();\n  }\n}\n"
+    CATS = "@Controller('cats')\nexport class CatsController {\n  @Post()\n  add() { return prisma.cat.create({ data: {} }); }\n  @Get()\n  all() { return prisma.cat.findMany(); }\n}\n"
+
+    def authn(self, chain, gate=CHECK):
+        module = "import { Gate } from './gate';\n@Module({})\nexport class AppModule implements NestModule {\n  configure(consumer: MiddlewareConsumer) {\n    consumer%s;\n  }\n}\n"
+        found = entrypoints({"src/app.module.ts": module % chain, "src/gate.ts": gate, "src/cats.controller.ts": self.CATS})
+        return {e.method: e.authn for e in found}
+
+    def test_where_it_runs(self):
+        both, none, post = {"GET": "enforced", "POST": "enforced"}, {"GET": "none", "POST": "none"}, {"GET": "none", "POST": "enforced"}
+        for chain, expected in ((".apply(Gate).forRoutes(CatsController)", both), (".apply(Gate).forRoutes(DogsController, CatsController)", both), (".apply(Gate).forRoutes('*')", both), (".apply(Gate).forRoutes('cats')", both),
+                                (".apply(Logger, Gate)\n      .forRoutes('{*splat}')", both), (".apply(Gate).forRoutes({ path: '*', method: RequestMethod.ALL })", both), (".apply(Gate).forRoutes({ path: 'cats', method: RequestMethod.POST })", post),
+                                (".apply(Gate).exclude({ path: 'cats', method: RequestMethod.GET }).forRoutes(CatsController)", post), (".apply(Gate).exclude('cats').forRoutes('*')", none), (".apply(Gate).exclude('health').forRoutes('*')", both),
+                                (".apply(Gate).forRoutes(DogsController)", none), (".apply(Gate).forRoutes('dogs')", none), (".apply(AuthMiddleware).forRoutes('*')", both), (".apply(Gate).forRoutes(...this.routes)", {"GET": "unknown", "POST": "unknown"})):
+            with self.subTest(chain=chain):
+                self.assertEqual(expected, self.authn(chain))
+
+    def test_middleware_that_checks_nothing(self):
+        self.assertEqual({"GET": "none", "POST": "none"}, self.authn(".apply(Gate).forRoutes('*')", self.LOG))
 
 
 if __name__ == "__main__":

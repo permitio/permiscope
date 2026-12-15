@@ -1,10 +1,10 @@
 {
   "version": "0.3.0",
   "totals": {
-    "targets": 14,
-    "files": 17726,
-    "entrypoints": 873,
-    "findings": 207
+    "targets": 12,
+    "files": 17667,
+    "entrypoints": 803,
+    "findings": 140
   },
   "published": [
     {
@@ -12,7 +12,7 @@
       "kind": "fixture",
       "source": "examples/vulnerable-express-api",
       "report": "reports/vulnerable-express.md",
-      "files": 31,
+      "files": 32,
       "entrypoints": 39,
       "findings": 67,
       "critical": 2,
@@ -32,7 +32,7 @@
       "kind": "fixture",
       "source": "examples/secure-express-api",
       "report": "reports/secure-express.md",
-      "files": 28,
+      "files": 29,
       "entrypoints": 31,
       "findings": 0,
       "critical": 0,
@@ -123,18 +123,18 @@
     }
   ],
   "goldfish": {
-    "reviewed": 125,
-    "supported": 47,
-    "contested": 24,
-    "inconclusive": 54,
-    "targets": 13
+    "reviewed": 110,
+    "supported": 45,
+    "contested": 23,
+    "inconclusive": 42,
+    "targets": 12
   },
   "fixtures": [
     {
       "app": "vulnerable-django-drf",
       "kind": "vulnerable",
-      "expected": 12,
-      "found": 12,
+      "expected": 13,
+      "found": 13,
       "unexpected": 0,
       "recall": 1.0,
       "precision": 1.0

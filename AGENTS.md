@@ -18,7 +18,7 @@ make eval                                   # recall and precision on the labell
 make lint                                   # every hook in .pre-commit-config.yaml, as CI runs them (needs uv or pipx)
 make docs                                   # regenerate docs/rules.md and site data (python3.12, or uv to get it)
 make check                                  # lint + test + eval + site data freshness, as CI runs them
-make site                                   # build the site and check its links (needs Node.js)
+make site                                   # lint, type-check, and build the site, and check its links (needs Node.js)
 ```
 
 `make help` lists every target, and each target echoes the command it runs. No install step is needed for the engine or tests. The linters and build tools are pinned in `uv.lock`, and `make` runs them through uv or pipx.
@@ -36,7 +36,7 @@ python3 plugins/permiscope/skills/permiscope/scripts/permiscope.py explain authz
 | Path | What lives there |
 |---|---|
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/` | The engine. `cli.py` is the entry point; `engine.py` runs the pipeline below |
-| `plugins/permiscope/skills/permiscope/scripts/permiscope/rules/` | Rules by area: `authn.py`, `authz.py`, `agentic.py`, `mcp.py`, `lifecycle.py`; the registry and `ScanContext` are in `__init__.py` |
+| `plugins/permiscope/skills/permiscope/scripts/permiscope/rules/` | Rules by area: `authn.py`, `authz.py`, `policy.py`, `tokens.py`, `agentic.py`, `mcp.py`, `lifecycle.py`, with shared helpers in `common.py`; the registry and `ScanContext` are in `__init__.py` |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/report/` | Output formats: `terminal`, `agent`, `md`, `json`, `sarif`, `html` (its CSS and JS are in `html_assets.py`) |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/views.py`, `verdicts.py` | Mermaid views for `graph --view`, and the `--verdicts` file loader |
 | `plugins/permiscope/skills/permiscope/scripts/permiscope/screening.py`, `probability.py`, `calibration.py` | Context signals on findings, the probability model, and its generated coefficients |
@@ -143,6 +143,7 @@ Run `make docs` to refresh the sample on the site. Changing the CSS or JS change
 
 - Job names are required checks, so don't rename one. A new CI job goes into the `needs` of the `CI` job, with its own `permissions`, a `timeout-minutes`, and a versioned runner image.
 - Pin every action to a commit with its release in a comment, and every hook the same way with `# frozen:`. Dependabot moves both.
+- Type errors fail the `ty` hook. The `[[tool.ty.overrides]]` lists in `pyproject.toml` name the files that broke a rule before the check was added; remove a file once it passes, and add none.
 - Developer tools go in `pyproject.toml`'s `dev` group and `uv.lock` (`uv lock`), never under `plugins/`.
 - Logic longer than a few lines goes in `.github/scripts/`, in standard-library Python, with tests in `tests/test_workflows.py`. A check that found nothing to look at has to fail.
 - Build a fake credential from two strings, or list its value in `.gitleaks.toml`; CI scans every commit of a pull request.

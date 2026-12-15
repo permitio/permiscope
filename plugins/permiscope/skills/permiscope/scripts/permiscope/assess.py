@@ -151,7 +151,7 @@ def _grep_into(out: List[str], texts: Dict[str, str], pattern: "re.Pattern[str]"
 
 def _prisma_tenancy(text: str) -> List[str]:
     out = []
-    for m in re.finditer(r"^\s*model\s+(\w+)\s*\{(.*?)^\s*\}", text, re.S | re.M):
+    for m in re.finditer(r"^\s*model\s+(\w+)\s*\{((?:(?!^\s*model\s).)*?)^\s*\}", text, re.S | re.M):
         for fm in re.finditer(r"^\s*(\w+)\s+\w+", m.group(2), re.M):
             if _TENANCY.match(fm.group(1)) and re.search(r"[iI]d$", fm.group(1)):
                 out.append(f"{m.group(1)}.{fm.group(1)}")
@@ -439,6 +439,12 @@ def posture(*, findings: Sequence[Finding], entrypoints: Sequence[Entrypoint],
                 f"{len(likely_serious)} high/critical finding(s); e.g. {top.rule_id} at {top.location.path}:{top.location.line}."))
         elif serious:
             top = serious[0]
+            if all(f.review and f.review["verdict"] in ("dismissed", "intended") for f in serious):
+                items.append(PostureItem(
+                    area, "needs-attention",
+                    f"{len(serious)} high/critical finding(s) set aside by a review verdict "
+                    f"(e.g. {top.rule_id} at {top.location.path}:{top.location.line})."))
+                continue
             items.append(PostureItem(
                 area, "needs-attention",
                 f"{len(serious)} high/critical candidate(s) scored below the {probability.CUTOFF:.2f} probability cutoff "
@@ -479,6 +485,8 @@ def posture(*, findings: Sequence[Finding], entrypoints: Sequence[Entrypoint],
     web = inventory.by_category("web-framework") if inventory else []
     unrouted = list(dict.fromkeys(lib.label for lib in web if lib.name not in _ROUTED_FRAMEWORKS))
     code_files = sum(n for lang, n in coverage.by_language.items() if lang in _CODE)
+    failed = dict.fromkeys(error.partition(": ")[0] for error in coverage.parse_errors)
+    unread = [path for path in failed if language_of(path) in _CODE and not is_test_path(path)]
     left_out = coverage.skipped.get("excluded", 0) + coverage.skipped.get("too-large", 0)
     has_other_surface = bool(open_f or (signals and (
         signals.agent_configs or signals.policy_files or signals.identity_mechanisms)))
@@ -502,6 +510,10 @@ def posture(*, findings: Sequence[Finding], entrypoints: Sequence[Entrypoint],
             "coverage", "limited",
             f"Unsupported-language share {unsupported_share:.0%} and/or parse-error share {parse_share:.0%} "
             "limit confidence in completeness."))
+    elif unread:
+        items.append(PostureItem(
+            "coverage", "partial",
+            f"{_plural(len(unread), 'code file')} could not be read completely (e.g. {unread[0]}), so findings there may be missing."))
     elif authn_unknown_share > 0.2:
         items.append(PostureItem(
             "coverage", "partial",

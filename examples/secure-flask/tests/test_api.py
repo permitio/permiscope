@@ -8,7 +8,7 @@ from werkzeug.security import generate_password_hash
 from expenses import create_app
 from expenses.config import Config
 from expenses.extensions import db
-from expenses.models import AuditEvent, Team, User
+from expenses.models import AuditEvent, Expense, Team, User
 
 PASSWORD = "correct horse battery staple"
 PASSWORD_HASH = generate_password_hash(PASSWORD)
@@ -111,6 +111,16 @@ def test_submitted_expenses_are_locked(client):
     expense_id = file_expense(client)["id"]
     assert client.post(f"/api/expenses/{expense_id}/submit").get_json()["status"] == "submitted"
     assert client.patch(f"/api/expenses/{expense_id}", json={"amount_cents": 99}).status_code == 409
+
+
+def test_a_decision_on_an_expense_cannot_be_undone_by_its_owner(app, client):
+    sign_in(client)
+    expense_id = file_expense(client)["id"]
+    for status, expected in (("submitted", 409), ("approved", 409), ("rejected", 200)):
+        with app.app_context():
+            db.session.get(Expense, expense_id).status = status
+            db.session.commit()
+        assert client.post(f"/api/expenses/{expense_id}/submit").status_code == expected, status
 
 
 def test_changes_are_audited(app, client):

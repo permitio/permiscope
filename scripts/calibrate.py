@@ -9,14 +9,15 @@ Inputs are judged findings from real repositories, which stay private. The scrip
              and rule); ``files`` is how many files the scan analyzed.
   --reviews  optional JSON list of {"repo", "fingerprint", "label", "weight", "engine", "reviewer", "verdict"} from
              zero-context Goldfish reviewers, used to fit how a reviewer's verdict and probability combine with the
-             engine's.
+             engine's. ``--write`` needs it.
 
 The model is a weighted logistic regression (L2, Newton's method) evaluated leave-one-repository-out. The example
 apps join the fit as extra repositories at ``--example-weight``, judged by their ``expected.json``. The balanced
 cutoff is the probability that maximizes F1 averaged over held-out real repositories and held-out example apps, so
 that neither sets it alone; expected example findings should stay at or above it.
 
-  python3 scripts/calibrate.py --dataset judged.json [--reviews reviews.json] [--write]
+  python3 scripts/calibrate.py --dataset judged.json [--reviews reviews.json]
+  python3 scripts/calibrate.py --dataset judged.json --reviews reviews.json --write
 """
 
 from __future__ import annotations
@@ -425,6 +426,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="weight of each example-app finding relative to one real-world finding (0 leaves them out)")
     ap.add_argument("--write", action="store_true", help="write calibration.py and reports/calibration.json")
     args = ap.parse_args(argv)
+    if args.write and not args.reviews:
+        ap.error("--write needs --reviews: without it the fitted reviewer weights would be replaced by defaults")
 
     real = load_dataset(args.dataset)
     examples_judged = example_rows(args.example_weight) if args.example_weight > 0 else []

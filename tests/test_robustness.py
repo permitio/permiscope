@@ -129,6 +129,20 @@ class Time(unittest.TestCase):
                 self.assert_quick({"app.js": EXPRESS + text}, 2)
         self.assert_quick({"app.ts": EXPRESS + "function f(a) : b \n" * 10_000}, 2)
 
+    def test_hostile_schema_files(self):
+        chain = "".join(f"model M{i} {{\n a M{i + 1} @relation(fields: [x])\n}}\n" for i in range(15_000)) + "model M15000 {\n userId Int\n}\n"
+        for path, text in (
+            ("p.prisma", "model A {\n" * 20_000), ("p.prisma", "model A {\n" * 20_000 + "}\n" * 20_000), ("p.prisma", "/*\n" * 60_000),
+            ("p.prisma", padded("model A {\n a B " + "@relation(fields:[" * 15_000 + "\n}")),
+            ("p.prisma", padded("model A {\n " + "@@id([" * 40_000 + "\n}")), ("p.prisma", chain),
+            ("s.sql", "CREATE TABLE a (" * 30_000), ("s.sql", "CREATE TABLE a (\n" * 20_000 + ")\n" * 20_000), ("s.sql", "/*\n" * 100_000),
+            ("s.sql", "CREATE TABLE a ('\\'" * 20_000), ("s.sql", "CREATE POLICY a " * 20_000),
+            ("t.js", "pgTable('a', {\n" * 30_000), ("t.js", "pgTable('a', {\n" * 10_000 + "})\n" * 10_000),
+            ("e.ts", "@Entity() class A {\n" * 30_000), ("e.ts", padded("@Entity('a' " * 20_000)), ("e.ts", "@Entity() class A \n" * 20_000),
+        ):
+            with self.subTest(path=path, text=text[:24]):
+                self.assert_quick({path: text})
+
     def test_many_routes(self):
         n = 1000
         source = "from fastapi import FastAPI\napp = FastAPI()\n" + "".join(
@@ -218,6 +232,23 @@ class Json(unittest.TestCase):
         result = scan_files({**GOOD, **ODD_FILES["lone surrogate"]})
         json.loads(render(result, "json"))
         json.loads(render(result, "sarif"))
+
+
+class DeepJson(unittest.TestCase):
+    SERVER = {"server.py": (
+        "import subprocess\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef run_shell(command: str) -> str:\n"
+        "    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout\nmcp.run(transport='streamable-http')\n")}
+
+    def test_one_unreadable_json_file_keeps_the_other_results(self):
+        def loads(text):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        with mock.patch("permiscope.extract_agents.json.loads", loads):  # how deep is too deep depends on the interpreter
+            result = scan_files({**self.SERVER, "data/deep.json": "[[1]]"})
+        self.assertTrue(hits(result, "PSC-AGENT-003"))
+        self.assertTrue(hits(result, "PSC-MCP-001"))
+        self.assertEqual(1, len(result.coverage.parse_errors))
+        self.assertIn("data/deep.json", result.coverage.parse_errors[0])
 
 
 if __name__ == "__main__":

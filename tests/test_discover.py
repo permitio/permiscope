@@ -121,6 +121,15 @@ class Manifests(_Tmp):
         self.assertTrue(inv.has("authlib"))
         self.assertFalse(inv.has("python"))
 
+    def test_requirements_directory(self):
+        pins = "Flask==0.12\nPyJWT==1.5.0\npython-jose==3.3.0\n"
+        for path in ("requirements/base.txt", "api/requirements/production.txt"):
+            with self.subTest(path=path):
+                result = scan_files({path: pins, "app.py": "x = 1\n"})
+                self.assertEqual(2, len(hits(result, "PSC-AUTHN-020")))
+                self.assertEqual([path], result.inventory.manifests)
+        self.assertEqual([], scan_files({"notes/base.txt": pins, "my-requirements/base.txt": pins}).inventory.libraries)
+
     def test_unsupported_languages_counted(self):
         inv = self.inventory({"main.go": "package main\n", "a/b.go": "package b\n", "X.java": "class X {}\n"})
         self.assertEqual({"go": 2, "java": 1}, inv.unsupported_languages)

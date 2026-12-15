@@ -301,7 +301,7 @@ M003 = _meta(
     verify=("Check whether the user-level role is only a platform-staff flag that tenant decisions never read.",),
 )
 
-_PRISMA_MODEL = re.compile(r"(?m)^model\s+(\w+)\s*\{([^}]*)\}")
+_PRISMA_MODEL = re.compile(r"(?m)^model\s+(\w+)\s*\{((?:(?!^model\s)[^}])*)\}")
 _PRISMA_FIELD = re.compile(r"(?m)^[ \t]*(\w+)[ \t]+(\w+)(\[\])?\??")
 _USER_MODEL = re.compile(r"^(?:User|Users|AppUser|CustomUser|Account)$")
 _ROLE_FIELD = re.compile(r"(?i)^(?:role|roles|user_?role|is_?admin|access_?level|permission_?level)$")

@@ -2,6 +2,103 @@
 
 ## 0.5.0 — 2026-12-15
 
+### Releases and contributors
+
+- Releases made while the repository is public also carry a signed CycloneDX SBOM for the sdist and wheel
+- A release stops unless CI passed on `main` for the tagged commit, and it audits the locked dependencies and scans the whole history for secrets before anything is published
+- `make lint` type-checks the Python code with ty, and the docs site is linted with oxlint and type-checked before it builds
+- CI fails when too few unit tests ran or one was skipped, when no example app was measured, and when the site has no links to check
+
+### Code review fixes
+
+Scan verdicts change in both directions, and some findings get a new fingerprint: the ones in a handler that lives in another file than its route, and the ones on a line whose secret is now masked. Regenerate baselines after upgrading.
+
+**JavaScript and TypeScript**
+
+- Role checks written as `roles.includes(req.user.role)` are recognised when the role is the caller's
+- Comparing the caller's tenant, or the list of tenants the caller belongs to, with the one in the request counts as a resource check in either operand order and whatever the variable is called. Comparing it with a constant no longer counts
+- An ownership comparison stored in a constant counts when a later branch acts on it
+- A 401 or 403 that depends on a credential header, or on what a helper found for it, counts as authentication in handlers and middleware
+- Middleware that calls `next()` for callers without a session is no longer taken for a login check, and optional login on a whole app or router no longer marks its routes as public. Scans may report more unauthenticated changes (PSC-AUTHN-011)
+- Path conditions inside Next.js, Express, Hono, and Fastify middleware are evaluated for each route
+- NestJS: a roles guard that lets callers through when no role is declared counts only where a role is declared, and middleware applied with `consumer.apply().forRoutes()` is read
+- Handlers are read when they are wrapped, bound, class fields, members of an exported object, or the last item of an array. Wrappers defined in the project are judged by their code
+- Routes registered with `app.openapi(createRoute(...), handler)` are extracted, and hooks of plugins made with `fastify-plugin` apply to the parent
+- Next.js: middleware under a top-level `src/` is found, and routes with a URL segment called `app` or `pages` are no longer missed
+- Imports through `baseUrl` in tsconfig.json or jsconfig.json are resolved
+- Code after a JSX element is no longer skipped
+- A finding in a handler that lives in another file than its route now points to that file, so inline `permiscope-ignore` comments there work. These findings get a new fingerprint: recreate a baseline that contains them
+- Writing an audit log entry from a JavaScript or TypeScript handler is no longer counted as the change that the handler makes
+- A captcha token, or a record named `session` that was looked up by a request value, is no longer taken for a login
+- A JavaScript ownership helper counts only when the handler may act on its answer
+
+**Python, agents, and MCP**
+
+- Agent tools that close over the caller, such as `toolsFor(userId)` or a user looked up before the tools are made, are recognized as scoped to that caller in JavaScript, TypeScript, and Python
+- Agent tools written as classes are found: LangChain and CrewAI `BaseTool`, smolagents `Tool`, and LangChain.js `StructuredTool` and `Tool`. So are `function_tool(fn)`, `mcp.tool()(fn)`, and tools registered on a server that is passed to an untyped parameter
+- Python MCP servers are judged with the HTTP middleware around them and with an assigned `mcp.auth`, so a server behind a bearer-token middleware is no longer reported as unauthenticated. CORS and similar middleware is still no check
+- Python dependencies, decorators, hooks, and handlers that reject a request without a valid credential count as authentication whatever they are called
+- A FastAPI dependency that returns `None` for an anonymous request no longer counts as authentication, unless the handler or another dependency rejects the missing user
+- FastAPI routes protected by `APIKeyHeader`, `HTTPBasic`, `OAuth2AuthorizationCodeBearer`, and the other security schemes are recognized as authenticated
+- Flask blueprints and FastAPI routers are found when they are imported from another module, and routes whose prefix is not a literal are kept. Routers that cannot be resolved are counted in the coverage
+- Decorators on a Flask `before_request` hook are read
+- Identities from Flask-JWT-Extended (`get_jwt_identity()`, `get_current_user()`, and claims of `get_jwt()`) are recognized
+- Python helpers that are given the loaded record, such as `ensure_owner(order, user)`, are followed. A helper whose answer is ignored, printed, or logged is no check
+- Django REST Framework object permissions count only when a view's own `get_object` calls `check_object_permissions`, and what that method reads and checks is part of the handler
+- When a scan holds several Django projects, each is judged by its own settings
+- Requirements files in a `requirements/` directory are read for known vulnerable versions
+- The `dontAsk` permission mode is no longer reported as a permission bypass
+- One unreadable agent configuration file no longer drops the results of the others
+
+**Rules**
+
+- PSC-AUTHN-016 reports NestJS, Fastify, and Hono tokens that are issued without an expiry, reading the module or plugin defaults, the call's options, and the `exp` claim
+- PSC-MCP-002 finds token passthrough when the tool's call is written on one line or the token is copied to another variable first
+- PSC-AUTHZ-008 finds a full user record sent inside an object, such as `res.json({ user })`, and no longer says a password is exposed when the code removes it first
+- PSC-AUTHZ-004 accepts a request body that a handler or middleware replaced with the result of its schema
+- PSC-MCP-005 no longer reports a server that binds every interface when its code enforces authentication and validates Host or Origin
+- PSC-TOKEN-008 no longer mistakes Django's own `user.groups` relation for the Entra ID groups claim
+- PSC-AUTHN-001 rates decoding a token only to read when it expires as low severity
+- PSC-AUTHN-003 states what PyJWT and python-jose do when no audience is passed, at low confidence
+- Fewer false positives: Python constants that only name a key, test and development settings classes, identity headers on responses, a fast digest that bcrypt or another slow hash takes, session fixation where the session lives in the cookie, and middleware that marks a failed sign-in and continues
+- Token findings say plainly when a token never expires, and no longer say that anyone can read an encrypted Auth.js session token
+- `PSC-AUTHZ-001` reports reads by ID that only check that the record is `active` or `live`
+- A documented 404 in a NestJS decorator or Fastify schema no longer hides `PSC-AUTHN-011` or `PSC-AUTHZ-012`, and Flask and FastAPI handlers that only abort are no longer reported by `PSC-AUTHN-011`
+- `PSC-AUTHZ-004` reports DRF viewsets that let clients set `is_superuser`, `is_staff`, `groups`, or `user_permissions` through a `fields = "__all__"` user serializer
+- PSC-AUTHN-004 reports a hardcoded JWT key that is converted to bytes first, such as `Buffer.from('…')`
+
+**Reports, diff, and the Action**
+
+- Goldfish briefs mask secrets that span several lines, such as private key blocks and keys in wrapped `jwt` calls
+- Reports mask a JWT key in a wrapped call or inside `Buffer.from`, `createSecretKey` or `TextEncoder().encode`. The fingerprint of a finding on such a line changes, so regenerate a baseline that holds one
+- SARIF output has unique rule tags, `justification` on suppressions and percent-encoded paths, so code scanning accepts it
+- The GitHub Action no longer uploads suppressed or baselined findings to code scanning
+- `permiscope diff --base REF` compares with the merge base of REF and HEAD, so newer commits on the base branch no longer count as changes of the pull request
+- `permiscope diff` matches findings in files that git reports as renamed, and findings of routes that moved to another file, instead of listing them as new and resolved
+- `permiscope diff` lists files it could not analyze (`not_analyzed` in JSON) and no longer counts their findings as resolved
+- Every report names the files that could not be parsed and the Python version that ran the scan. With `--fail-on`, a warning on stderr says what the gate did not check
+- Review verdicts change the posture rating of the areas they cover
+- `--fail-on` keeps its exit code when the reader of the output stops early, for example `| head`
+- `--limit` rejects values below 1
+- SQL tables are read the same whatever ends the statement, such as `ENGINE=InnoDB`, `WITHOUT ROWID` or `PARTITION BY`. Drizzle and TypeORM models are read past nested options and methods
+- SQL, Drizzle and TypeORM files with many unclosed blocks no longer hold up a scan
+- Markdown reports escape repository text, so a route or a setting cannot break a table, or become a link, an image or HTML
+- The Mermaid access graph no longer merges routes whose names differ only in punctuation
+- A saved scan with values outside the format, or a verdicts or baseline file that is nested too deeply, is a usage error (exit 2)
+- `-o` writes to devices and pipes, such as `/dev/stdout` and `>(command)`; a symbolic link to one is still replaced, not followed
+- A code file that could not be parsed lowers the coverage rating to partial
+
+**Docs, site, and examples**
+
+- Every workflow example that uploads SARIF grants `actions: read`, which private repositories need
+- Accuracy figures follow the shipped calibration, and the published totals count only open-source projects, not the repository's own examples
+- The FAQ, docs home, and landing page say that authorization design defaults to Permit and names the alternatives
+- The rating tables explain the probability cutoff and registrations that could not be read, and report examples write under `.permiscope/`
+- The landing page prints in full, its GitHub link has an accessible name on phones, and the footer's Permit.io link is underlined
+- The secure FastAPI app limits an organization's patient list to clinicians and admins and audits lists of patients and records; the secure Flask app no longer lets an owner resubmit a decided expense; the secure Express app uses Express 5, so a failed handler answers 500 instead of stopping the server
+- The Node apps no longer carry partial lockfiles, and both Express apps ship their initial database migration
+- `scripts/calibrate.py --write` refuses to run without `--reviews`
+
 ### Brand, site, and docs
 
 - New identity for Permit Permiscope: a mark that draws a periscope as a P whose foot kicks into a checkmark, Permit.io's orange and violet, and Bricolage Grotesque, Manrope, and IBM Plex Mono. Logos, icons, and colours are in `assets/brand/`
@@ -318,7 +415,7 @@ Regenerate a baseline that holds one of these, or the finding shows up as new on
 - **Goldfish:** row-level security and policy-as-code files count as counter-evidence only for authorization, agentic, and MCP findings, so "Policy-as-code without tests" is no longer contested by the policy files themselves. Project-level notes no longer appear in a brief's reading list
 - **More secrets redacted:** keys passed straight to `jwt.sign`/`jwt.verify`, `createHmac`, `hmac.new`, `cookieParser`, or `new TextEncoder().encode(...)` are masked in every format and in Goldfish briefs, and so is source text attached to entrypoints and MCP servers in `scan --format json` and `discover`
 - Dependency version specs such as `"jsonwebtoken": "^8.5.1"` are no longer redacted as secrets
-- **Faster on large TypeScript repositories:** resolving an import no longer searches the whole file list, and JavaScript and TypeScript sources are parsed once per scan instead of twice. Twenty's server (11,466 files) went from 109 to 40 seconds with identical results
+- **Faster on large TypeScript repositories:** resolving an import no longer searches the whole file list, and JavaScript and TypeScript sources are parsed once per scan instead of twice. A large server codebase went from 109 to 40 seconds with identical results
 - `PSC-MCP-005` findings describe their agentic impact like the other MCP rules
 - Fixed a malformed counter-evidence line and a duplicated claim in Goldfish briefs
 

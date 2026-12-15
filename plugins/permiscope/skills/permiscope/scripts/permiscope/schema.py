@@ -10,8 +10,9 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Pattern, Set, Tuple
 
+from . import lexer
 from .extract_py import parse_source
 from .files import FileSet, guard, is_test_path, language_of
 from .signals import OWNER_FIELD, TENANT_FIELD
@@ -29,33 +30,33 @@ _SENSITIVE_COLUMN = re.compile(
     r"bank_?account|salary|income|diagnosis|medical_?record)$"
 )
 _PY_ORM_BASES = re.compile(r"\b(?:Base|Model|SQLModel|DeclarativeBase|AbstractUser|AbstractBaseUser)\b")
-_PRISMA_ENUM = re.compile(r"^[ \t]*enum\s+(\w+)\s*\{(.*?)^[ \t]*\}", re.S | re.M)
-_PRISMA_MODEL = re.compile(r"^[ \t]*model\s+(\w+)\s*\{(.*?)^[ \t]*\}", re.S | re.M)
-_PRISMA_FIELD = re.compile(r"^[ \t]*(\w+)[ \t]+([A-Za-z_]\w*)(\[\])?(\?)?(.*)$")
-_PRISMA_COMPOSITE = re.compile(r"@@(?:id|unique)\s*\(\s*\[([^\]]+)\]")
-_PRISMA_RELATION_FK = re.compile(r"@relation\s*\([^)]*\bfields\s*:\s*\[([^\]]+)\]")
-_PRISMA_ENUM_VALUE = re.compile(r"^[ \t]*([A-Za-z_]\w*)\b")
+# Each of these ends at the opening bracket of a block; ``_blocks`` finds the end of it.
+_PRISMA_ENUM = re.compile(r"^[ \t]*enum\s+(\w+)\s*\{", re.M)
+_PRISMA_MODEL = re.compile(r"^[ \t]*model\s+(\w+)\s*\{", re.M)
 _SQL_CREATE_TABLE = re.compile(
-    r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?\s*\((.*?)\)\s*;",
-    re.S,
+    r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?\s*\("
+)
+_DRIZZLE_TABLE = re.compile(r"\b(?:pgTable|mysqlTable|sqliteTable)\s*\(\s*['\"]([A-Za-z_]\w*)['\"]\s*,\s*\{")
+_TYPEORM_ENTITY = re.compile(r"@Entity\s*\(")
+_PRISMA_FIELD = re.compile(r"^[ \t]*(\w+)[ \t]+([A-Za-z_]\w*)(\[\])?(\?)?(.*)$")
+_PRISMA_COMPOSITE = re.compile(r"@@(?:id|unique)\s*\(\s*\[([^\[\]]+)\]")
+_PRISMA_RELATION_FK = re.compile(r"@relation\s*\([^()]*\bfields\s*:\s*\[([^\[\]]+)\]")
+_PRISMA_ENUM_VALUE = re.compile(r"^[ \t]*([A-Za-z_]\w*)\b")
+# A quoted text ends at the end of its line at the latest, so that a stray quote does not hide the rest of a dump.
+_SQL_TOKEN = re.compile(
+    r"""/\*(?:[\s\S]*?\*/|[\s\S]*)|--[^\n]*|'(?:[^'\\\n]|\\[^\n])*'?|"[^"\n]*"?|`[^`\n]*`?"""
 )
 _SQL_COL = re.compile(r"^[ \t]*[\"`]?([A-Za-z_]\w*)[\"`]?[ \t]+([A-Za-z_]\w*)(.*)$")
 _SQL_REF = re.compile(r"(?i)\bREFERENCES\s+(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?")
 _SQL_RLS = re.compile(
     r"(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b"
-    r"|\bCREATE\s+POLICY\b[^\n;]*?\bON\s+(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?"
+    r"|\bCREATE\s+POLICY\b(?:(?!\bCREATE\s+POLICY\b)[^\n;])*?\bON\s+(?:[\w\"`]+\.)?[\"`]?([A-Za-z_]\w*)[\"`]?"
 )
 _SQL_SKIP_COL = {"constraint", "primary", "foreign", "unique", "check", "index", "key"}
-_DRIZZLE_TABLE = re.compile(
-    r"\b(?:pgTable|mysqlTable|sqliteTable)\s*\(\s*['\"]([A-Za-z_]\w*)['\"]\s*,\s*\{(.*?)\}\s*(?:,|\))",
-    re.S,
-)
 _DRIZZLE_COL = re.compile(r"^[ \t]*([A-Za-z_$]\w*)[ \t]*:(.*)$")
 _DRIZZLE_REF = re.compile(r"\.references\s*\(\s*\(\)\s*=>\s*([A-Za-z_$]\w*)\.")
-_TYPEORM_ENTITY = re.compile(
-    r"@Entity\s*\((?:[^)]*['\"]([A-Za-z_]\w*)['\"][^)]*)?\)[^{]*\bclass\s+([A-Za-z_$]\w*)[^{]*\{(.*?)^[ \t]*\}",
-    re.S | re.M,
-)
+_TYPEORM_TABLE = re.compile(r"(?:^|\bname\s*:)\s*['\"]([A-Za-z_]\w*)['\"]")
+_TYPEORM_CLASS = re.compile(r"\bclass\s+([A-Za-z_$]\w*)")
 _TYPEORM_FIELD = re.compile(r"^[ \t]*(?:public|private|protected|readonly\s+)?([A-Za-z_$]\w*)[?!]?\s*:\s*([A-Za-z_$]\w*)")
 _TYPEORM_REL = re.compile(r"@(?:ManyToOne|OneToOne)\s*\(\s*\(\)\s*=>\s*([A-Za-z_$]\w*)")
 
@@ -176,26 +177,44 @@ def build_schema_index(files: FileSet, errors: Optional[List[str]] = None) -> Sc
     return idx
 
 
-def _strip_prisma_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+def _blocks(opener: Pattern[str], clean: str, skel: str) -> Iterator[Tuple["re.Match[str]", int]]:
+    """Each match of ``opener`` whose last character opens a bracket, with the index of the bracket that closes it.
+
+    A match inside an earlier block is skipped, so every character is read once however deep a file nests."""
+    done = 0
+    for m in opener.finditer(clean):
+        close = lexer.find_matching(skel, m.end() - 1)
+        if m.start() >= done and close >= 0:
+            done = close
+            yield m, close
+
+
+def _own_lines(clean: str, skel: str, start: int, end: int) -> Iterator[str]:
+    """The lines between two brackets that do not start inside a nested bracket, such as an option or a method body."""
+    depth = 0
+    while start < end:
+        stop = clean.find("\n", start, end)
+        stop = end if stop < 0 else stop
+        if depth == 0:
+            yield clean[start:stop]
+        depth += sum((ch in "([{") - (ch in ")]}") for ch in skel[start:stop])
+        start = stop + 1
 
 
 def _parse_prisma(text: str, idx: SchemaIndex) -> None:
-    clean = _strip_prisma_comments(text)
-    for m in _PRISMA_ENUM.finditer(clean):
+    clean, skel, _ = lexer.lex_js(text)  # Prisma writes strings and comments as JavaScript does
+    for m, close in _blocks(_PRISMA_ENUM, clean, skel):
         enum_name = _norm(m.group(1))
         variants = [
-            vm.group(1) for line in m.group(2).splitlines()
+            vm.group(1) for line in clean[m.end():close].splitlines()
             if (vm := _PRISMA_ENUM_VALUE.match(line)) and not line.lstrip().startswith("@@")
         ]
         if variants:
             idx.enums[enum_name] = len(variants)
-    for m in _PRISMA_MODEL.finditer(clean):
+    for m, close in _blocks(_PRISMA_MODEL, clean, skel):
         name = m.group(1)
-        body = m.group(2)
         sm = SchemaModel(name=name, direct_owner=_norm(name) in _OWNER_MODELS)
-        for line in body.splitlines():
+        for line in clean[m.end():close].splitlines():
             stripped = line.strip()
             if not stripped:
                 continue
@@ -263,18 +282,22 @@ def _parse_python_models(text: str, idx: SchemaIndex) -> None:
             idx.models[_norm(node.name)] = sm
 
 
+def _blank_sql(text: str, quotes: str) -> str:
+    """Replace comments, and what stands in one of these ``quotes``, with spaces."""
+    return _SQL_TOKEN.sub(lambda m: re.sub(r"[^\n]", " ", m.group()) if m.group()[0] in "/-" + quotes else m.group(), text)
+
+
 def _parse_sql(text: str, idx: SchemaIndex) -> None:
-    clean = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    clean = re.sub(r"--[^\n]*", "", clean)
-    for rm in _SQL_RLS.finditer(clean):
-        table = rm.group(1) or rm.group(2)
+    clean = _blank_sql(text, "'")
+    for policy in _SQL_RLS.finditer(_blank_sql(text, "")):
+        table = policy.group(1) or policy.group(2)
         if table:
             for key in _singular_keys(table):
                 idx.rls_tables.add(key)
-    for tm in _SQL_CREATE_TABLE.finditer(clean):
-        name, body = tm.group(1), tm.group(2)
+    for tm, close in _blocks(_SQL_CREATE_TABLE, clean, _blank_sql(text, "'\"`")):
+        name = tm.group(1)
         sm = idx.models.get(_norm(name)) or SchemaModel(name=name, direct_owner=_norm(name) in _OWNER_MODELS)
-        for line in re.split(r"[,\n]", body):
+        for line in re.split(r"[,\n]", clean[tm.end():close]):
             cm = _SQL_COL.match(line)
             if not cm:
                 continue
@@ -297,12 +320,11 @@ def _parse_sql(text: str, idx: SchemaIndex) -> None:
 
 
 def _parse_js_models(text: str, idx: SchemaIndex) -> None:
-    clean = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    clean = re.sub(r"//[^\n]*", "", clean)
-    for tm in _DRIZZLE_TABLE.finditer(clean):
-        name, body = tm.group(1), tm.group(2)
+    clean, skel, _ = lexer.lex_js(text)
+    for tm, close in _blocks(_DRIZZLE_TABLE, clean, skel):
+        name = tm.group(1)
         sm = idx.models.get(_norm(name)) or SchemaModel(name=name, direct_owner=_norm(name) in _OWNER_MODELS)
-        for line in body.splitlines():
+        for line in _own_lines(clean, skel, tm.end(), close):
             cm = _DRIZZLE_COL.match(line)
             if not cm:
                 continue
@@ -320,16 +342,23 @@ def _parse_js_models(text: str, idx: SchemaIndex) -> None:
                         sm.direct_owner = True
         if sm.fields:
             _register(idx, name, sm)
-    for em in _TYPEORM_ENTITY.finditer(clean):
-        table_name = em.group(1) or em.group(2)
-        body = em.group(3)
-        sm = idx.models.get(_norm(table_name)) or SchemaModel(name=em.group(2), direct_owner=_norm(table_name) in _OWNER_MODELS)
-        for rel in _TYPEORM_REL.finditer(body):
+    entities = list(_blocks(_TYPEORM_ENTITY, clean, skel))
+    for (em, args_end), following in zip(entities, [m.start() for m, _ in entities[1:]] + [len(clean)]):
+        cls = _TYPEORM_CLASS.search(skel, args_end, following)
+        start = skel.find("{", cls.end(), following) if cls else -1
+        end = lexer.find_matching(skel, start)
+        if cls is None or end < 0:
+            continue
+        end = min(end, following)
+        table = _TYPEORM_TABLE.search(clean[em.end():args_end])
+        table_name = table.group(1) if table else cls.group(1)
+        sm = idx.models.get(_norm(table_name)) or SchemaModel(name=cls.group(1), direct_owner=_norm(table_name) in _OWNER_MODELS)
+        for rel in _TYPEORM_REL.finditer(clean, start, end):
             for key in _singular_keys(rel.group(1)):
                 sm.fk_targets.add(key)
                 if key in _OWNER_MODELS:
                     sm.direct_owner = True
-        for line in body.splitlines():
+        for line in _own_lines(clean, skel, start + 1, end):
             fm = _TYPEORM_FIELD.match(line)
             if not fm:
                 continue
@@ -341,7 +370,7 @@ def _parse_js_models(text: str, idx: SchemaIndex) -> None:
                 sm.direct_owner = True
         if sm.fields:
             _register(idx, table_name, sm)
-            _register(idx, em.group(2), sm)
+            _register(idx, cls.group(1), sm)
 
 
 def _register(idx: SchemaIndex, name: str, sm: SchemaModel) -> None:
@@ -350,14 +379,13 @@ def _register(idx: SchemaIndex, name: str, sm: SchemaModel) -> None:
 
 
 def _compute_ownership(idx: SchemaIndex) -> None:
-    owned: Set[str] = {k for k, m in idx.models.items() if m.direct_owner}
-    changed = True
-    while changed:
-        changed = False
-        for k, m in idx.models.items():
-            if k in owned:
-                continue
-            if m.fk_targets & owned:
-                owned.add(k)
-                changed = True
-    idx.owned_models = owned
+    children: Dict[str, List[str]] = {}
+    for key, model in idx.models.items():
+        for target in model.fk_targets:
+            children.setdefault(target, []).append(key)
+    pending = [k for k, m in idx.models.items() if m.direct_owner]
+    while pending:
+        key = pending.pop()
+        if key not in idx.owned_models:
+            idx.owned_models.add(key)
+            pending += children.get(key, [])

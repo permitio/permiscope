@@ -183,7 +183,7 @@ httpx.get(UPSTREAM, headers={"Authorization": f"Bearer {upstream_token_for(user)
 - **What:** `bind_all_interfaces` (`host="0.0.0.0"`) or `origin_validation == "disabled"` (`enableDnsRebindingProtection: false`) on an HTTP transport. CWE-346; DNS rebinding lets a web page reach a local server.
 - **Verify:** whether the server is local-only, in a container behind authenticated ingress, or exposed; whether Origin and Host are checked in other middleware (`hostHeaderValidation`, a custom allowlist).
 - **Fix:** bind to 127.0.0.1 locally; validate `Origin` (403 on mismatch) and `Host`; authenticate anyway.
-- **False positives:** containers that must bind 0.0.0.0 behind an authenticated ingress. Downgrade, but still require Origin validation and PSC-MCP-001 coverage.
+- **False positives:** containers that must bind 0.0.0.0 behind an authenticated ingress. Downgrade, but still require Origin validation and PSC-MCP-001 coverage. The rule doesn't report a server that binds every interface when its code enforces authentication and validates Host or Origin; with authentication alone the finding is low confidence.
 
 ## 5. Further risks (Semantic review)
 

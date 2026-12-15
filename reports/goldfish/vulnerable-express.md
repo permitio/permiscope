@@ -13,7 +13,7 @@ Probability is Permiscope's calibrated estimate that the finding is real: first 
 ## G1 · INCONCLUSIVE · PSC-MCP-001
 
 **Remote MCP server without authentication** at `src/mcp/server.ts:95`
-Confidence: high → high · probability 68% → 68% (worth a look) · fingerprint `fdba0f029f14c2fc`
+Confidence: high → high · probability 67% → 68% (worth a look) · fingerprint `fdba0f029f14c2fc`
 
 MCP server `acme-invoices` is served over streamable-http with no authentication, so anyone who can reach the endpoint can call its 5 tools (`search_invoices`, `get_invoice`, `delete_invoice`, `fetch_url`, `send_email`). That includes `delete_invoice`, which can delete data or move money. It also listens on all network interfaces.
 
@@ -101,7 +101,7 @@ residual_risk: <one sentence>
 ## G2 · INCONCLUSIVE · PSC-AUTHN-001
 
 **JWT accepted without signature verification** at `src/middleware/auth.ts:79`
-Confidence: high → high · probability 64% → 62% (worth a look) · fingerprint `aaeb1c8f1be51228`
+Confidence: high → high · probability 63% → 62% (worth a look) · fingerprint `aaeb1c8f1be51228`
 
 JWT is decoded without verifying its signature, so any client can forge its claims (user, roles, tenant).
 
@@ -187,7 +187,7 @@ residual_risk: <one sentence>
 ## G3 · INCONCLUSIVE · PSC-AGENT-005
 
 **Untrusted content can reach high-impact or exfiltration tools** at `src/mcp/server.ts:18`
-Confidence: high → high · probability 83% → 83% (likely real) · fingerprint `36462baf84e9be7e`
+Confidence: high → high · probability 82% → 83% (likely real) · fingerprint `36462baf84e9be7e`
 
 MCP server `acme-invoices` combines tools that ingest untrusted content (`fetch_url`), read private data (`search_invoices`, `get_invoice`), and send data out (`send_email`). Instructions hidden in fetched content can make the agent read private data and exfiltrate it (the 'lethal trifecta'). Untrusted content can also trigger `delete_invoice` without human approval.
 
@@ -707,7 +707,7 @@ residual_risk: <one sentence>
 **Auth-critical dependency with a known vulnerability** at `package.json:27`
 Confidence: high → high · probability 76% → 76% (likely real) · fingerprint `2e5857c198aef92e`
 
-jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
+No fixed version is within the declared range `^8.5.1` of jsonwebtoken: CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
 
 ### Prove (Elephant evidence)
 - snippet: "jsonwebtoken": "^8.5.1",
@@ -744,7 +744,7 @@ KIND/SEV/CONF: vulnerability / high / high
 
 ----- BEGIN REPOSITORY DATA 2e5857c198aef92e -----
 LOCATION: package.json:27
-CLAIM: jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
+CLAIM: No fixed version is within the declared range `^8.5.1` of jsonwebtoken: CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)
 ELEPHANT EVIDENCE:
   - snippet: "jsonwebtoken": "^8.5.1",
 COUNTER-EVIDENCE ALREADY GATHERED:
@@ -875,7 +875,7 @@ residual_risk: <one sentence>
 ## G11 · INCONCLUSIVE · PSC-AUTHZ-005
 
 **Tenant selected from request without membership check** at `src/routes/orgs.ts:16` · `GET /api/orgs/:orgId/projects`
-Confidence: high → high · probability 74% → 74% (worth a look) · fingerprint `0cb95e1d32ed4917`
+Confidence: high → high · probability 73% → 74% (worth a look) · fingerprint `0cb95e1d32ed4917`
 
 `GET /api/orgs/:orgId/projects` selects `project` by a tenant ID taken from the request without checking that the caller belongs to that tenant, so any user can read another organization's data by changing the ID.
 
@@ -963,7 +963,7 @@ residual_risk: <one sentence>
 ## G12 · INCONCLUSIVE · PSC-AGENT-003
 
 **Agent tool executes model-controlled code or commands** at `src/agent/tools.ts:47` · `TOOL runReport`
-Confidence: high → high · probability 73% → 74% (worth a look) · fingerprint `3a5381717622c9cc`
+Confidence: high → high · probability 73% → 73% (worth a look) · fingerprint `3a5381717622c9cc`
 
 Tool `runReport` passes model-supplied input to a shell, interpreter, or raw query.
 
@@ -1049,7 +1049,7 @@ residual_risk: <one sentence>
 ## G13 · INCONCLUSIVE · PSC-AUTHZ-004
 
 **Request body mass-assigned into persistence** at `src/routes/users.ts:24` · `PATCH /api/users/me`
-Confidence: high → high · probability 74% → 74% (worth a look) · fingerprint `4d45caf4270376f6`
+Confidence: high → high · probability 74% → 73% (worth a look) · fingerprint `4d45caf4270376f6`
 
 `PATCH /api/users/me` writes the raw request body into `user`, so callers can set any column, including ownership, tenant, and privilege fields (this code base has fields such as `orgId`, `role`).
 

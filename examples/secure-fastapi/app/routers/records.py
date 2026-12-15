@@ -39,7 +39,12 @@ def list_records(
     if patient_id is not None:
         stmt = stmt.where(Record.patient_id == patient_id)
     stmt = stmt.order_by(Record.created_at.desc()).limit(limit).offset(offset)
-    return list(db.scalars(stmt))
+    records = list(db.scalars(stmt))
+    audit.record(
+        db, "record.list", actor=current_user, resource_type="record", record_ids=[r.id for r in records]
+    )
+    db.commit()
+    return records
 
 
 @router.post("/", response_model=RecordOut, status_code=status.HTTP_201_CREATED)

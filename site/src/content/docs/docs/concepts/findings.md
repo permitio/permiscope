@@ -50,7 +50,7 @@ Confidence reflects how much of the path from request to data Permiscope could s
 
 Confidence describes what Permiscope could see. Probability answers the question you actually have: how likely is this finding to be real? It is a logistic model over the rule, kind, confidence, how many times the rule fired in the project, project size, and the screening signals, fitted on findings from open-source repositories that were judged real, false positive, or intended, plus the planted bugs in the example apps. The [benchmarks](/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) show how it was fitted and how well it does. Two limits matter when you read a number:
 
-- **Not every rule was judged.** The judged findings are authentication, authorization, agent, MCP, and lifecycle findings, with very few of the agent and MCP kind. Policy and token rules came after the fit, so their probability rests on kind and confidence alone.
+- **Not every rule was judged.** The judged findings are authentication, authorization, policy, agent, MCP, and lifecycle findings, with very few of the agent and MCP kind. No token finding was judged, so the probability of a token finding rests on its kind, its confidence, and the planted bugs in the example apps.
 - **It falls with project size.** The same finding scores lower in a larger repository.
 
 - **The balanced cutoff** (`calibration.cutoff` in the JSON; the current value is on the benchmarks page) is the threshold that best balances precision and recall across real-world and example findings. Reports show which findings are above it, and `--min-probability balanced` hides open findings below it on `scan`, `report`, `diff`, and `goldfish`. It keeps critical and high vulnerabilities at high confidence that nothing specific to the finding argues against and nobody has reviewed, whatever they score. Any number works too: `--min-probability 0.5` or `50%`; a number above the cutoff applies to every finding.
@@ -72,8 +72,8 @@ Permiscope avoids a single opaque score. Each area gets its own rating with a on
 
 | Rating | When |
 |---|---|
-| `at-risk` | At least one open critical or high finding with medium or high confidence. |
-| `needs-attention` | Open findings that warrant review, but nothing that meets the at-risk bar. |
+| `at-risk` | At least one open critical or high finding with medium or high confidence whose [probability](#probability) is at or above the balanced cutoff. |
+| `needs-attention` | Open findings that warrant review, but nothing that meets the at-risk bar. That includes critical and high findings below the cutoff, so read the reason beside the rating. |
 | `no-issues-detected` | No open findings at the configured depth. This is not a certification of correctness. |
 | `insufficient-evidence` | No relevant entrypoints, or more than half have `unknown` enforcement. |
 
@@ -82,7 +82,7 @@ Areas are `authentication`, `authorization`, `policy`, `tokens`, `agentic`, and 
 | Coverage | When |
 |---|---|
 | `limited` | No supported code analyzed, more files left out by configuration or size than analyzed, a web framework found but no routes extracted, more than 30% of code in unsupported languages, or more than 10% of files failing to parse. |
-| `partial` | More than 20% of entrypoints have unknown authentication, or a web framework without an extractor. |
+| `partial` | More than 20% of entrypoints have unknown authentication, route or tool registrations that were seen but couldn't be read, or a web framework without an extractor. |
 | `good` | None of these. Permiscope can't count routes written in a style it doesn't recognize; see the [known gaps](/docs/reference/supported-stacks/#known-gaps). |
 
 ## Coverage and limits

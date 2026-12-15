@@ -64,7 +64,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Unit tests, with warnings as errors
-        run: python -W error -m unittest discover -s tests -t .
+        run: python -W error .github/scripts/run_tests.py
       - name: Example evaluation
         run: python tests/eval_examples.py
 
@@ -101,13 +101,9 @@ jobs:
           diff -r plugin-dist second/plugin-dist
       - name: The installed wheel works outside the repository
         run: |
-          python -m venv /tmp/venv
-          /tmp/venv/bin/pip install --quiet dist/*.whl
-          cd /tmp
-          /tmp/venv/bin/permiscope --version
-          /tmp/venv/bin/permiscope scan "$GITHUB_WORKSPACE/examples/vulnerable-fastapi" --format html -o report.html
-          /tmp/venv/bin/permiscope goldfish "$GITHUB_WORKSPACE/examples/vulnerable-fastapi" --min-severity high --briefs-dir briefs -q
-          /tmp/venv/bin/permiscope scan "$GITHUB_WORKSPACE/examples/secure-fastapi" --fail-on low --min-confidence medium -q
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet dist/*.whl
+          python .github/scripts/check_wheel.py "$RUNNER_TEMP/venv/bin/permiscope"
 
   action:
     name: action
@@ -139,18 +135,7 @@ jobs:
           OPEN: ${{ steps.vulnerable.outputs.open-findings }}
           SARIF: ${{ steps.vulnerable.outputs.sarif }}
           SECURE_OPEN: ${{ steps.secure.outputs.open-findings }}
-        run: |
-          test "$OUTCOME" = failure
-          test "$OPEN" -gt 0
-          test "$SECURE_OPEN" = 0
-          python3 - "$SARIF" <<'PY'
-          import json, os, sys
-          sarif = json.load(open(sys.argv[1], encoding="utf-8"))
-          uris = {loc["physicalLocation"]["artifactLocation"]["uri"]
-                  for result in sarif["runs"][0]["results"] for loc in result["locations"]}
-          assert uris and all(u.startswith("examples/vulnerable-express-api/") for u in uris), sorted(uris)[:3]
-          assert all(os.path.isfile(u) for u in uris), [u for u in uris if not os.path.isfile(u)][:3]
-          PY
+        run: python3 .github/scripts/check_action.py
 
   dogfood-examples:
     name: dogfood-examples
@@ -186,8 +171,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read # checkout
+    # These replace the workflow's defaults instead of adding to them, so the shell is repeated.
     defaults:
       run:
+        shell: bash --noprofile --norc -euo pipefail {0}
         working-directory: site
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

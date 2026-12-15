@@ -264,7 +264,7 @@ def _next_commands(command: str, root: str, open_f: Sequence[Finding], *, shown:
     if entrypoints_cut:
         lines.append(f"- All entrypoints with evidence: `{command} discover {root} --format json`")
     lines += [
-        f"- Rule details, verification steps, and tests: `{command} explain <RULE_ID>`",
+        f"- Rule details, fix guidance, and tests: `{command} explain <RULE_ID>`",
         f"- Mermaid for chat or a PR: `{command} graph {root} --view exposure` (also `--view agents`, `--view access`)",
         f"- Visual report for the user, one offline file (add `--verdicts FILE` after review): "
         f"`{command} scan {root} --format html -o .permiscope/report.html`",

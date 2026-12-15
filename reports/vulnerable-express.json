@@ -4,7 +4,7 @@
     "version": "0.4.2"
   },
   "root": "examples/vulnerable-express-api",
-  "scanned_at": "2026-12-14T15:10:38+00:00",
+  "scanned_at": "2026-12-15T13:06:24+00:00",
   "inventory": {
     "languages": {
       "typescript": 25
@@ -18,7 +18,7 @@
         "category": "agent-framework",
         "label": "Vercel AI SDK",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "@supabase/supabase-js",
@@ -36,16 +36,16 @@
         "category": "jwt",
         "label": "jsonwebtoken",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "@modelcontextprotocol/sdk",
         "ecosystem": "npm",
-        "version": "1.32.1",
+        "version": "1.32.0",
         "category": "mcp",
         "label": "MCP TypeScript SDK",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "@prisma/client",
@@ -54,7 +54,7 @@
         "category": "orm",
         "label": "Prisma",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "prisma",
@@ -72,7 +72,7 @@
         "category": "session",
         "label": "express-session",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "zod",
@@ -81,7 +81,7 @@
         "category": "validation",
         "label": "Zod",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "express",
@@ -90,7 +90,7 @@
         "category": "web-framework",
         "label": "Express",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       },
       {
         "name": "cors",
@@ -99,7 +99,7 @@
         "category": "web-security",
         "label": "cors",
         "manifest": "package.json",
-        "locked": true
+        "locked": false
       }
     ],
     "frameworks": [
@@ -143,7 +143,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/agent/tools.ts"
         }
       ],
       "tags": [
@@ -409,7 +409,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -455,7 +455,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -501,7 +501,7 @@
           "raw_body": false,
           "guarded": false,
           "unguarded_mutation": false,
-          "file": null
+          "file": "src/mcp/server.ts"
         }
       ],
       "tags": [
@@ -1324,6 +1324,7 @@
       ],
       "authz": "scoped-query",
       "authz_evidence": [
+        "line 81: role check `membership?.role === 'owner' || (membership?.role === 'bill\u2026`",
         "line 71: query scoped to the caller"
       ],
       "id_params": [
@@ -1788,7 +1789,7 @@
         "session({ name: 'acme.sid', secret: '\u00abredacted\u00bb', resave: false, saveUninitialized: false, cookie: { secure: false, ht",
         "optionalAuth"
       ],
-      "authn": "public",
+      "authn": "none",
       "authn_evidence": [
         "optionalAuth (public / identity optional)"
       ],
@@ -2155,7 +2156,7 @@
         "served by POST /mcp (src/mcp/server.ts:93)"
       ],
       "assumptions": [],
-      "remediation": "Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec requires: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.",
+      "remediation": "Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec describes: in TypeScript, `requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio transport.",
       "tests": [
         "A tool call without a bearer token gets 401 with a WWW-Authenticate header.",
         "A token issued for a different resource is rejected."
@@ -2173,7 +2174,7 @@
       "fingerprint": "fdba0f029f14c2fc",
       "status": "open",
       "suppression": null,
-      "probability": 0.68,
+      "probability": 0.676,
       "screening": [
         {
           "key": "project-authz",
@@ -2219,7 +2220,7 @@
       "fingerprint": "aaeb1c8f1be51228",
       "status": "open",
       "suppression": null,
-      "probability": 0.623,
+      "probability": 0.619,
       "screening": [
         {
           "key": "verify-in-module",
@@ -2267,7 +2268,7 @@
       "fingerprint": "36462baf84e9be7e",
       "status": "open",
       "suppression": null,
-      "probability": 0.828,
+      "probability": 0.826,
       "screening": [
         {
           "key": "project-authz",
@@ -2312,7 +2313,7 @@
       "fingerprint": "89081a657399cf74",
       "status": "open",
       "suppression": null,
-      "probability": 0.781,
+      "probability": 0.778,
       "screening": [
         {
           "key": "project-authz",
@@ -2357,7 +2358,7 @@
       "fingerprint": "84def26a1dcc2ec8",
       "status": "open",
       "suppression": null,
-      "probability": 0.781,
+      "probability": 0.778,
       "screening": [
         {
           "key": "project-authz",
@@ -2399,7 +2400,7 @@
       "fingerprint": "4ea528cb7b8b701b",
       "status": "open",
       "suppression": null,
-      "probability": 0.765,
+      "probability": 0.762,
       "screening": [],
       "review": null
     },
@@ -2439,7 +2440,7 @@
       "fingerprint": "0ff4ca3af0cc9535",
       "status": "open",
       "suppression": null,
-      "probability": 0.765,
+      "probability": 0.762,
       "screening": [
         {
           "key": "project-authz",
@@ -2485,7 +2486,7 @@
       "fingerprint": "2174f159941cbc7c",
       "status": "open",
       "suppression": null,
-      "probability": 0.765,
+      "probability": 0.762,
       "screening": [
         {
           "key": "project-authz",
@@ -2502,7 +2503,7 @@
       "kind": "vulnerability",
       "severity": "high",
       "confidence": "high",
-      "message": "jsonwebtoken 8.5.1 is affected by CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)",
+      "message": "No fixed version is within the declared range `^8.5.1` of jsonwebtoken: CVE-2022-23540, CVE-2022-23541, CVE-2022-23539: Signature validation bypass without explicit algorithms, RS/HS key confusion, and insecure legacy key types. (fixed in 9.0.0)",
       "location": {
         "path": "package.json",
         "line": 27,
@@ -2528,7 +2529,7 @@
       "fingerprint": "2e5857c198aef92e",
       "status": "open",
       "suppression": null,
-      "probability": 0.764,
+      "probability": 0.761,
       "screening": [],
       "review": null
     },
@@ -2568,7 +2569,7 @@
       "fingerprint": "aced6f9c9c63f322",
       "status": "open",
       "suppression": null,
-      "probability": 0.744,
+      "probability": 0.74,
       "screening": [
         {
           "key": "project-authz",
@@ -2613,7 +2614,7 @@
       "fingerprint": "0cb95e1d32ed4917",
       "status": "open",
       "suppression": null,
-      "probability": 0.741,
+      "probability": 0.738,
       "screening": [
         {
           "key": "project-authz",
@@ -2663,7 +2664,7 @@
       "fingerprint": "3a5381717622c9cc",
       "status": "open",
       "suppression": null,
-      "probability": 0.736,
+      "probability": 0.733,
       "screening": [
         {
           "key": "project-authz",
@@ -2709,7 +2710,7 @@
       "fingerprint": "4d45caf4270376f6",
       "status": "open",
       "suppression": null,
-      "probability": 0.736,
+      "probability": 0.733,
       "screening": [
         {
           "key": "project-authz",
@@ -2759,7 +2760,7 @@
       "fingerprint": "68803962886bac35",
       "status": "open",
       "suppression": null,
-      "probability": 0.73,
+      "probability": 0.727,
       "screening": [
         {
           "key": "project-authz",
@@ -2803,7 +2804,7 @@
       "fingerprint": "c200d496b031852f",
       "status": "open",
       "suppression": null,
-      "probability": 0.716,
+      "probability": 0.713,
       "screening": [
         {
           "key": "project-authz",
@@ -2855,7 +2856,7 @@
       "fingerprint": "63ce804d70f09ad8",
       "status": "open",
       "suppression": null,
-      "probability": 0.692,
+      "probability": 0.689,
       "screening": [
         {
           "key": "project-authz",
@@ -2903,7 +2904,7 @@
       "fingerprint": "2bf629242eef43b0",
       "status": "open",
       "suppression": null,
-      "probability": 0.686,
+      "probability": 0.683,
       "screening": [],
       "review": null
     },
@@ -2940,7 +2941,7 @@
       "fingerprint": "c3dd0bb95bb8a94d",
       "status": "open",
       "suppression": null,
-      "probability": 0.659,
+      "probability": 0.655,
       "screening": [
         {
           "key": "gateway-caveat",
@@ -2983,7 +2984,7 @@
       "fingerprint": "00d66b807481cf58",
       "status": "open",
       "suppression": null,
-      "probability": 0.658,
+      "probability": 0.654,
       "screening": [],
       "review": null
     },
@@ -3020,7 +3021,7 @@
       "fingerprint": "b34390e01170ab86",
       "status": "open",
       "suppression": null,
-      "probability": 0.658,
+      "probability": 0.654,
       "screening": [
         {
           "key": "placeholder-value",
@@ -3066,7 +3067,7 @@
       "fingerprint": "70a6d8faf274a025",
       "status": "open",
       "suppression": null,
-      "probability": 0.642,
+      "probability": 0.638,
       "screening": [
         {
           "key": "project-authz",
@@ -3112,7 +3113,7 @@
       "fingerprint": "d78a1c25a4c0e05c",
       "status": "open",
       "suppression": null,
-      "probability": 0.642,
+      "probability": 0.638,
       "screening": [
         {
           "key": "project-authz",
@@ -3158,7 +3159,7 @@
       "fingerprint": "339e78e7cc12e2c5",
       "status": "open",
       "suppression": null,
-      "probability": 0.642,
+      "probability": 0.638,
       "screening": [
         {
           "key": "project-authz",
@@ -3205,7 +3206,7 @@
       "fingerprint": "bed964eeadc26035",
       "status": "open",
       "suppression": null,
-      "probability": 0.596,
+      "probability": 0.592,
       "screening": [
         {
           "key": "project-authz",
@@ -3252,7 +3253,7 @@
       "fingerprint": "6e56f85cfcf30871",
       "status": "open",
       "suppression": null,
-      "probability": 0.573,
+      "probability": 0.569,
       "screening": [
         {
           "key": "project-authz",
@@ -3299,7 +3300,7 @@
       "fingerprint": "2fec457733d40dd9",
       "status": "open",
       "suppression": null,
-      "probability": 0.573,
+      "probability": 0.569,
       "screening": [
         {
           "key": "project-authz",
@@ -3347,7 +3348,7 @@
       "fingerprint": "eb26c411521a1856",
       "status": "open",
       "suppression": null,
-      "probability": 0.562,
+      "probability": 0.558,
       "screening": [
         {
           "key": "project-authz",
@@ -3394,7 +3395,7 @@
       "fingerprint": "3f97ac16de69f59c",
       "status": "open",
       "suppression": null,
-      "probability": 0.517,
+      "probability": 0.513,
       "screening": [
         {
           "key": "project-authz",
@@ -3446,7 +3447,7 @@
       "fingerprint": "b951ebddfee160b2",
       "status": "open",
       "suppression": null,
-      "probability": 0.517,
+      "probability": 0.513,
       "screening": [
         {
           "key": "project-authz",
@@ -3494,7 +3495,7 @@
       "fingerprint": "4a43113352fc4ca6",
       "status": "open",
       "suppression": null,
-      "probability": 0.452,
+      "probability": 0.448,
       "screening": [
         {
           "key": "authn-vocabulary-nearby",
@@ -3544,7 +3545,7 @@
       "fingerprint": "33e06cf39167b77a",
       "status": "open",
       "suppression": null,
-      "probability": 0.139,
+      "probability": 0.137,
       "screening": [
         {
           "key": "project-authz",
@@ -3599,7 +3600,7 @@
       "fingerprint": "61ed92451a7836b5",
       "status": "open",
       "suppression": null,
-      "probability": 0.139,
+      "probability": 0.137,
       "screening": [
         {
           "key": "project-authz",
@@ -3683,7 +3684,7 @@
       "fingerprint": "0a629985a87c503c",
       "status": "open",
       "suppression": null,
-      "probability": 0.939,
+      "probability": 0.938,
       "screening": [
         {
           "key": "project-authz",
@@ -3733,7 +3734,7 @@
       "fingerprint": "46d7f99ea80fbef9",
       "status": "open",
       "suppression": null,
-      "probability": 0.892,
+      "probability": 0.891,
       "screening": [],
       "review": null
     },
@@ -3772,7 +3773,7 @@
       "fingerprint": "fed1339829689cc0",
       "status": "open",
       "suppression": null,
-      "probability": 0.846,
+      "probability": 0.843,
       "screening": [],
       "review": null
     },
@@ -3811,7 +3812,7 @@
       "fingerprint": "ac1c3247dcdbd81f",
       "status": "open",
       "suppression": null,
-      "probability": 0.846,
+      "probability": 0.843,
       "screening": [],
       "review": null
     },
@@ -3822,7 +3823,7 @@
       "kind": "hardening",
       "severity": "medium",
       "confidence": "medium",
-      "message": "Self-contained tokens are issued here but nothing in the code can revoke one: no token version, deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token before it never expires.",
+      "message": "Self-contained tokens are issued here but nothing in the code can revoke one: no token version, deny-list, or session store. Logout, a password reset, or a compromised account cannot end a token that never expires.",
       "location": {
         "path": "src/lib/tokens.ts",
         "line": 12,
@@ -3853,7 +3854,7 @@
       "fingerprint": "de5571eb19c5eb77",
       "status": "open",
       "suppression": null,
-      "probability": 0.818,
+      "probability": 0.815,
       "screening": [],
       "review": null
     },
@@ -3889,7 +3890,7 @@
       "fingerprint": "7eea4eb9b7071e74",
       "status": "open",
       "suppression": null,
-      "probability": 0.816,
+      "probability": 0.813,
       "screening": [],
       "review": null
     },
@@ -3928,7 +3929,7 @@
       "fingerprint": "0bd47a4c2f6da38a",
       "status": "open",
       "suppression": null,
-      "probability": 0.812,
+      "probability": 0.81,
       "screening": [],
       "review": null
     },
@@ -3967,7 +3968,7 @@
       "fingerprint": "b0afa07eeb41bd69",
       "status": "open",
       "suppression": null,
-      "probability": 0.735,
+      "probability": 0.732,
       "screening": [],
       "review": null
     },
@@ -4003,7 +4004,7 @@
       "fingerprint": "ca30c67403f929d6",
       "status": "open",
       "suppression": null,
-      "probability": 0.73,
+      "probability": 0.727,
       "screening": [],
       "review": null
     },
@@ -4046,7 +4047,7 @@
       "fingerprint": "df3733aa918dcda2",
       "status": "open",
       "suppression": null,
-      "probability": 0.73,
+      "probability": 0.727,
       "screening": [],
       "review": null
     },
@@ -4085,7 +4086,7 @@
       "fingerprint": "4360b02154fea837",
       "status": "open",
       "suppression": null,
-      "probability": 0.725,
+      "probability": 0.722,
       "screening": [
         {
           "key": "project-authz",
@@ -4126,7 +4127,7 @@
       "fingerprint": "4a87111c434e1d04",
       "status": "open",
       "suppression": null,
-      "probability": 0.662,
+      "probability": 0.658,
       "screening": [],
       "review": null
     },
@@ -4165,7 +4166,7 @@
       "fingerprint": "1ac166abd09b3bac",
       "status": "open",
       "suppression": null,
-      "probability": 0.641,
+      "probability": 0.637,
       "screening": [
         {
           "key": "project-authz",
@@ -4210,7 +4211,7 @@
       "fingerprint": "17ecac9593656458",
       "status": "open",
       "suppression": null,
-      "probability": 0.641,
+      "probability": 0.637,
       "screening": [
         {
           "key": "project-authz",
@@ -4255,7 +4256,7 @@
       "fingerprint": "75f12bfc5a531451",
       "status": "open",
       "suppression": null,
-      "probability": 0.641,
+      "probability": 0.637,
       "screening": [
         {
           "key": "project-authz",
@@ -4272,7 +4273,7 @@
       "kind": "vulnerability",
       "severity": "medium",
       "confidence": "medium",
-      "message": "Removing the membership here does not touch tokens that already carry the user's organization or role claims, so the removed member keeps access to that organization until their token never expires.",
+      "message": "Removing the membership here does not touch tokens that already carry the user's organization or role claims, so the removed member keeps access to that organization indefinitely, because their token never expires.",
       "location": {
         "path": "src/routes/orgs.ts",
         "line": 36,
@@ -4301,7 +4302,7 @@
       "fingerprint": "192635878599a1a0",
       "status": "open",
       "suppression": null,
-      "probability": 0.596,
+      "probability": 0.592,
       "screening": [],
       "review": null
     },
@@ -4343,7 +4344,7 @@
       "fingerprint": "2c40c66c42eafc14",
       "status": "open",
       "suppression": null,
-      "probability": 0.233,
+      "probability": 0.23,
       "screening": [],
       "review": null
     },
@@ -4385,7 +4386,7 @@
       "fingerprint": "94bd840f0a75d359",
       "status": "open",
       "suppression": null,
-      "probability": 0.233,
+      "probability": 0.23,
       "screening": [],
       "review": null
     },
@@ -4468,7 +4469,7 @@
       "fingerprint": "09a8431c2e483e4d",
       "status": "open",
       "suppression": null,
-      "probability": 0.944,
+      "probability": 0.943,
       "screening": [
         {
           "key": "project-authz",
@@ -4490,7 +4491,7 @@
       "kind": "architectural-risk",
       "severity": "low",
       "confidence": "high",
-      "message": "This token carries `role`. Those values are copied in when the token is issued, so a removed role, a revoked permission, or an offboarded user keeps that access until the token never expires.",
+      "message": "This token carries `role`. Those values are copied in when the token is issued, so a removed role, a revoked permission, or an offboarded user keeps that access indefinitely, because the token never expires.",
       "location": {
         "path": "src/lib/tokens.ts",
         "line": 12,
@@ -4564,7 +4565,7 @@
       "fingerprint": "15d28c5375485bbd",
       "status": "open",
       "suppression": null,
-      "probability": 0.916,
+      "probability": 0.915,
       "screening": [],
       "review": null
     },
@@ -4602,7 +4603,7 @@
       "fingerprint": "8dd55039eba4e6a0",
       "status": "open",
       "suppression": null,
-      "probability": 0.915,
+      "probability": 0.914,
       "screening": [],
       "review": null
     },
@@ -4637,7 +4638,7 @@
       "fingerprint": "25e386d642a3ef56",
       "status": "open",
       "suppression": null,
-      "probability": 0.892,
+      "probability": 0.891,
       "screening": [],
       "review": null
     },
@@ -4675,7 +4676,7 @@
       "fingerprint": "4804b789b5b9b2a0",
       "status": "open",
       "suppression": null,
-      "probability": 0.888,
+      "probability": 0.887,
       "screening": [],
       "review": null
     },
@@ -4717,7 +4718,7 @@
       "fingerprint": "a33e91bb26105bce",
       "status": "open",
       "suppression": null,
-      "probability": 0.884,
+      "probability": 0.882,
       "screening": [],
       "review": null
     },
@@ -4755,7 +4756,7 @@
       "fingerprint": "57722c60813219cc",
       "status": "open",
       "suppression": null,
-      "probability": 0.853,
+      "probability": 0.851,
       "screening": [],
       "review": null
     },
@@ -4793,7 +4794,7 @@
       "fingerprint": "1ef58319df4fecfd",
       "status": "open",
       "suppression": null,
-      "probability": 0.826,
+      "probability": 0.823,
       "screening": [],
       "review": null
     },
@@ -4832,7 +4833,7 @@
       "fingerprint": "5fdc8b3c71e6f14d",
       "status": "open",
       "suppression": null,
-      "probability": 0.507,
+      "probability": 0.503,
       "screening": [],
       "review": null
     },
@@ -4871,7 +4872,7 @@
       "fingerprint": "5072aca1c82d1fef",
       "status": "open",
       "suppression": null,
-      "probability": 0.507,
+      "probability": 0.503,
       "screening": [],
       "review": null
     },
@@ -4910,7 +4911,7 @@
       "fingerprint": "80b77e4a95f10da4",
       "status": "open",
       "suppression": null,
-      "probability": 0.431,
+      "probability": 0.427,
       "screening": [
         {
           "key": "project-authz",
@@ -4955,7 +4956,7 @@
       "fingerprint": "b6db486808e852cd",
       "status": "open",
       "suppression": null,
-      "probability": 0.431,
+      "probability": 0.427,
       "screening": [
         {
           "key": "project-authz",
@@ -5000,7 +5001,7 @@
       "fingerprint": "1edccc764c13c70d",
       "status": "open",
       "suppression": null,
-      "probability": 0.431,
+      "probability": 0.427,
       "screening": [
         {
           "key": "project-authz",
@@ -5044,7 +5045,7 @@
       "fingerprint": "39d172efccbaf570",
       "status": "open",
       "suppression": null,
-      "probability": 0.703,
+      "probability": 0.699,
       "screening": [
         {
           "key": "project-authz",
@@ -5056,14 +5057,16 @@
     }
   ],
   "coverage": {
-    "files_seen": 32,
-    "files_analyzed": 31,
+    "files_seen": 33,
+    "files_analyzed": 32,
     "skipped": {
       "excluded": 1
     },
     "by_language": {
-      "json": 4,
+      "json": 3,
       "markdown": 1,
+      "sql": 1,
+      "toml": 1,
       "prisma": 1,
       "typescript": 25
     },
@@ -5825,6 +5828,30 @@
       },
       {
         "source": "entrypoint:PATCH /api/projects/:id",
+        "target": "role:support",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "role:admin",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "role:billing",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
+        "target": "role:owner",
+        "type": "checks_role",
+        "provenance": "inferred"
+      },
+      {
+        "source": "entrypoint:POST /api/invoices/:id/void",
         "target": "role:support",
         "type": "checks_role",
         "provenance": "inferred"
@@ -7762,7 +7789,7 @@
     {
       "area": "coverage",
       "rating": "good",
-      "rationale": "Analyzed 31 files and 39 entrypoints with 3 unknown-authn."
+      "rationale": "Analyzed 32 files and 39 entrypoints with 3 unknown-authn."
     }
   ],
   "agentic_delta": [

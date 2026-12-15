@@ -19,10 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from . import probability
-from .model import Finding
+from .model import VERDICTS, Finding
 from .redact import redact_line
 
-VERDICTS = ("confirmed", "likely", "dismissed", "intended", "needs-runtime")
 # Verdicts that take a finding off the to-do list: wrong, or right but deliberate.
 SET_ASIDE = ("dismissed", "intended")
 _TOP_KEYS = {"$schema", "verdicts"}
@@ -54,6 +53,8 @@ def load_verdicts(path: Path) -> Dict[str, Verdict]:
         raise VerdictsError(f"{where}: cannot read verdicts ({exc})") from exc
     except json.JSONDecodeError as exc:
         raise VerdictsError(f"{where}: invalid JSON at line {exc.lineno}: {exc.msg}") from exc
+    except RecursionError as exc:
+        raise VerdictsError(f"{where}: the JSON is nested too deeply for a verdicts file") from exc
     return parse_verdicts(data, where)
 
 

@@ -284,6 +284,28 @@ def option_present(f: Any, args: List[str], idx: int, key: str) -> bool:
     return bool(re.fullmatch(r"\s*[\w$.]+\s*", text)) and found_between(re.compile(rf"\b{key}\b"), f.code, 0, len(f.code))
 
 
+_JS_ASSIGNED = re.compile(r"(?<![\w$.])([\w$]+)(?=\s*(?::[^=\n]{1,200})?=(?![=>])\s*(?:await\s+)?([^\s])([\w$.]*\s*\(?))")
+_JS_OBJECT = re.compile(r"\b(?:const|let|var)\s+([\w$]+)(?=\s*(?::[^=\n]{1,200})?=\s*\{)")
+
+
+def js_set_elsewhere(f: Any, offset: int, args: List[str], options_at: int = 2) -> bool:
+    """A token's payload or options are built by a call, or the options are declared in another file."""
+    payload = args[0].strip() if args else ""
+    options = args[options_at].strip() if 0 <= options_at < len(args) else ""
+    if re.match(r"(?:await\s+)?[\w$.]+\s*\(", payload):
+        return True
+    if "..." in payload and re.search(r"\.\.\.\s*(?:await\s+)?[\w$.]+\s*\(", payload):
+        return True
+    if re.fullmatch(r"[\w$]+", payload):
+        assigned = last_named(_JS_ASSIGNED, f.skel, payload, js_scopes(f, offset)[-1][0], offset)
+        if assigned and assigned.group(2) != "{" and assigned.group(3).endswith("("):
+            return True
+    if "..." in options:
+        return True
+    name = re.match(r"[A-Za-z_$][\w$]*", options)
+    return name is not None and last_named(_JS_OBJECT, f.skel, name.group(0), 0, len(f.skel)) is None
+
+
 _BRACKET = re.compile(r"[()\[\]{}]")
 
 
@@ -382,6 +404,7 @@ _STUB_PY_RESP = frozenset({
     "Response", "PlainTextResponse", "JSONResponse", "HttpResponse", "HttpResponseNotAllowed",
     "HttpResponseNotFound", "HttpResponseGone", "make_response", "jsonify",
 })
+_STUB_PY_STOPS = frozenset({"abort", "HTTPException", "Http404", "NotImplementedError"})
 _STUB_PY_NAMED = frozenset({"HttpResponseNotAllowed", "HttpResponseNotFound", "HttpResponseGone"})
 _STUB_PY_STATUSES_ALL = frozenset({404, 405, 410, 501})
 
@@ -398,6 +421,18 @@ def _py_has_stub_status(node: ast.AST, allow_204: bool) -> bool:
     return False
 
 
+def _outer_bodies(f: Any, start: int, end: int) -> List[Tuple[int, int]]:
+    """The bodies, without their braces, of the functions in ``code[start:end]`` that are not inside another one."""
+    bodies = [(brace + 1, close - 1) for _, brace, close in _function_bodies(f.skel)]
+    bodies += [(arrow + 2, close) for arrow, close in _arrow_expressions(f.skel)]
+    bodies += [(fn.body_start + 1, fn.body_end - 1) for fn in f.funcs.values() if f.skel[fn.body_start] == "{"]
+    out: List[Tuple[int, int]] = []
+    for body in sorted(b for b in bodies if start <= b[0] < end):
+        if not out or body[0] >= out[-1][1]:
+            out.append(body)
+    return out
+
+
 def is_stub_handler(ctx: ScanContext, ep: Entrypoint) -> bool:
     """Whether ``ep`` is a single-statement no-op stub returning/throwing a static 404/405/410/501 (or read-only 204)."""
     if ep.data_ops or ep.capabilities:
@@ -405,35 +440,20 @@ def is_stub_handler(ctx: ScanContext, ep: Entrypoint) -> bool:
     allow_204 = ep.method in ("GET", "HEAD", "OPTIONS")
     f = ctx.js_files.get(ep.file)
     if f is not None:
-        starts = f.lines.starts
-        start_off = starts[ep.line - 1] if 1 <= ep.line <= len(starts) else 0
-        end_line = max(ep.line, ep.end_line)
-        end_off = starts[end_line] if end_line < len(starts) else len(f.code)
-        brace = f.skel.find("{", start_off, end_off)
-        arrow = f.skel.find("=>", start_off, end_off)
-        if brace >= 0 and (arrow < 0 or brace < arrow or f.skel[arrow + 2:brace].strip() == ""):
-            close = lexer.find_matching(f.skel, brace)
-            if close < 0:
+        start_off = f.lines.line_start(ep.line)
+        end_off = start_off + len(ctx.entrypoint_code(ep))
+        codes = []
+        for body, end in _outer_bodies(f, start_off, end_off):
+            code, skel = (text[body:end].strip().rstrip(";").strip() for text in (f.code, f.skel))
+            calls = (m.group(1).split(".")[-1] for m in re.finditer(r"([\w$.]+)\s*\(", skel))
+            if ";" in skel or _STUB_EFFECT.search(skel) or any(c not in _STUB_JS_CALLS for c in calls):
                 return False
-            body_code = f.code[brace + 1:close].strip()
-            body_skel = f.skel[brace + 1:close].strip()
-        elif arrow >= 0:
-            body_code = f.code[arrow + 2:end_off].strip()
-            body_skel = f.skel[arrow + 2:end_off].strip()
-        else:
-            return False
-        body_code = body_code.rstrip(";").strip()
-        body_skel = body_skel.rstrip(";").strip()
-        if not body_skel or ";" in body_skel or _STUB_EFFECT.search(body_skel):
-            return False
-        for m in re.finditer(r"([\w$.]+)\s*\(", body_skel):
-            if m.group(1).split(".")[-1] not in _STUB_JS_CALLS:
-                return False
-        return bool(_STUB_JS_STATUS_ALL.search(body_code) or (allow_204 and _STUB_JS_STATUS_READ.search(body_code)))
+            codes.append(code)
+        return any(_STUB_JS_STATUS_ALL.search(c) or (allow_204 and _STUB_JS_STATUS_READ.search(c)) for c in codes)
     mod = ctx.py_modules.get(ep.file)
     if mod is not None:
-        fn = py_function_at(mod, ep.line)
-        if fn is None:
+        fn = py_function_at(mod, ep.end_line)  # ``ep.line`` can be the line of a decorator
+        if fn is None or fn.name != (ep.handler or "").split(".")[-1]:
             return False
         stmts = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
         if len(stmts) != 1:
@@ -441,10 +461,10 @@ def is_stub_handler(ctx: ScanContext, ep: Entrypoint) -> bool:
         stmt = stmts[0]
         if any(isinstance(sub, ast.Name) and sub.id in ("request", "req") for sub in ast.walk(stmt)):
             return False
+        calls = {(_call_name(sub) or "").split(".")[-1] for sub in ast.walk(stmt) if isinstance(sub, ast.Call)}
+        if calls - _STUB_PY_RESP - _STUB_PY_STOPS:
+            return False
         if isinstance(stmt, ast.Return) and stmt.value is not None:
-            for sub in ast.walk(stmt.value):
-                if isinstance(sub, ast.Call) and (_call_name(sub) or "").split(".")[-1] not in _STUB_PY_RESP:
-                    return False
             return _py_has_stub_status(stmt.value, allow_204)
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             if (_call_name(stmt.value) or "").split(".")[-1] == "abort":

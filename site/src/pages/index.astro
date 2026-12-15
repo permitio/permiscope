@@ -376,6 +376,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 <span class="k">permissions:</span>
 <span class="k">  contents:</span> read
 <span class="k">  security-events:</span> write
+<span class="k">  actions:</span> read
 <span class="k">jobs:</span>
 <span class="k">  permiscope:</span>
 <span class="k">    runs-on:</span> ubuntu-latest
@@ -461,6 +462,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 					Every recommendation starts with a fix you can ship on your own: a scoped query, a <code>can()</code>{' '}
 					helper, OPA, Cedar, or OpenFGA. When findings point to tenant-aware RBAC, ReBAC, or agent delegation,
 					Permiscope shows how that maps to <a href={PERMIT_URL} rel="noopener">Permit.io</a>, as one option.
+					Only a new authorization design defaults to Permit, and it names the alternatives.
 				</p>
 				<a href={href('/docs/guides/permit/')}>Using Permiscope with Permit.io</a>
 			</div>

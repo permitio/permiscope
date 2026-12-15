@@ -244,3 +244,17 @@ pre {
 	opacity: 1;
 	translate: 0 0;
 }
+/* Nothing scrolls into view on paper, so print shows every end state. The scoped page styles are more specific. */
+@media print {
+	.motion [data-reveal],
+	.motion .hero__copy > *,
+	.motion .catch__finding,
+	.motion .gf li,
+	.motion .missing__slot {
+		opacity: 1 !important;
+		translate: none !important;
+		clip-path: none !important;
+		animation: none !important;
+		transition: none !important;
+	}
+}
