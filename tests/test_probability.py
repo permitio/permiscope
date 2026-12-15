@@ -1,3 +1,5 @@
+import contextlib
+import io
 import importlib.util
 import math
 import random
@@ -288,6 +290,17 @@ class CalibrateScript(unittest.TestCase):
         constrained = self.cal.fit_review_weights(rows)
         self.assertEqual(0.0, constrained["engine"])
         self.assertGreater(constrained["reviewer"], 0.0)
+
+
+class CalibrateArguments(unittest.TestCase):
+    def test_writing_without_reviews_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            _calibrate().main(["--dataset", "does-not-exist.json", "--write"])
+        self.assertEqual(2, stop.exception.code)
+        self.assertIn("--write needs --reviews", err.getvalue())
+        with self.assertRaises(FileNotFoundError):  # a fit that writes nothing may leave the reviews out
+            _calibrate().main(["--dataset", "does-not-exist.json"])
 
 
 if __name__ == "__main__":
