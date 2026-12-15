@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, SCRIPTS
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 # The branch rules on main name these checks. Renaming one blocks every pull request until the rules change too.
@@ -372,6 +373,58 @@ class CheckDist(unittest.TestCase):
         found = self.problems()
         self.assertIn("linux.permiscope.tar.gz: no plugin.json at its root", found)
         self.assertIn("the plugin archives differ", found)
+
+
+class CheckWheel(unittest.TestCase):
+    def setUp(self):
+        self.check = _script("check_wheel")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def problems(self, code=None):
+        """What is wrong with the engine in this checkout, or with a command that only runs `code`."""
+        command = [sys.executable, "-c", code] if code else [sys.executable, str(SCRIPTS / "permiscope.py")]
+        return self.check.problems(command, self.tmp)
+
+    def test_the_engine_passes(self):
+        self.assertEqual([], self.problems())
+
+    def test_a_command_that_does_nothing_fails(self):
+        found = self.problems("pass")
+        self.assertIn("permiscope --version is not the version in pyproject.toml", found)
+        self.assertIn(f"permiscope scan {self.check.VULNERABLE} --fail-on critical -q exited 0, expected 1.", found)
+        self.assertEqual(["no report.html", "no briefs/*.md"], found[-2:])
+
+    def test_a_command_that_always_fails_does_not_pass_the_secure_twin(self):
+        self.assertIn(f"permiscope scan {self.check.SECURE} --fail-on low --min-confidence medium -q exited 1, expected 0.",
+                      self.problems("raise SystemExit(1)"))
+
+    def test_wrong_usage_exits_2(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(2, self.check.main([]))
+
+
+class CheckAction(unittest.TestCase):
+    APP = "examples/vulnerable-express-api/package.json"
+
+    def problems(self, uris=(APP,), **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            sarif = Path(tmp, "permiscope.sarif")
+            locations = [{"physicalLocation": {"artifactLocation": {"uri": uri}}} for uri in uris]
+            sarif.write_text(json.dumps({"runs": [{"results": [{"locations": locations}]}]}), encoding="utf-8")
+            return _script("check_action").problems(
+                {"OUTCOME": "failure", "OPEN": "3", "SECURE_OPEN": "0", "SARIF": str(sarif), **env}, ROOT)
+
+    def test_the_expected_results_pass(self):
+        self.assertEqual([], self.problems())
+
+    def test_each_wrong_result_fails(self):
+        for env in ({"OUTCOME": "success"}, {"OPEN": "0"}, {"OPEN": ""}, {"SECURE_OPEN": "1"}, {"SECURE_OPEN": ""},
+                    {"SARIF": ""}, {"uris": ()}, {"uris": ("package.json",)},
+                    {"uris": (self.APP, "examples/vulnerable-express-api/gone.js")}):
+            with self.subTest(**env):
+                self.assertEqual(1, len(self.problems(**env)))
 
 
 if __name__ == "__main__":
