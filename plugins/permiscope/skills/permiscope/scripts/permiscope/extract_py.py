@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import lexer
@@ -2568,6 +2568,33 @@ def _action_perms(fn: Optional[ast.AST]) -> Optional[ast.AST]:
     return None
 
 
+@dataclass
+class _Getter:
+    """A view's own ``get_object``."""
+
+    body: BodyAnalysis
+    where: str
+    checks_object: bool  # runs the object permissions, itself or through the framework's method
+    extends: bool  # calls the framework's method, which reads the queryset
+    scoped: bool
+
+
+def _own_get_object(b: _PyBuilder, view: _ViewClass) -> Optional[_Getter]:
+    fn = view.methods.get("get_object")
+    if fn is None:
+        return None
+    mod = view.owners["get_object"]
+    code, _ = _body_code(mod, fn)
+    given = [a.arg for a, _ in _parameters(fn) if a.arg != "self"]
+    body, _, _ = b.analyze(mod, fn, id_params=given + ["pk", "kwargs"], identity_vars=[])
+    body.permissions = [h for h in body.permissions if "check_object_permissions" not in h.text]  # the permission classes say what it checks
+    for op in body.data_ops:
+        op.line, _ = view.located(mod, op.line)
+    extends = bool(re.search(r"super\s*\([^()]*\)\s*\.\s*get_object\s*\(", code))
+    by_caller = any(op.scoped for op in body.data_ops) if body.data_ops else bool(re.search(r"self\s*\.\s*request\s*\.\s*user\b", code)) and not extends
+    return _Getter(body, f"{mod.path}:{fn.lineno}", extends or "check_object_permissions" in code, extends, by_caller)  # type: ignore[attr-defined]
+
+
 def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.ClassDef, entry: _UrlEntry, facts: _Django) -> None:
     view = _view_class(p, mod, klass)
     is_drf = any(re.search(r"APIView|ViewSet", base) for base in view.bases)
@@ -2575,6 +2602,18 @@ def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.C
     paginated = facts.paginated or _chain_attr(view.chain, "pagination_class")[1] is not None or _chain_attr(view.chain, "paginate_by")[1] is not None
     queryset_ops = _queryset_ops(p, view, paginated)
     _, perm_value = _chain_attr(view.chain, "permission_classes")
+    getter = _own_get_object(b, view)
+
+    def loaded(op: str, detail: bool) -> List[DataOp]:
+        """The queryset access of an action, as narrowed by the view's own ``get_object``."""
+        ops = queryset_ops(op, detail)
+        if getter is None or not detail:
+            return ops
+        for data_op in ops:
+            data_op.scoped = data_op.scoped or getter.scoped
+        own = [replace(data_op) for data_op in getter.body.data_ops]
+        return (own or ops) if op == "read" and not getter.extends else (ops or own)
+
     for route in _view_routes(view, entry):
         ids = _id_params_from_path(route.path) or (["pk"] if route.detail else [])
         fn = route.fn
@@ -2587,18 +2626,25 @@ def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.C
                     data_op.line = klass.lineno
             own_code = _body_code(fmod, fn)[0]
             if getattr(fn, "name", "") in ("get_context_data", "form_valid"):  # runs around what the generic view does
-                body.data_ops = (queryset_ops(route.op, route.detail) if route.op != "custom" else []) + body.data_ops
+                body.data_ops = (loaded(route.op, route.detail) if route.op != "custom" else []) + body.data_ops
             elif route.op != "custom":
-                body.data_ops = body.data_ops or queryset_ops(route.op, route.detail)
+                body.data_ops = body.data_ops or loaded(route.op, route.detail)
             if re.search(r"self\s*\.\s*get_object\s*\(", own_code):
-                body.data_ops = body.data_ops or queryset_ops("read", True)
+                body.data_ops = body.data_ops or loaded("read", True)
             elif not re.search(r"super\s*\(\s*\)|self\s*\.\s*check_object_permissions\s*\(", own_code) and getattr(fn, "name", "") != "form_valid":
                 fetches = False
             if re.search(r"self\s*\.\s*(?:get_object|check_object_permissions)\s*\(", own_code):
                 fetches = True
         else:
             body, via, unresolved = BodyAnalysis(), [], False
-            body.data_ops = queryset_ops(route.op, route.detail)
+            body.data_ops = loaded(route.op, route.detail)
+        runs_getter = getter is not None and (fetches or (fn is None and route.detail))
+        if getter is not None and runs_getter:
+            data_ops = body.data_ops
+            body.merge(getter.body)
+            body.data_ops = data_ops
+        unchecked = getter is not None and runs_getter and not getter.checks_object and not (
+            fn is not None and "check_object_permissions" in _body_code(view.owners.get(getattr(fn, "name", ""), mod), fn)[0])
         deps = _DepInfo()
         for key in ("dispatch", getattr(fn, "name", "") or route.method.lower(), route.method.lower()):
             found = checks.get(key)
@@ -2609,7 +2655,10 @@ def _django_class_view(p: _PyProject, b: _PyBuilder, mod: PyModule, klass: ast.C
             perm = _view_perms(p, view, entry, facts, _Request(route.method, route.action), route.perms, view.owners.get(getattr(fn, "name", ""), mod))
             if perm_value is not None:
                 deps.names.append(f"permission_classes = {_chain_attr(view.chain, 'permission_classes')[0].seg(perm_value)}")  # type: ignore[union-attr]
-            if fetches:
+            if fetches and unchecked and getter is not None and perm.obj_authz == "resource":
+                perm.evidence = [e for e in perm.evidence if "has_object_permission" not in e] + [
+                    f"get_object never calls check_object_permissions, so the object permissions do not run ({getter.where})"]
+            elif fetches:
                 perm = _Perm(perm.obj_authn, perm.obj_authz).both(_Perm(perm.authn, perm.authz, evidence=perm.evidence))
             elif perm.obj_authz == "resource":
                 perm.evidence = [e for e in perm.evidence if "has_object_permission" not in e]

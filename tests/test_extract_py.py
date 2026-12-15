@@ -1020,5 +1020,42 @@ class Credentials(unittest.TestCase):
                 self.assertEqual({"/orders": want}, authn_of({"app.py": source}))
 
 
+class OwnGetObject(unittest.TestCase):
+    """What a view's own ``get_object`` reads and checks is part of its handlers."""
+
+    HEAD = ("from django.shortcuts import get_object_or_404\nfrom rest_framework import generics, permissions\nfrom rest_framework.views import APIView\n"
+            "class IsOwner(permissions.BasePermission):\n    def has_object_permission(self, request, view, obj):\n        return obj.owner == request.user\n")
+    PLAIN = "        return Note.objects.get(pk=pk)\n"
+
+    def authz(self, getter, base="APIView", perms="permissions.IsAuthenticated, IsOwner", mixin=""):
+        handler = "" if base != "APIView" else "    def delete(self, request, pk):\n        self.get_object(pk).delete()\n"
+        body = "" if getter is None else f"    def get_object(self, pk=None):\n{getter}"
+        views = self.HEAD + (f"class Found:\n{body}" if mixin else "") + (
+            f"class N({mixin}{base}):\n    queryset = Note.objects.all()\n    permission_classes = [{perms}]\n{'' if mixin else body}{handler}")
+        eps, _ = django({"app/urls.py": "from django.urls import path\nfrom . import views\nurlpatterns = [path('n/<int:pk>/', views.N.as_view())]\n", "app/views.py": views})
+        ep = eps["DELETE /n/<int:pk>/"]
+        return ep.authz, any("never calls check_object_permissions" in e for e in ep.authz_evidence)
+
+    def test_object_permissions_need_the_call(self):
+        for base in ("APIView", "generics.DestroyAPIView"):
+            with self.subTest(base=base):
+                self.assertEqual(("none", True), self.authz(self.PLAIN, base))
+                self.assertEqual(("none", True), self.authz("        return get_object_or_404(Note, pk=pk)\n", base, mixin="Found, "))
+                self.assertEqual(("resource", False), self.authz("        note = Note.objects.get(pk=pk)\n        self.check_object_permissions(self.request, note)\n        return note\n", base))
+                self.assertEqual(("resource", False), self.authz("        return super().get_object()\n", base))
+        self.assertEqual(("resource", False), self.authz(None, "generics.DestroyAPIView"))
+
+    def test_a_check_call_without_object_permissions_is_no_check(self):
+        checked = "        note = Note.objects.get(pk=pk)\n        self.check_object_permissions(self.request, note)\n        return note\n"
+        self.assertEqual("none", self.authz(checked, perms="permissions.IsAuthenticated")[0])
+
+    def test_checks_in_get_object(self):
+        owner = "        note = super().get_object()\n        if note.owner != self.request.user:\n            raise PermissionDenied\n        return note\n"
+        for base in ("APIView", "generics.DestroyAPIView"):
+            with self.subTest(base=base):
+                self.assertEqual("resource", self.authz(owner, base, "permissions.IsAuthenticated")[0])
+                self.assertEqual("scoped-query", self.authz("        return get_object_or_404(Note, pk=pk, owner=self.request.user)\n", base, "permissions.IsAuthenticated")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
