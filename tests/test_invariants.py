@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import unquote
 
 from tests.helpers import ROOT, schema_errors, temp_dir, write_tree
 
@@ -211,7 +212,7 @@ class Reports(unittest.TestCase):
                 for item in run["results"]:
                     self.assertIn(item["ruleId"], declared)
                     loc = item["locations"][0]["physicalLocation"]
-                    self.assertTrue((app / loc["artifactLocation"]["uri"]).is_file())
+                    self.assertTrue((app / unquote(loc["artifactLocation"]["uri"])).is_file())
                     self.assertGreaterEqual(loc["region"]["startLine"], 1)
                     self.assertTrue(item["partialFingerprints"]["permiscope/v1"])
 

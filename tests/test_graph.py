@@ -83,6 +83,15 @@ class Graph(unittest.TestCase):
         self.assertIn('  entrypoint_x["PUT /deals/{pk} [#lt;script#gt;alert(1)#lt;/script#gt;] #35;1;"]', md)
         self.assertIn("  entrypoint_x -->|authenticates with| identity_supabase", md)
 
+    def test_mermaid_draws_one_node_per_id(self):
+        ids = ["entrypoint:GET /user-profile/:id", "entrypoint:GET /user/profile/:id", "entrypoint:GET /é", "entrypoint:GET /ü"]
+        g = AccessGraph(nodes=[GraphNode(id=i, type="entrypoint", label=i) for i in ids],
+                        edges=[GraphEdge(source=s, target=f"resource:{n}", type="reads") for n, s in enumerate(ids)])
+        lines = to_mermaid(g).splitlines()
+        declared = [line.split("[", 1)[0].strip() for line in lines if "[" in line]
+        self.assertEqual(4, len(set(declared)))
+        self.assertEqual(4, len({line.split(" -->")[0] for line in lines if "-->" in line}))
+
 
 class GraphViaScan(unittest.TestCase):
     def test_scan_populates_graph(self):

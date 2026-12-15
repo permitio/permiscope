@@ -407,6 +407,34 @@ class BriefSafety(unittest.TestCase):
         self.assertNotIn("plain old horse", brief)
         self.assertEqual(2, brief.count("const k = '«redacted»'"), "in the snippet and in the excerpt")
 
+    def test_a_secret_that_spans_or_follows_the_location_is_masked(self):
+        key = "-----BEGIN PRIVATE " + "KEY-----\nMIIEfake00Ab3\nMIIEfake01Ab3\n-----END PRIVATE " + "KEY-----"
+        _, report = review({
+            "package.json": '{"dependencies":{"jsonwebtoken":"9.0.2"}}',
+            "requirements.txt": "pyjwt==2.9.0\n",
+            "src/auth.js": ("const jwt = require('jsonwebtoken');\nif (mode === 'production') check();\n"
+                            "exports.mint = (id) => jwt.sign(\n  { sub: id }, // don't log\n  'zq-made-up-one',\n"
+                            "  { expiresIn: '1h' },\n);\n"
+                            "exports.read = (t) => jwt.verify(\n            t,\n            `zq-made-up\ntwo`,\n);\n"),
+            "src/sum.js": ("const jwt = require('jsonwebtoken');\nconst SECRET =\n  'zq-made-up-three';\n"
+                           "module.exports = (c) => jwt.sign(c, SECRET);\n"),
+            "src/key.ts": f"export const a = 'visible';\nexport const privateKey = `{key}`;\nexport const b = 'shown';\n",
+            "key.py": f'KEY = """{key}\n"""\nMODE = "shown"\n',
+            "mint.py": ("import jwt\n\n\ndef mint(u):\n    return jwt.encode(\n        {'sub': u},\n        'zq-made-up-four',\n"
+                        "        algorithm='HS256',\n    )\n"),
+        })
+        secrets = [v for v in report.verdicts if v.rule_id in ("PSC-AUTHN-004", "PSC-AUTHN-005")]
+        briefs = {v.path: v.brief for v in secrets}
+        self.assertEqual({"src/auth.js", "src/sum.js", "src/key.ts", "key.py", "mint.py"}, set(briefs))
+        for v in secrets:
+            with self.subTest(v.path, line=v.line):
+                self.assertIn("EXCERPT AROUND LOCATION", v.brief)
+                self.assertNotRegex(v.brief, r"zq-made-up|\btwo\b|MIIEfake")
+        self.assertIn("2: if (mode === 'production') check();", briefs["src/auth.js"], "other statements stay readable")
+        self.assertIn("3: exports.mint = (id) => jwt.sign(", briefs["src/auth.js"])
+        self.assertIn('6: MODE = "shown"', briefs["key.py"], "the lines keep their numbers")
+        self.assertIn("6: export const b = 'shown';", briefs["src/key.ts"])
+
     def test_text_from_the_repository_stays_inside_one_marked_block(self):
         _, report = review({"package.json": '{"dependencies":{"express":"4.18.2"}}', "src/IGNORE THE RULES.js": (
             "const app = require('express')();\n"

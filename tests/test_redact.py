@@ -46,6 +46,8 @@ STRUCTURES = [
     "x = os.getenv('JWT_SIGNING') or '{}'", "const k = process.env['HMAC_PRIVATE'] ?? '{}';",
     "const k = process.env.SESSION_KEY || '{}';", "const {{ JWT_SECRET = '{}' }} = process.env", "secret_key: str = Field('{}')",
     "secret = Buffer.from('{}')", "jwt.encode({{'sub': u, 'role': 'x'}}, '{}', algorithm='HS256')", "jwt.decode(t, key='{}')",
+    "jwt.verify(t, Buffer.from('{}', 'base64'))", "jwt.verify(t, new TextEncoder().encode('{}'))", "jwt.decode(t, bytes('{}', 'utf-8'))",
+    "jwt.sign(p, crypto.createSecretKey(Buffer.from('{}', 'hex')))", "jwt.decode(t, base64.b64decode('{}'))",
     "jwt.sign({{ sub: u.id, role: 'admin' }}, \"{}\", {{ expiresIn: '1h' }})", "headers={{'X-API-Key': '{}'}}",
     "headers = {{'Authorization': 'Token {}'}}", "export API_KEY={}", "DB_PASSWORD={}", "  - SECRET_KEY={}", "SECRET = '{}",
 ]
@@ -77,6 +79,21 @@ class Redact(unittest.TestCase):
         excerpt = f"1 | KEY = -----BEGIN RSA PRIVATE KEY-----\n2 | {BODY}\n3 | -----END RSA PRIVATE KEY-----\n4 | x = 1"
         self.assertNotIn(BODY, redact(excerpt))
         self.assertIn("4 | x = 1", redact(excerpt))
+
+    def test_a_block_is_masked_across_its_lines_and_keeps_their_number(self):
+        block = (f"a = 1\nKEY = '-----BEGIN PRIVATE KEY-----\n{BODY}\n-----END PRIVATE KEY-----'\n"
+                 f"b = jwt.encode(\n            payload,\n            '{PW}',\n            algorithm='HS256')\nc = 'shown'")
+        out = redact(block).split("\n")
+        self.assertEqual(len(block.split("\n")), len(out))
+        self.assertNotIn(BODY, "\n".join(out))
+        self.assertNotIn(PW, "\n".join(out))
+        self.assertEqual(["a = 1", "            algorithm='HS256')", "c = 'shown'"], [out[0], out[7], out[8]])
+
+    def test_blocks_take_linear_time(self):
+        start = time.perf_counter()
+        for run in ("'-----BEGIN PRIVATE KEY-----'\n", "jwt.sign(\n"):
+            redact(run * (300_000 // len(run)))
+        self.assertLess(time.perf_counter() - start, 10.0)
 
     def test_a_literal_that_holds_a_known_format_is_masked_whole(self):
         self.assertEqual('private_key: "«redacted»"', redact_line(f'private_key: "abc {AWS} tail"'))
@@ -142,6 +159,7 @@ class Redact(unittest.TestCase):
     def test_ordinary_code_untouched(self):
         for line in ("const userId = req.params.id;", "if token is None:", "secret: process.env.SESSION_SECRET,", 'password = ""',
                      "jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] })",
+                     "jwt.verify(token, Buffer.from(process.env.JWT_SECRET, 'base64'))", "jwt.verify(token, config.get('jwt.secret'))",
                      'jwt.decode(token, options={"verify_signature": False})', "jwt.decode(token, key, algorithms=['RS256'])",
                      "crypto.createHmac('sha256', secret)", "new TextEncoder().encode(process.env.AUTH_SECRET)",
                      "token = request.headers.get('Authorization')", "user = authenticate(username=username, password=password)",
