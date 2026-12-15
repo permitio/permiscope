@@ -847,6 +847,8 @@ class Mw:
     path: Optional["_Path"] = None  # when the prefix is not a plain one
     method: str = ""  # the only method it runs for
     condition: str = ""  # why it may not run, when that is so
+    shared: bool = False  # runs for a whole application or router, so it is no decision about one route
+    undeclared: bool = False  # a guard that wants metadata which the handler does not have
 
 
 @dataclass(frozen=True)
@@ -1169,7 +1171,7 @@ class _Project:
                 evidence.append(v.evidence)
             if not v.resolved:
                 unresolved.append(mw.name)
-            if _AUTHN_STRENGTH[v.authn] > _AUTHN_STRENGTH[authn]:
+            if _AUTHN_STRENGTH[v.authn] > _AUTHN_STRENGTH[authn] and not (mw.shared and v.authn == "public"):
                 authn = v.authn
             if _AUTHZ_STRENGTH[v.authz] > _AUTHZ_STRENGTH[authz]:
                 authz = v.authz
@@ -2105,7 +2107,7 @@ class _Builder:
         if extra_authn[0] == "enforced" and authn == "none":
             authn = "enforced"
         authn_ev += extra_authn[1]
-        if authn == "none" and body.authn:
+        if authn in ("none", "public") and body.authn:
             authn = "enforced"
             authn_ev.append(f"line {body.authn[0].line}: `{body.authn[0].text[:70]}`")
         if authn == "none" and (not chain_resolved or unresolved_mw or not handler_resolved or extra_authn[0] == "unknown" or body.unread_checks):
@@ -2269,7 +2271,7 @@ def _express_family(p: _Project, b: _Builder) -> None:
 
     def placed(mw: Mw, base: str, condition: str = "") -> Mw:
         prefix = _join(base, mw.prefix) if mw.prefix else base
-        return replace(mw, prefix=prefix, condition=condition or mw.condition)
+        return replace(mw, prefix=prefix, condition=condition or mw.condition, shared=True)
 
     def walk(file: str, obj: str, base: str, inherited: List[Mw], resolved: bool, depth: int, stack: Set[Tuple[str, str]]) -> None:
         if depth > 8 or (file, obj) in stack or file not in per_file:
@@ -2334,7 +2336,7 @@ def _express_family(p: _Project, b: _Builder) -> None:
                 b.out.append(ep)
             elif isinstance(item, Mount) and item.target[0] and item.target[1]:
                 child_base = _join(base, item.prefix) if item.prefix else base
-                chain = active(offset) + [replace(m, prefix=child_base, path=None) for m in item.middleware]
+                chain = active(offset) + [replace(m, prefix=child_base, path=None, shared=True) for m in item.middleware]
                 walk(item.target[0], item.target[1], child_base, chain, resolved, depth + 1, stack)
 
     for path, f in sorted(p.files.items()):
@@ -2458,7 +2460,7 @@ def _nest(p: _Project, b: _Builder) -> None:
         if "@Controller" in f.code:
             with guard(p.errors, path, "NestJS extraction"):
                 root = _nest_root(p, path)
-                applied = [replace(g.mw, condition="" if g.root == root else "a global guard of another package")
+                applied = [replace(g.mw, shared=True, condition="" if g.root == root else "a global guard of another package")
                            for g in guards if g.root == root or g.library]
                 _nest_file(p, b, path, f, applied, composed)
     if p.unread_handlers:

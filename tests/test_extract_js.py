@@ -398,7 +398,7 @@ class MiddlewareDefinitions(unittest.TestCase):
               "exports.currentUser = (req, res, next) => {\n  if (!req.session?.jwt) { return next(); }\n"
               "  try { req.user = jwt.verify(req.session.jwt, KEY); } catch (e) {}\n  next();\n};\n")
         self.assertEqual("enforced", self.authn("const { validateToken } = require('./mw');\napp.use(validateToken);", {"mw.js": mw}))
-        self.assertEqual("public", self.authn("const { currentUser } = require('./mw');\napp.use(currentUser);", {"mw.js": mw}))
+        self.assertEqual("none", self.authn("const { currentUser } = require('./mw');\napp.use(currentUser);", {"mw.js": mw}))
 
     def test_what_cannot_be_resolved_is_unknown(self):
         for before in ("const { gate } = require('./not-here');\napp.use(gate);", "const { attachContext } = require('@acme/server');\napp.use(attachContext);",
@@ -1485,6 +1485,34 @@ class FastifyPlugins(unittest.TestCase):
         for register in ("app.register(require('@fastify/cors'));\n", "const cors = require('@fastify/cors');\napp.register(cors, { origin: true });\n", "app.register(require('@fastify/jwt'), { secret: s });\n"):
             with self.subTest(register=register):
                 self.assertEqual("none", self.authn(register))
+
+
+class SharedOptionalIdentity(unittest.TestCase):
+    """Middleware that identifies whoever it can says nothing about the routes behind it; on one route it is a decision."""
+
+    BODY = "async (req, res) => { await prisma.note.create({ data: { t: 1 } }); res.end(); }"
+
+    def authn(self, setup, route="app.post('/notes', %s);\n"):
+        found = entrypoints({"app.js": "const express = require('express');\nconst app = express();\n" + setup + route % self.BODY})[0]
+        return found.authn, " ".join(found.authn_evidence)
+
+    def test_app_and_router_level(self):
+        reads = "(req, res, next) => { const user = load(req); if (!user) return next(); req.user = user; next(); }"
+        for setup in ("app.use(optionalAuth);\n", f"app.use({reads});\n", "app.use('/notes', optionalAuth);\n", "const { auth } = require('express-openid-connect');\napp.use(auth({ authRequired: false }));\n"):
+            with self.subTest(setup=setup):
+                authn, evidence = self.authn(setup)
+                self.assertEqual("none", authn)
+                self.assertIn("optional", evidence)
+        self.assertEqual("none", self.authn("const r = express.Router();\nr.use(optionalAuth);\napp.use('/r', r);\n", "r.post('/notes', %s);\n")[0])
+        self.assertEqual("none", self.authn("const r = express.Router();\napp.use('/r', optionalAuth, r);\n", "r.post('/notes', %s);\n")[0])
+
+    def test_on_the_route(self):
+        self.assertEqual("public", self.authn("", "app.post('/notes', optionalAuth, %s);\n")[0])
+
+    def test_with_a_check_behind_it(self):
+        self.assertEqual("enforced", self.authn("app.use(optionalAuth);\napp.use(requireAuth);\n")[0])
+        self.BODY = "async (req, res) => { if (!req.user) return res.status(401).end(); await prisma.note.create({ data: { t: 1 } }); }"
+        self.assertEqual("enforced", self.authn("app.use(optionalAuth);\n")[0])
 
 
 if __name__ == "__main__":
