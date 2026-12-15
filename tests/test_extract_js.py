@@ -1378,5 +1378,18 @@ class OpenApiRoutes(unittest.TestCase):
         self.assertEqual(([], 1), (result.entrypoints, result.unread_routes))
 
 
+class HandlersInAnArray(unittest.TestCase):
+    def authn(self, handlers, before=""):
+        source = f"const app = require('express')();\nconst create = async (req, res) => {{ await prisma.note.create({{ data: {{ t: 1 }} }}); res.end(); }};\n{before}app.post('/notes', {handlers});\n"
+        found = entrypoints({"app.js": source})[0]
+        return found.authn, [o.op for o in found.data_ops]
+
+    def test_the_handler_is_the_last_one(self):
+        for handlers, before, authn in (("[requireAuth, create]", "", "enforced"), ("[requireAuth, [limit, create]]", "", "enforced"), ("chain", "const chain = [requireAuth, create];\n", "enforced"),
+                                        ("requireAuth, [create]", "", "enforced"), ("[logger, create]", "", "none"), ("[create]", "", "none")):
+            with self.subTest(handlers=handlers):
+                self.assertEqual((authn, ["create"]), self.authn(handlers, before))
+
+
 if __name__ == "__main__":
     unittest.main()

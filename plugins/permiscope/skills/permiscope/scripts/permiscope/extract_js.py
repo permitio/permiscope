@@ -1464,7 +1464,7 @@ class _Registrations:
 
     def verb(self, obj: str, methods: Sequence[str], spans: List[Tuple[int, int]], route_path: Optional[List[_Path]], offset: int, close: int) -> None:
         p, f = self.p, self.f
-        paths, rest = route_path, spans
+        paths, rest, depth = route_path, spans, 0
         if paths is None:
             if len(spans) < 2:
                 return
@@ -1472,6 +1472,12 @@ class _Registrations:
                 spans = spans[1:]  # Koa: router.get(name, path, ...handlers)
             paths = [] if _is_function_arg(f, spans[0]) else _paths(p, f, spans[0]) or [_Path("", sure=False)]
             rest = spans[1:]
+        while rest and depth < _MAX_ARRAY_DEPTH:  # `app.post('/notes', [requireAuth, create])`
+            name = _arg_text(f, rest[-1]).strip()
+            held = _const_span(f, name) if re.fullmatch(r"[A-Za-z_$][\w$]*", name) else rest[-1]
+            if held is None or f.skel[held[0]: held[0] + 1] != "[":
+                break
+            rest, depth = rest[:-1] + lexer.split_args(f.skel, held[0], lexer.find_matching(f.skel, held[0])), depth + 1
         if not paths or not rest:
             return
         last = rest[-1]
