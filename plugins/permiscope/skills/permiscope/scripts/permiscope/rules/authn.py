@@ -1677,7 +1677,7 @@ M013 = _meta(
 _OAUTH_PATTERNS = (
     (re.compile(r"(?i)\bresponse_type['\"]?\s*[=:]\s*['\"]?(?:id_token(?:\s|\+|%20)+)?token\b"),
      "OAuth implicit flow (`response_type=token`) returns access tokens in the URL fragment, where they leak through "
-     "history, referrers, and injected scripts."),
+     "browser history, redirects, and injected scripts."),
     (re.compile(r"(?i)\bgrant_type['\"]?\s*[=:]\s*['\"]?password\b"),
      "The OAuth resource-owner password grant hands the user's password to the client and cannot support MFA or "
      "phishing-resistant login."),

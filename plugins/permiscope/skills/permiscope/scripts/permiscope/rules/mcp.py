@@ -44,7 +44,7 @@ M001 = _meta(
     1, "Remote MCP server without authentication", "vulnerability", "high", "authentication external-boundary",
     "cwe:306 mcp:authorization",
     "An MCP server is reachable over HTTP and accepts tool calls without an access token.",
-    "Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec requires: in TypeScript, "
+    "Protect HTTP transports as an OAuth 2.1 resource server, as the MCP authorization spec describes: in TypeScript, "
     "`requireBearerAuth({ verifier, requiredScopes })` with a verifier that checks issuer, expiry and audience; in "
     "Python FastMCP, `token_verifier=` plus `AuthSettings(issuer_url=..., resource_server_url=..., "
     "required_scopes=[...])`. Publish protected resource metadata (RFC 9728). For local-only use, prefer the stdio "

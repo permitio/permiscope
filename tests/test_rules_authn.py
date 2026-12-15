@@ -1619,6 +1619,11 @@ class AuthnRules(unittest.TestCase):
             with self.subTest(extra):
                 self.assertEqual([], self.found("PSC-AUTHN-017", {**app, **extra}))
 
+    def test_a_url_fragment_does_not_leak_through_referrers(self):
+        found = hits(self._scan({"src/a.js": "const u = `https://idp.example/authorize?response_type=token`;\n"}), "PSC-AUTHN-013")
+        self.assertEqual(1, len(found))
+        self.assertNotIn("referrer", found[0].message)
+
     def test_disabled_state_needs_an_oauth_client(self):
         self.assertEqual([], self.found("PSC-AUTHN-013", "import { signIn } from './oauth';\nconst x = { open: true, state: false };\n"))
         for source in ("passport.use(new OAuth2Strategy({ clientID: ID, clientSecret: S, state: false }, done));\n",
