@@ -925,37 +925,55 @@ class _PyBuilder:
                             credential_vars=credential_vars)
         via: List[str] = []
         unresolved = False
-        followed = 0
         req_like = set(id_params) | set(request_vars) | set(validated_vars)
+        callers = set(identity_vars) | body.identity_names
+
+        def about_caller(text: str) -> bool:
+            return bool(callers & set(re.findall(r"[A-Za-z_]\w*", text)) or IDENTITY_TOKEN.search(text))
+
+        given_request, given_record = [], []
         for name, line, args in body.calls:
-            if followed >= 6:
-                break
             toks = set(re.findall(r"[A-Za-z_]\w*", args))
-            if not (toks & req_like) and "request" not in toks:
+            if toks & req_like or "request" in toks:
+                given_request.append((name, line, args, True))
+            elif toks & body.fetched_names:
+                given_record.append((name, line, args, False))
+        given_record.sort(key=lambda call: not about_caller(call[2]))  # `ensure_owner(order, user)` before `serialize(order)`
+        followed = {True: 0, False: 0}
+        for name, line, args, from_request in given_request + given_record:
+            if followed[from_request] >= 6:
                 continue
             fmod, target = self.p.resolve_func(mod, name)
             if target is None or target is fn:
-                if re.search(r"(?i)crud|service|repo|store|dao|get_|load_|find_|fetch_|update_|delete_|remove_", name):
+                if from_request and re.search(r"(?i)crud|service|repo|store|dao|get_|load_|find_|fetch_|update_|delete_|remove_", name):
                     unresolved = True
                 continue
-            followed += 1
+            followed[from_request] += 1
             params = [a.arg for a in target.args.args if a.arg not in ("self", "cls")]  # type: ignore[attr-defined]
             arg_list = [a.strip() for a in _split(args)]
             pos = [a for a in arg_list if not re.match(r"\w+\s*=", a)]
             kw = {m.group(1): m.group(2) for a in arg_list for m in [re.match(r"(\w+)\s*=\s*(.+)", a)] if m}
-            sub_ids, sub_ident = [], []
+            sub_ids, sub_ident, records = [], [], []
             for i, pname in enumerate(params):
                 a = kw.get(pname, pos[i] if i < len(pos) else "")
                 if not a:
                     continue
                 atoks = set(re.findall(r"[A-Za-z_]\w*", a))
-                if atoks & set(identity_vars) or re.search(r"\brequest\s*\.\s*user\b|current_user", a):
+                if about_caller(a):
                     sub_ident.append(pname)
                 elif atoks & req_like or re.search(r"\brequest\b", a):
                     sub_ids.append(pname)
+                elif atoks & body.fetched_names:
+                    records.append(pname)
             scode, soff = _body_code(fmod, target)
+            unread = not _result_decides(fn, name, line)
             sub = analyze_body(scode, "python", id_params=sub_ids, identity_vars=sub_ident, line_offset=soff, config=self.config,
-                               helper=True)
+                               request_vars=records, helper=True, result_unread=unread)
+            if unread and not _ENDS_REQUEST.search(scode):
+                for hit in sub.roles + sub.ownership + sub.permissions:
+                    hit.enforced = hit.enforced and not re.match(r"(?:el)?if\b|return\b", hit.text)
+            if not from_request:  # the handler loaded the record itself; what the helper does with it is judged there
+                sub.data_ops = []
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles:
                 via.append(f"via {getattr(target, 'name', name)} ({fmod.path}:{target.lineno})")
                 if fmod.path != mod.path:
@@ -1020,6 +1038,42 @@ class _PyBuilder:
             approval=body.approval,
             credentials=[h.text for h in body.credentials],
         )
+
+
+_ENDS_REQUEST = re.compile(r"\braise\b|\babort\s*\(|\bassert\b")
+_ONLY_SHOWS = re.compile(r"(?i)^(?:print|pprint|str|repr|jsonify|dumps)$|^(?:\w*log\w*|logging|sentry_sdk|metrics|span)\.")
+
+
+def _result_decides(fn: ast.AST, callee: str, line: int) -> bool:
+    """Whether the answer of a helper called at ``line`` may change what happens. It does not when it is dropped, or only
+    printed, logged, or sent back as data; when the use is unclear, it is taken to."""
+    parents = {id(child): node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+
+    def decides(node: ast.AST, seen: Tuple[str, ...]) -> bool:
+        child, parent = node, parents.get(id(node))
+        while parent is not None:
+            if isinstance(parent, ast.Expr):  # dropped, unless another call was given it
+                return isinstance(child, ast.Call) and child is not node
+            if isinstance(parent, ast.Call) and child is not parent.func and _ONLY_SHOWS.search(_call_name(parent)):
+                return False
+            if isinstance(parent, ast.JoinedStr) or (isinstance(parent, ast.Dict) and child in parent.values):
+                return False
+            if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+                names = [t.id for t in targets if isinstance(t, ast.Name)]
+                if len(names) != len(targets):
+                    return True
+                read = any(decides(n, seen + (n.id,)) for n in ast.walk(fn)
+                           if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in names and n.id not in seen)
+                if read or not isinstance(parent, ast.NamedExpr):
+                    return read
+            if isinstance(parent, ast.stmt):
+                return True
+            child, parent = parent, parents.get(id(parent))
+        return True
+
+    found = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.lineno == line and _call_name(n) == callee]
+    return not found or any(decides(n, ()) for n in found)
 
 
 def _split(text: str) -> List[str]:
