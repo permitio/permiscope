@@ -1273,6 +1273,68 @@ def _plaintext_py(mod: Any, hooked: bool) -> Iterator[Tuple[int, str]]:
             yield node.lineno, "written to the database"
 
 
+# `password_reset_token`: what is hashed is random already, so a fast hash is enough.
+_RANDOM_VALUES = {"token", "code", "otp", "link"}
+
+
+def _names_password(pattern: "re.Pattern[str]", text: str) -> bool:
+    return any(pattern.search(name) and (_words(name) or [""])[-1] not in _RANDOM_VALUES for name in re.findall(r"[\w$]+", text))
+
+
+_SLOW_HASH = r"(?i:bcrypt|argon2|scrypt|pbkdf2)"
+_PY_SLOW_HASH = re.compile(rf"{_SLOW_HASH}|(?i:pwd_context|password_?hasher)|(?:^|\.)(?:hashpw|checkpw|ph\.hash|ph\.verify)$")
+
+
+def _py_feeds_slow_hash(mod: Any, node: ast.AST, follow: bool = True) -> bool:
+    """The value goes into bcrypt, scrypt, Argon2 or PBKDF2: directly, through variables, or as the result of a helper
+    whose every call does so."""
+    fn = py_function_at(mod, node.lineno)
+    scope = fn if fn is not None else mod.tree
+    held: Set[str] = set()
+
+    def holds(value: Optional[ast.AST]) -> bool:
+        return value is not None and any(n is node or (isinstance(n, ast.Name) and n.id in held) for n in ast.walk(value))
+
+    assigned = py_assigned(mod, scope)
+    for _ in assigned:
+        more = {name for name, values in assigned.items() if any(holds(v) for v in values)}
+        if more <= held:
+            break
+        held |= more
+    if any(isinstance(c, ast.Call) and _PY_SLOW_HASH.search(ast.unparse(c.func))
+           and any(holds(a) for a in [*c.args, *(k.value for k in c.keywords)]) for c in ast.walk(scope)):
+        return True
+    if not follow or fn is None or not any(isinstance(r, ast.Return) and holds(r.value) for r in ast.walk(fn)):
+        return False
+    calls = [c for c in ast.walk(mod.tree) if isinstance(c, ast.Call) and (_call_name(c) or "").split(".")[-1] == fn.name]
+    return bool(calls) and all(_py_feeds_slow_hash(mod, c, follow=False) for c in calls)
+
+
+def _js_slow_hash(f: Any) -> str:
+    _, parts = js_names(f, "bcrypt", "bcryptjs", "argon2", "@node-rs/argon2", "@node-rs/bcrypt")
+    local = "|".join(sorted(re.escape(n) for names in parts.values() for n in names)) or r"(?!)"
+    return rf"(?<![\w$])(?:[\w$]*{_SLOW_HASH}[\w$]*(?:\s*\.\s*[\w$]+)*|{local})\s*\("
+
+
+def _js_feeds_slow_hash(f: Any, offset: int, follow: bool = True) -> bool:
+    """As ``_py_feeds_slow_hash``, for one variable."""
+    slow = _js_slow_hash(f)
+    if any(re.search(slow + "$", f.skel[max(0, o - 80):o + 1]) for o in openers(f.skel, offset, 4)):
+        return True
+    before = f.skel[max(0, offset - 200):offset]
+    var = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=(?:(?!=>)[^;\n])*$", before)
+    if var:
+        used, end = re.compile(rf"(?<![\w$.]){re.escape(var.group(1))}(?![\w$])"), js_scopes(f, offset)[0][1]
+        return any(offset < m.start() < end and used.search(f.skel, o, c) for m, o, c in lexer.iter_calls(f.skel, re.compile(slow)))
+    if not follow or not re.search(r"(?:\breturn\s|=>)[^;\n]*$", before):
+        return False
+    arrow = re.search(r"(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=[^;\n]*=>[^;\n]*$", before)
+    name = arrow.group(1) if arrow else js_function_name(f, offset)
+    calls = [m.start() for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\(", f.skel)
+             if not f.skel[:m.start()].endswith("function ")] if name else []
+    return bool(calls) and all(_js_feeds_slow_hash(f, at, follow=False) for at in calls)
+
+
 @rule(M009)
 def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
     def fast(path: str, line: int, alg: str) -> Finding:
@@ -1288,8 +1350,8 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
     for f in js_files(ctx):
         for m in _JS_FAST_HASH.finditer(f.code):
             start, end = js_scopes(f, m.start())[0]
-            if (_PASSWORDISH.search(m.group(2)) or _HASHES_PASSWORDS.search(js_function_name(f, m.start()))) and not found_between(
-                    _BREACH_CHECK, f.code, start, end):
+            if (_names_password(_PASSWORDISH, m.group(2)) or _names_password(_HASHES_PASSWORDS, js_function_name(f, m.start()))) and (
+                    not found_between(_BREACH_CHECK, f.code, start, end) and not _js_feeds_slow_hash(f, m.start())):
                 yield fast(f.path, f.line(m.start()), m.group(1))
     for mod in py_modules(ctx):
         code = ctx.code(mod.path)
@@ -1300,7 +1362,11 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
                 if (pattern is _PY_HASHLIB_NEW and m.group(1).lower().startswith(("scrypt", "argon"))) or found_between(
                         _BREACH_CHECK, mod.code, *py_func_span(mod, line)):
                     continue
-                if _PASSWORDISH.search(m.group(2)) or (fn is not None and _HASHES_PASSWORDS.search(fn.name)):
+                if not _names_password(_PASSWORDISH, m.group(2)) and (fn is None or not _names_password(_HASHES_PASSWORDS, fn.name)):
+                    continue
+                digests = [n for n in ast.walk(fn if fn is not None else mod.tree) if isinstance(n, ast.Call) and n.lineno == line
+                           and ast.unparse(n.func).startswith("hashlib.")]
+                if not digests or not all(_py_feeds_slow_hash(mod, n) for n in digests):
                     yield fast(mod.path, line, m.group(1))
     for path, line, m in ctx.grep(_BCRYPT_COST, JS | PY):
         cost = re.search(r"(?:^|,|rounds\s*=)\s*(\d+)\s*$", m.group(1))
