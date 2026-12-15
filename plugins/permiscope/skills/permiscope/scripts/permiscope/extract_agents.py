@@ -11,7 +11,7 @@ import ast
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import lexer
 from .config import Config
@@ -36,6 +36,7 @@ from .extract_py import (
     _call_name,
     _chain_attr,
     _class_chain,
+    _declared_deps,
     _kw,
     _parameters,
     _PyBuilder,
@@ -51,6 +52,7 @@ from .signals import (
     PRIVILEGED_CREDENTIAL,
     SENSITIVE_MODEL,
     BodyAnalysis,
+    analyze_body,
     name_words,
     summarize_authz,
 )
@@ -147,10 +149,28 @@ _PY_RUNS = {"run", "run_async", "run_stdio_async", "streamable_http_app", "http_
             "run_http_async"}
 _PY_TOOL_BASES = (("langchain", "BaseTool", "langchain"), ("crewai", "BaseTool", "crewai"), ("smolagents", "Tool", "smolagents"))
 _PY_TOOL_METHODS = ("_run", "_arun", "forward")
+_PY_ROUTE_DECORATORS = {"get", "post", "put", "patch", "delete", "route", "api_route", "websocket"}
+_REQUEST_PARAMS = {"request", "req", "ctx", "c", "event"}
 _JS_IMPORT = re.compile(r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]")
 _JS_CLASS = re.compile(r"(?<![\w$.])(abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s*(?:<[^{}]*?>)?\s*extends\s+([A-Za-z_$][\w$]*)[^{;]*\{")
 _JS_TOOL_METHOD = re.compile(r"(?<![\w$.])_call\s*\(")
 _JS_CLASS_FIELD = re.compile(r"(?m)^[ \t]*(?:(?:public|protected|override|readonly|static)\s+)*(name|description|schema)\s*(?::[^=\n]+)?=")
+_JS_FUNCTION = re.compile(r"(?:\b(\w+)\s*)?\(|(?<![\w$.])[A-Za-z_$][\w$]*\s*=>")
+_JS_NOT_A_FUNCTION = {"if", "for", "while", "switch", "catch", "return", "with"}
+_JS_DECLARED = re.compile(r"\b(?:const|let|var)\s+(\{[^=;]*\}|[A-Za-z_$][\w$]*)")
+_JS_ROUTE_CALL = re.compile(r"\.\s*(?:get|post|put|patch|delete|all|use|route)\s*\([^(){}]*$")
+_JS_HTTP_EXPORT = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler|default)$")
+_JS_SERVER_ACTION = re.compile(r"\A\s*\{?\s*['\"]use server['\"]")
+_JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
+# The person a toolset is made for: a name such as ``userId``, ``current_user``, or ``org_id``.
+_CALLER = (r"_?(?:(?:current|auth|authenticated|logged_?in|session)_?)?(?:user|caller|principal|actor|member|customer|owner|viewer|org|"
+           r"organi[sz]ation|tenant|workspace|team|company|account)(?:_?(?:id|uuid))?")
+_CALLER_NAME = re.compile(rf"(?i)^{_CALLER}$")
+_CALLER_FIELD = re.compile(rf"(?i)\b(?:self|this)\s*\.\s*({_CALLER})\b(?!\s*(?:\(|=(?!=)))")
+# ``user = await get_user()``: nothing the client chose goes in, so what comes back is the caller.
+_CALLER_LOOKUP = re.compile(
+    r"(?im)^[ \t{]*(?:(?:const|let|var)\s+)?(\{[^=;\n]*\}|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:await\s+)?[\w$.]*"
+    r"(?:user|session|auth|viewer|caller|principal|tenant|org|account)\w*\s*\(\s*(?:req|request|headers\s*\(\s*\)|cookies\s*\(\s*\))?\s*\)")
 _AUTH_MIDDLEWARE_WORDS = {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}
 _JS_ASSIGNMENT = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
@@ -285,6 +305,7 @@ class _Js:
         self.p = project if project is not None else _JsProject(files, config)
         self.http = http if http is not None else extract_js(files, config).entrypoints
         self.unread: List[str] = []
+        self.functions: Dict[str, List[Func]] = {}  # every function of a file, once a tool in it needs them
         self.tool_classes: Dict[Tuple[str, str], str] = {}  # (file, name) of an imported tool class -> framework
         self.b = _Builder(self.p)
         self.config = config
@@ -629,6 +650,34 @@ class _Js:
                        config_text=config_text, server=None, group=f.path, at=f,
                        file_approval=_file_approval(_JS_FILE_APPROVAL["langchain"], f.skel, f.code, name))
 
+    def _closure_identity(self, f: JsFile, fn: Func, inputs: Sequence[str]) -> List[str]:
+        """Names that hold the caller in the functions around a tool, as in ``toolsFor(userId)``."""
+        code = f.code[fn.body_start: fn.body_end]
+        out = [f"this.{m.group(1)}" for m in _CALLER_FIELD.finditer(code)]
+        hidden = set(inputs) | set(fn.params) | _declared_js(code)
+        if f.path not in self.functions:
+            found = [_function_at(f, m.end() - 1 if m.group(0).endswith("(") else m.start(), m.group(1) or "")
+                     for m in _JS_FUNCTION.finditer(f.skel) if m.group(1) not in _JS_NOT_A_FUNCTION]
+            self.functions[f.path] = [g for g in found if g is not None]
+        functions = self.functions[f.path]
+        around = [g for g in functions if g.body_start < fn.start and fn.body_end <= g.body_end]
+        for outer in sorted(around, key=lambda g: g.body_end - g.body_start):
+            own = f.code[outer.body_start: fn.start]
+            for inner in functions:
+                a, b = inner.body_start - outer.body_start, inner.body_end - outer.body_start
+                if 0 < a < b <= len(own):
+                    own = own[:a] + re.sub(r"[^\n]", " ", own[a:b]) + own[b:]
+            from_client = bool(_REQUEST_PARAMS & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
+                               or _JS_ROUTE_CALL.search(f.skel[max(0, outer.start - 300): outer.start])
+                               or _JS_SERVER_ACTION.match(f.code) or _JS_SERVER_ACTION.match(own))
+            callers = [] if from_client else [n for n in outer.params if _CALLER_NAME.match(n)]
+            body = analyze_body(own, "javascript", id_params=[n for n in outer.params if n not in callers], identity_vars=callers,
+                                line_offset=0, config=self.config)
+            looked_up = {n for m in _CALLER_LOOKUP.finditer(own) for n in _JS_NAME.findall(m.group(1)) if _CALLER_NAME.match(n)}
+            out += sorted((body.identity_names | looked_up) - hidden)
+            hidden |= set(outer.params) | _declared_js(own)
+        return out
+
     @staticmethod
     def _prop_string(obj_text: str, keys: Sequence[str]) -> Optional[str]:
         for key in keys:
@@ -695,7 +744,7 @@ class _Js:
         """Emit a tool. ``f`` holds its handler; ``at`` is the file that registers it, when that is another one."""
         path = (at or f).path
         code = f.code[fn.body_start: fn.body_end] if fn else ""
-        identity = list(ctx_params) + _identity_vars(code, "javascript")
+        identity = list(ctx_params) + _identity_vars(code, "javascript") + (self._closure_identity(f, fn, inputs) if fn else [])
         ids = [n for n in inputs if ID_NAME.match(n)]
         body, via, unresolved = self.b.analyze_handler(fn, id_params=ids, identity_vars=identity, request_vars=inputs,
                                                        credential_vars=cred_vars)
@@ -731,6 +780,10 @@ class _Js:
         return []
 
 
+def _declared_js(code: str) -> Set[str]:
+    return {n for m in _JS_DECLARED.finditer(code) for n in _JS_NAME.findall(m.group(1))}
+
+
 def _top_params(f: JsFile, fn: Optional[Func]) -> List[str]:
     """Top-level parameter names; a destructured parameter yields ``""`` so positions are preserved."""
     if fn is None:
@@ -756,6 +809,31 @@ def _identity_vars(code: str, lang: str) -> List[str]:
 # ---------------------------------------------------------------------------
 # Python
 # ---------------------------------------------------------------------------
+
+
+def _own_statements(fn: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of a function, without those inside the functions and classes it holds."""
+    todo: List[ast.AST] = list(getattr(fn, "body", []))
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            todo.extend(ast.iter_child_nodes(node))
+
+
+def _bound_names(fn: ast.AST) -> Set[str]:
+    return {n.id for n in _own_statements(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _own_code(mod: PyModule, fn: ast.AST) -> str:
+    """The source of a function, with the lines of the functions and classes in it left blank."""
+    code, offset = _body_code(mod, fn)
+    lines = code.split("\n")
+    for node in _own_statements(fn):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for i in range(max(0, node.lineno - 1 - offset), min((node.end_lineno or node.lineno) - offset, len(lines))):
+                lines[i] = ""
+    return "\n".join(lines)
 
 
 class _Py:
@@ -1194,6 +1272,29 @@ class _Py:
                              for _, base in _class_chain(self.p, mod, klass)[1:]}
         return self.extended
 
+    def _closure_identity(self, mod: PyModule, fn: ast.AST, inputs: Sequence[str]) -> List[str]:
+        """Names that hold the caller in the functions around a tool, as in ``tools_for(user_id)``."""
+        out = [f"self.{m.group(1)}" for m in _CALLER_FIELD.finditer(_body_code(mod, fn)[0])]
+        hidden = set(inputs) | _bound_names(fn)
+        parents = self._parents(mod)
+        outer = parents.get(id(fn))
+        while outer is not None:
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params = _parameters(outer)
+                names = {a.arg for a, _ in params}
+                from_client = bool(_REQUEST_PARAMS & names) or any(
+                    "." in _call_name(d) and _call_name(d).split(".")[-1] in _PY_ROUTE_DECORATORS for d in outer.decorator_list)
+                callers = [a.arg for a, default in params if _CALLER_NAME.match(a.arg)
+                           and (not from_client or _declared_deps(self.p, mod, a, default))]
+                own = _own_code(mod, outer)
+                body = analyze_body(own, "python", id_params=sorted(names - set(callers)), identity_vars=callers, line_offset=0,
+                                    config=self.config)
+                looked_up = {m.group(1) for m in _CALLER_LOOKUP.finditer(own) if _CALLER_NAME.match(m.group(1))}
+                out += sorted((body.identity_names | looked_up) - hidden)
+                hidden |= names | _bound_names(outer)
+            outer = parents.get(id(outer))
+        return out
+
     def _classify_decorator(self, mod: PyModule, deco: ast.AST, fn: ast.AST) -> Optional[Tuple[str, str, str, Optional[McpServer]]]:
         call = deco if isinstance(deco, ast.Call) else None
         full = _call_name(deco)
@@ -1261,7 +1362,7 @@ class _Py:
             else:
                 inputs.append(a.arg)
         code, _ = _body_code(mod, fn)
-        identity = ctx + _identity_vars(code, "python")
+        identity = ctx + _identity_vars(code, "python") + self._closure_identity(mod, fn, inputs)
         ids = [n for n in inputs if ID_NAME.match(n)]
         body, via, unresolved = self.b.analyze(mod, fn, id_params=ids, identity_vars=identity, request_vars=inputs,
                                                credential_vars=cred_vars)
