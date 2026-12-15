@@ -15,6 +15,9 @@ pipeline. The single-page front end talks to the REST API under `/api/`.
 - **Browser safety:** CSRF is enforced on every session-authenticated write,
   CORS is limited to the CRM front end (`CRM_SPA_ORIGINS`), and session cookies
   are `Secure`, `HttpOnly` and `SameSite=Lax`.
+- **Abuse limits:** the API allows 300 requests a minute per user, and
+  `/api/auth/token/` allows 5 attempts a minute per client address. Set
+  `DJANGO_NUM_PROXIES` when the app runs behind a reverse proxy.
 - **Audit:** every create, update, delete and stage move is written to
   `AuditEvent` (`crm/audit.py`).
 
