@@ -46,7 +46,7 @@ Until `PUBLISH_PYPI` is `true` and the repository is public, a release publishes
    - audits the locked dependencies and scans the whole history for secrets, as CI does (`security.yml`);
    - builds the sdist and wheel once, with the locked build tools, checks their metadata with `twine check --strict`, and packages `plugins/permiscope/` as the Gemini CLI extension archives (`make plugin-archives`);
    - checks what those files hold (`.github/scripts/check_dist.py`) and writes `SHA256SUMS`;
-   - attests the files' provenance, when the repository is public;
+   - attests the files' provenance, and an SBOM for the sdist and wheel, when the repository is public;
    - waits for a reviewer to approve the `release` environment, drafts the GitHub release with the files attached and the changelog section as notes, compares what GitHub stored with what was built, and publishes it;
    - downloads the published files, checks their checksums and provenance, and runs the wheel;
    - publishes to PyPI when `PUBLISH_PYPI` is `true`, and compares PyPI's wheel with the release's.
