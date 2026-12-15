@@ -561,6 +561,34 @@ class Commands(unittest.TestCase):
                     self.assertIn("a whole number of 1 or more", err)
         self.assertEqual(0, run_cli("scan", str(tmp), "--limit", "1")[0])
 
+    @unittest.skipIf(os.name == "nt", "POSIX pipes")
+    def test_a_gate_still_fails_when_the_reader_closes_the_pipe_early(self):
+        routes = "".join(f"app.delete('/admin/u{i}/:id', (req, res) => res.sendStatus(204));\n" for i in range(150))
+        tmp = write_tree(temp_dir("psc-cli-"), {"package.json": VULN["package.json"],
+                                                "app.js": "const app = require('express')();\n"})
+        git(tmp, "init", "-q")
+        git(tmp, "add", ".")
+        git(tmp, "commit", "-q", "-m", "base")
+        write_tree(tmp, {"app.js": "const app = require('express')();\n" + routes})
+
+        def piped(*args):
+            """Exit code and stderr of a command whose reader is gone before it writes."""
+            read_end, write_end = os.pipe()
+            os.close(read_end)
+            try:
+                proc = subprocess.run([sys.executable, str(SHIM), *args], stdout=write_end, stderr=subprocess.PIPE, text=True)
+            finally:
+                os.close(write_end)
+            return proc.returncode, proc.stderr
+
+        for fmt in ("terminal", "json", "html"):
+            with self.subTest(format=fmt):
+                self.assertEqual((1, ""), piped("scan", str(tmp), "--fail-on", "high", "--format", fmt, "-q"))
+        self.assertEqual((0, ""), piped("scan", str(tmp), "--format", "json", "-q"), "no gate")
+        self.assertEqual((1, ""), piped("diff", str(tmp), "--base", "HEAD", "--fail-on", "high", "-q"))
+        self.assertEqual((1, ""), piped("goldfish", str(tmp), "--fail-on-contested", "1000", "-q", "--limit", "2"))
+        self.assertEqual((0, ""), piped("rules"))
+
     def test_python_dash_m_permiscope(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "plugins" / "permiscope" / "skills" / "permiscope" / "scripts")}
         # `python -m` searches the current directory, usually the repository under review, before the standard library.

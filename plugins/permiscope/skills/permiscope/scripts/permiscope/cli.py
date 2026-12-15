@@ -274,18 +274,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_diff(args)
         if args.command == "goldfish":
             return cmd_goldfish(args)
-        print(f"permiscope: unknown command {args.command!r}", file=sys.stderr)
+        _error(f"unknown command {args.command!r}")
         return EXIT_USAGE
     except (ConfigError, OutputError) as exc:
-        print(f"permiscope: {exc}", file=sys.stderr)
+        _error(str(exc))
         return EXIT_USAGE
-    except BrokenPipeError:
-        return EXIT_OK
     except Exception as exc:  # noqa: BLE001 — surface as exit 3
         if getattr(args, "verbose", False):
             raise
-        print(f"permiscope: internal error: {type(exc).__name__}: {exc}\n"
-              f"Rerun with -v for a traceback, and report it at {ISSUES_URL}", file=sys.stderr)
+        _error(f"internal error: {type(exc).__name__}: {exc}\n"
+               f"Rerun with -v for a traceback, and report it at {ISSUES_URL}")
         return EXIT_INTERNAL
 
 
@@ -430,8 +428,7 @@ def cmd_rules(args: argparse.Namespace) -> int:
             ]
         _emit("\n".join(lines), None)
         return EXIT_OK
-    for m in metas:
-        print(f"{m.id:16} {m.severity:8} {m.category:14} {m.title}")
+    _emit("".join(f"{m.id:16} {m.severity:8} {m.category:14} {m.title}\n" for m in metas), None)
     return EXIT_OK
 
 
@@ -546,7 +543,7 @@ def cmd_goldfish(args: argparse.Namespace) -> int:
         if args.output:
             _emit(goldfish.render_briefs(report, fmt=args.format), args.output, quiet=args.quiet, root=root)
         else:
-            sys.stdout.write(index)
+            _print(index)
     else:
         _emit(goldfish.render_briefs(report, fmt=args.format), args.output, quiet=args.quiet, root=root)
     contested = report.summary.get("contested", 0)
@@ -623,9 +620,26 @@ def _emit(text: str, output: Optional[str], *, quiet: bool = False, root: Option
     if output:
         _write_file(Path(output), text, root)
         if not quiet:
-            print(f"Wrote {output}", file=sys.stderr)
+            _stderr(f"Wrote {output}")
     else:
-        sys.stdout.write(text if text.startswith(("{", "[")) else _without_workflow_commands(text))
+        _print(text if text.startswith(("{", "[")) else _without_workflow_commands(text))
+
+
+def _print(text: str) -> None:
+    """Write to stdout. A reader that stops early, such as ``| head``, must not decide the exit code: the gate does."""
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # What is still buffered would raise again when Python flushes it at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def _stderr(message: str) -> None:
+    try:
+        print(message, file=sys.stderr)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
 
 
 # GitHub Actions runs a log line that starts with "::" (after indentation), and "##[" anywhere in a line.
@@ -734,7 +748,7 @@ def _deliver(result: ScanResult, args: argparse.Namespace, html_opts: dict) -> N
     if problems:
         raise RuntimeError("the HTML report failed its delivery check: " + "; ".join(problems[:5]))
     if not args.output:
-        sys.stdout.write(text)
+        _print(text)
         _info(args, "Tip: save the report with -o .permiscope/report.html and open the file in a browser.")
         return
     path = Path(args.output)
@@ -751,11 +765,11 @@ def _deliver(result: ScanResult, args: argparse.Namespace, html_opts: dict) -> N
 
 def _info(args: argparse.Namespace, message: str) -> None:
     if not getattr(args, "quiet", False):
-        print(message, file=sys.stderr)
+        _stderr(message)
 
 
 def _error(message: str) -> None:
-    print(f"permiscope: {message}", file=sys.stderr)
+    _stderr(f"permiscope: {message}")
 
 
 def _invocation() -> str:
