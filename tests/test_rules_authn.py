@@ -1121,6 +1121,41 @@ class AuthnRules(unittest.TestCase):
                 found = [f.severity for f in hits(self._scan({"src/auth.js": head + source}), "PSC-AUTHN-001")]
                 self.assertEqual(["low"] if peek else ["critical"], found)
 
+    def test_reading_when_a_held_token_expires_is_not_critical(self):
+        py, js = "import time\nimport jwt\nUNVERIFIED = {'verify_signature': False}\n", "import { decodeJwt } from 'jose';\nimport jwt from 'jsonwebtoken';\n"
+        for path, source, peek in (
+            ("a.py", "def expired(self) -> bool:\n    return jwt.decode(self.token, options=UNVERIFIED)['exp'] < time.time() + 30\n", True),
+            ("a.py", "def expired(token):\n    payload = jwt.decode(token, options=UNVERIFIED)\n    return payload['exp'] < time.time()\n", True),
+            ("a.py", "def load(self, token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    self.expires_at = claims['exp']\n"
+             "    self.issued_at = claims.get('iat', 0)\n", True),
+            ("a.py", "def expiry(token):\n    return jwt.decode(token, options=UNVERIFIED)['exp']\n", True),
+            # The unverified expiry is the whole check.
+            ("a.py", "def is_valid(token):\n    return jwt.decode(token, options=UNVERIFIED)['exp'] > time.time()\n", False),
+            ("a.py", "def load(self, token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    self.expires_at = claims['exp']\n"
+             "    self.user = claims['sub']\n", False),
+            ("a.py", "def current(token):\n    claims = jwt.decode(token, options=UNVERIFIED)\n    if claims['exp'] < time.time():\n"
+             "        raise Expired()\n    return claims\n", False),
+            ("a.ts", "export function isExpired(token: string) {\n  const { exp } = decodeJwt(token);\n  return !exp || exp * 1000 < Date.now();\n}\n", True),
+            ("a.ts", "export const expiry = (t: string) => {\n  const { exp, iat: issued } = jwt.decode(t) as JwtPayload;\n  return [exp, issued];\n};\n", True),
+            ("a.ts", "export function expiresAt(t) {\n  return (jwt.decode(t) as JwtPayload)?.exp;\n}\n", True),
+            ("a.ts", "export function stale(t) {\n  const claims = jwt.decode(t);\n  if (!claims || typeof claims === 'string') return true;\n"
+             "  return claims.exp < now();\n}\n", True),
+            ("a.ts", "export function isValidToken(t) {\n  return jwt.decode(t).exp > now();\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const { exp, sub } = decodeJwt(t);\n  return exp > now() ? sub : null;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n  return claims.sub;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n  signIn(claims);\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.sub === OWNER) return claims.exp;\n"
+             "  return 0;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const claims = jwt.decode(t);\n  if (claims.exp < now()) return null;\n"
+             "  return claims || null;\n}\n", False),
+            ("a.ts", "export function load(t) {\n  const { exp, ...claims } = decodeJwt(t);\n  return claims;\n}\n", False),
+        ):
+            with self.subTest(source=source):
+                found = hits(self._scan({path: (py if path == "a.py" else js) + source}), "PSC-AUTHN-001")
+                self.assertEqual(["low"] if peek else ["critical"], [f.severity for f in found])
+                if peek:
+                    self.assertIn("expires", found[0].message)
+
     def test_claims_read_to_choose_the_verifier(self):
         head = "from jose import jwt\n"
         for source, reported in (
@@ -1194,6 +1229,18 @@ class AuthnRules(unittest.TestCase):
         shared = hits(self._scan({"src/auth.ts": verify + "export const issue = (id) => jwt.sign({ id }, SECRET, { audience: 'api' });\n"}),
                       "PSC-AUTHN-003")
         self.assertEqual(["medium"], [f.confidence for f in shared])
+
+    def test_python_libraries_refuse_a_foreign_audience(self):
+        for source in ("import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'])\n",
+                       "from jose import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'])\n"):
+            with self.subTest(source=source):
+                found = hits(self._scan({"app/auth.py": source}), "PSC-AUTHN-003")
+                self.assertEqual([("medium", "low")], [(f.severity, f.confidence) for f in found])
+                self.assertIn("a token without an `aud` claim", found[0].message)
+        disabled = "import jwt\ndef claims(t, key):\n    return jwt.decode(t, key, algorithms=['RS256'], options={'verify_aud': False})\n"
+        found = hits(self._scan({"app/auth.py": disabled}), "PSC-AUTHN-003")
+        self.assertEqual(["high"], [f.confidence for f in found])
+        self.assertIn("accepts tokens minted for any audience", found[0].message)
 
     def test_unpinned_algorithms_name_the_right_advisories(self):
         f = hits(self._scan({"src/auth.ts": "import jwt from 'jsonwebtoken';\nexport const v = (t) => jwt.verify(t, KEY);\n"}),
@@ -1384,6 +1431,31 @@ class AuthnRules(unittest.TestCase):
         user = self.found("PSC-AUTHN-010", (tenant % member).replace("x-org-id", "x-user-id"))
         self.assertEqual(["high"], [f.confidence for f in user], "a membership lookup does not prove who the user is")
 
+    def test_identity_headers_are_read_from_the_request(self):
+        for path, line, reported in (
+            ("a.js", "app.use(cors({ allowedHeaders: ['X-Tenant-Id', 'Authorization'] }));", False),
+            ("a.js", "const requestHeaders = ['x-user-id'];", False),
+            ("a.js", "for (const header of ['x-user-id']) log(header);", False),
+            ("a.js", "const id = res.headers.get('x-user-id');", False),
+            ("a.js", "const id = upstreamResponse.headers['x-user-id'];", False),
+            ("a.js", "const r = await fetch(url);\nconst id = r.headers.get('x-tenant-id');", False),
+            ("a.js", "res.header('X-User-Id', user.id);", False),
+            ("a.py", "app.add_middleware(CORSMiddleware, allow_headers=['X-User-Id', 'Authorization'])", False),
+            ("a.py", "r = requests.get(url)\nuser = r.headers['x-user-id']", False),
+            ("a.py", "user = response.headers.get('x-user-id')", False),
+            ("a.js", "const id = req.headers['x-user-id'];", True),
+            ("a.js", "const id = req.headers?.['x-user-id'];", True),
+            ("a.js", "const id = req.headers\n  ['x-user-id'];", True),
+            ("a.js", "const id = headers()['x-user-id'];", True),
+            ("a.js", "const id = request.headers.get('x-user-id');", True),
+            ("a.js", "const id = req.get('x-user-id');", True),
+            ("a.js", "const r = req;\nconst id = r.headers.get('x-tenant-id');", True),
+            ("a.py", "user = request.headers['x-user-id']", True),
+            ("a.py", "user = request.headers.get('x-user-id')", True),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(reported, bool(hits(self._scan({path: line + "\n"}), "PSC-AUTHN-010")))
+
     def test_tls_verification_is_judged_on_http_calls(self):
         for code in ("requests.get(URL, verify=False)", "httpx.Client(verify=False)", "httpx.AsyncClient(\n    verify=False,\n)",
                      "session.request('GET', URL, verify=False)", "self.client.post(URL, verify=False)",
@@ -1547,6 +1619,11 @@ class AuthnRules(unittest.TestCase):
             with self.subTest(extra):
                 self.assertEqual([], self.found("PSC-AUTHN-017", {**app, **extra}))
 
+    def test_a_url_fragment_does_not_leak_through_referrers(self):
+        found = hits(self._scan({"src/a.js": "const u = `https://idp.example/authorize?response_type=token`;\n"}), "PSC-AUTHN-013")
+        self.assertEqual(1, len(found))
+        self.assertNotIn("referrer", found[0].message)
+
     def test_disabled_state_needs_an_oauth_client(self):
         self.assertEqual([], self.found("PSC-AUTHN-013", "import { signIn } from './oauth';\nconst x = { open: true, state: false };\n"))
         for source in ("passport.use(new OAuth2Strategy({ clientID: ID, clientSecret: S, state: false }, done));\n",
@@ -1580,6 +1657,105 @@ class AuthnRules(unittest.TestCase):
             result = self._scan({"src/config.ts": "export const S = process.env.JWT_SECRET || 'dev';\n"})
         self.assertTrue(any("PSC-AUTHN-001" in e and "kaboom" in e for e in result.coverage.rule_errors))
         self.assertTrue(hits(result, "PSC-AUTHN-004"))
+
+    def test_python_constants_that_name_a_key_are_not_secrets(self):
+        source = "\n".join((
+            'CART_SESSION_KEY = "cart"', 'SESSION_KEY = "_auth_user_id"', 'session_key = "chat_history"',
+            'CONF_CLIENT_SECRET = "client_secret"', 'CONF_SECRET_KEY = "secret_key"', 'CLIENT_SECRET_BASIC = "client_secret_basic"',
+            'CLIENT_SECRET_POST = "client_secret_post"', 'PRIVATE_KEY_JWT = "private_key_jwt"',
+            'app.config.update(CHECKOUT_SESSION_KEY="checkout")')) + "\n"
+        self.assertEqual([], hits(self._scan({"shop/names.py": source}), "PSC-AUTHN-004"))
+        for line in ('SECRET_KEY = "dev"', 'SECRET_KEY = "secret_key"', 'DJANGO_SECRET_KEY = "secret_key"', 'JWT_SECRET = "jwt_secret"',
+                     'SIGNING_KEY = "changeme"', 'SIGNING_KEY = "signing_key"', 'CLIENT_SECRET = "hunter-two"', 'secret = "secret"',
+                     'SESSION_KEY = "supersecret"', 'SESSION_KEY = "q8Zr41kPw0xT"', 'app.config["SECRET_KEY"] = "secret_key"',
+                     'SESSION_KEY = os.getenv("SESSION_KEY", "cart")'):
+            with self.subTest(line=line):
+                self.assertEqual(["high"], [f.confidence for f in hits(self._scan({"app/conf.py": line + "\n"}), "PSC-AUTHN-004")])
+
+    def test_a_config_prefix_does_not_make_a_javascript_label_a_secret(self):
+        for line, reported in (("const CONF_CLIENT_SECRET = 'client_secret';", False),
+                               ("const OAUTH_CLIENT_SECRET = 'client_secret';", False),
+                               ("const APP_JWT_SECRET = 'jwt_secret';", True),
+                               ("const CONF_CLIENT_SECRET = 'q8Zr41kPw0xT';", True)):
+            with self.subTest(line=line):
+                self.assertEqual(reported, bool(hits(self._scan({"src/a.ts": line + "\n"}), "PSC-AUTHN-004")))
+
+    def test_settings_of_a_test_or_development_configuration(self):
+        def found(files, rule_id):
+            return [(f.location.line, f.confidence, bool(f.assumptions)) for f in hits(self._scan(files), rule_id)]
+
+        off, insecure = "    WTF_CSRF_ENABLED = False\n", "    SESSION_COOKIE_SECURE = False\n"
+        low, high = [(2, "low", True)], [(2, "high", False)]
+        for name, csrf, cookie in (
+            ("TestingConfig", [], low), ("TestConfig", [], low), ("DevelopmentConfig", low, low), ("LocalConfig", low, low),
+            ("Config", high, high), ("ProductionConfig", high, high),
+            # Words that only contain the name of an environment.
+            ("LatestConfig", high, high), ("DeviceConfig", high, high), ("LocaleConfig", high, high),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(csrf, found({"app/config.py": f"class {name}:\n{off}"}, "PSC-AUTHN-007"))
+                self.assertEqual(cookie, found({"app/config.py": f"class {name}(Config):\n{insecure}"}, "PSC-AUTHN-006"))
+        # A debug switch is often set in the base configuration, so it says nothing about the environment.
+        self.assertEqual([(3, "high", False)], found({"app/config.py": f"class Config:\n    DEBUG = True\n{off}"}, "PSC-AUTHN-007"))
+        low, high = [(1, "low", True)], [(1, "high", False)]
+        for path, csrf, cookie in (("config/testing.py", [], low), ("config/development/__init__.py", low, low),
+                                   ("config/production.py", high, high)):
+            with self.subTest(path=path):
+                self.assertEqual(csrf, found({path: off.strip() + "\n"}, "PSC-AUTHN-007"))
+                self.assertEqual(cookie, found({path: insecure.strip() + "\n"}, "PSC-AUTHN-006"))
+
+    def test_a_digest_that_a_slow_hash_takes_is_not_password_storage(self):
+        js, py = "const crypto = require('crypto');\nconst bcrypt = require('bcrypt');\n", "import base64, hashlib, bcrypt\n"
+        sha = "crypto.createHash('sha256').update(password).digest('base64')"
+        digest = "hashlib.sha256(password.encode()).digest()"
+        for path, source, reported in (
+            ("a.py", f"def hash_password(password):\n    return bcrypt.hashpw(base64.b64encode({digest}), bcrypt.gensalt())\n", False),
+            ("a.py", f"def hash_password(password):\n    raw = {digest}\n    encoded = base64.b64encode(raw)\n"
+             "    return bcrypt.hashpw(encoded, bcrypt.gensalt())\n", False),
+            ("a.py", f"def check(password, stored):\n    return bcrypt.checkpw(base64.b64encode({digest}), stored)\n", False),
+            ("a.py", f"def prehash(password):\n    return base64.b64encode({digest})\ndef hash_password(password):\n"
+             "    return bcrypt.hashpw(prehash(password), bcrypt.gensalt())\n", False),
+            ("a.py", "def store_reset(password_reset_token):\n    return hashlib.sha256(password_reset_token.encode()).hexdigest()\n", False),
+            ("a.js", f"function hashPassword(password) {{\n  const pre = {sha};\n  return bcrypt.hash(pre, 12);\n}}\n", False),
+            ("a.js", f"const hashPassword = (password) => bcrypt.hash({sha}, 12);\n", False),
+            ("a.js", f"const prehash = (password) => {sha};\nconst hashPassword = (password) => bcrypt.hash(prehash(password), 12);\n", False),
+            ("a.js", "const { hash } = require('bcrypt');\n"
+             f"function hashPassword(password) {{\n  const pre = {sha};\n  return hash(pre, 12);\n}}\n", False),
+            ("a.js", "const stored = crypto.createHash('sha256').update(passwordResetToken).digest('hex');\n", False),
+            # The fast hash decides, and the slow one only replaces it afterwards.
+            ("a.py", "def login(user, password):\n    if user.pw == hashlib.sha256(password.encode()).hexdigest():\n"
+             "        user.pw = bcrypt.hashpw(password.encode(), bcrypt.gensalt())\n", True),
+            ("a.js", "function login(user, password) {\n  const old = crypto.createHash('sha256').update(password).digest('hex');\n"
+             "  if (user.pw === old) user.pw = bcrypt.hashSync(password, 12);\n}\n", True),
+            # A helper that is also stored without the slow hash.
+            ("a.py", f"def prehash(password):\n    return {digest}\ndef save(user, password):\n    user.legacy = prehash(password)\n"
+             "    user.pw = bcrypt.hashpw(prehash(password), bcrypt.gensalt())\n", True),
+            ("a.py", "def store(password, reset_token):\n    return hashlib.sha256((password + reset_token).encode()).hexdigest()\n", True),
+            ("a.py", f"def store(password):\n    return {digest}\n", True),
+        ):
+            with self.subTest(source=source):
+                found = hits(self._scan({path: (js if path == "a.js" else py) + source}), "PSC-AUTHN-009")
+                self.assertEqual(reported, bool(found), [f.message for f in found])
+
+    def test_a_session_kept_in_the_cookie_has_no_id_to_fix(self):
+        js = ("const express = require('express');\n{}const app = express();\napp.post('/login', async (req, res) => {{\n"
+              "  const user = await check(req.body.password);\n  req.session.userId = user.id;\n  res.end();\n}});\n")
+        cookie, server = "const cookieSession = require('cookie-session');\n", "const session = require('express-session');\n"
+        for files, reported in (({"app.js": js.format(cookie)}, False), ({"app.js": js.format(server)}, True),
+                                ({"app.js": js.format("")}, True), ({"app.js": js.format(cookie), "admin.js": js.format(server)}, True),
+                                ({"app.js": js.format(cookie), "package.json": '{"dependencies": {"express-session": "1.18.0"}}'}, True)):
+            with self.subTest(files=files):
+                self.assertEqual(reported, bool(hits(self._scan(files), "PSC-AUTHN-018")))
+        py = "{}\ndef sign_in(request):\n    check(request.form['password'])\n    request.session['user'] = 1\n"
+        starlette = "from starlette.middleware.sessions import SessionMiddleware"
+        for files, reported in (({"main.py": py.format(starlette)}, False),
+                                ({"main.py": starlette + "\n", "views.py": py.format("")}, False),
+                                ({"main.py": py.format("from starsessions import SessionMiddleware")}, True),
+                                ({"main.py": py.format(starlette + "\nfrom starsessions import SessionAutoloadMiddleware")}, True),
+                                ({"main.py": py.format("from django.contrib.sessions.middleware import SessionMiddleware")}, True),
+                                ({"main.py": py.format("")}, True)):
+            with self.subTest(files=files):
+                self.assertEqual(reported, bool(hits(self._scan(files), "PSC-AUTHN-018")))
 
     def test_standard_labels(self):
         self.assertEqual("OWASP ASVS v5.0.0-8.2.2", standards.label("asvs:8.2.2"))

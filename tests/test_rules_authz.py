@@ -513,6 +513,10 @@ class AuthzRules(unittest.TestCase):
                          "  try { allowed = await permit.check(u, 'read', r); } catch (e) { log(e); }\n  return allowed;\n}\n"),
             "src/c.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch(() => true);\n",
             "src/d.ts": "export const isAllowed = (u, r) => permit.check(u, 'read', r).catch((e) => { return true; });\n",
+            "src/g.ts": ("export function requireAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n"
+                         "  catch (e) { req.isAuth = false; next(); }\n}\n"),
+            "src/h.ts": ("export function isAuth(req, res, next) {\n  req.isAuth = false;\n"
+                         "  try { req.userId = jwt.verify(req.token, KEY).sub; next(); }\n  catch (e) { next(); }\n}\n"),
             "app/e.py": ("def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
                          "    except Exception:\n        log()\n    return allowed\n"),
             "app/f.py": ("def has_access(user, doc):\n    try:\n        allowed = policy.check(user, doc)\n"
@@ -535,6 +539,8 @@ class AuthzRules(unittest.TestCase):
                          "export const load = (p) => fetchAll(p).catch(() => true);\n"),
             "src/e.ts": ("export function authenticate(req, res, next) {\n  try { req.user = jwt.verify(req.token, KEY); next(); }\n"
                          "  catch (e) { req.user = null; next(); }\n}\n"),
+            "src/g.ts": ("export function isAuth(req, res, next) {\n  try { req.userId = jwt.verify(req.token, KEY).sub; }\n"
+                         "  catch (e) { req.isAuth = false; return next(); }\n  req.isAuth = true;\n  next();\n}\n"),
             "app/f.py": ("def is_token_revoked(t):\n    try:\n        return store.check(t)\n    except Exception:\n        return True\n"
                          "def is_session_expired(t):\n    try:\n        return t.exp < now()\n    except KeyError:\n        return True\n"
                          "def can_read(user, doc):\n    allowed = True\n    try:\n        allowed = policy.check(user, doc)\n"
@@ -570,6 +576,40 @@ class AuthzRules(unittest.TestCase):
             with self.subTest(query):
                 self.assertEqual(1, len(me(query)))
         self.assertEqual([], me("User.findById(req.user.id)", "res.json(toPublicUser(user));"))
+
+    def _exposed(self, *statements):
+        body = "".join(f"  {s}\n" for s in statements)
+        return hits(self._scan(express(f"app.get('/api/me', async (req, res) => {{\n{body}}});\n")), "PSC-AUTHZ-008")
+
+    def test_a_user_record_sent_inside_an_object(self):
+        read = "const user = await prisma.user.findUnique({ where: { id: req.user.id } });"
+        for send, reported in (("res.json(user);", True), ("res.json({ user });", True), ("res.json({ user, ok: true });", True),
+                               ("res.status(200).json({ user });", True), ("res.json({ ok: true, user });", True),
+                               ("res.json({ user: user });", True), ("return Response.json({ user });", True),
+                               ("res.json({ user: publicView(user) });", False), ("res.json({ user: { id: user.id } });", False),
+                               ("res.json({ userId });", False), ("res.json({ user: user.name });", False)):
+            with self.subTest(send=send):
+                self.assertEqual(reported, bool(self._exposed(read, send)))
+
+    def test_a_password_removed_before_the_response_is_not_claimed(self):
+        mongoose = "const user = await User.findById(req.user.id);"
+        lean, prisma = "const user = await User.findById(req.user.id).lean();", "const user = await prisma.user.findUnique({ where: { id } });"
+        for statements, removed in (
+            ((mongoose, "user.password = undefined;", "res.json(user);"), True),
+            ((prisma, "delete user.passwordHash;", "res.json({ user });"), True),
+            ((lean, "delete user.password;", "res.json(user);"), True),
+            # `delete` does not take a field out of a Mongoose document's JSON.
+            ((mongoose, "delete user.password;", "res.json(user);"), False),
+            ((mongoose, "if (hide) user.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "if (hide) {", "user.password = undefined;", "}", "res.json(user);"), False),
+            ((mongoose, "other.password = undefined;", "res.json(user);"), False),
+            ((mongoose, "user.nickname = undefined;", "res.json(user);"), False),
+            ((mongoose, "res.json(user);", "user.password = undefined;"), False),
+        ):
+            with self.subTest(statements=statements):
+                found = self._exposed(*statements)
+                self.assertEqual(["low" if removed else "medium"], [f.confidence for f in found])
+                self.assertEqual(not removed, "so password hashes" in found[0].message)
 
     def test_cached_permission_sets_and_render_checks_are_fine(self):
         cached = {"src/perms.ts": "export async function permissionsFor(user) {\n  const key = `permissions:${user.id}`;\n"
@@ -621,6 +661,44 @@ class AuthzRules(unittest.TestCase):
             });
             """))
         self.assertEqual([], hits(result, "PSC-AUTHZ-004"))
+
+    def test_a_body_replaced_by_its_parsed_form_is_not_raw(self):
+        def found(files):
+            return [(f.confidence, bool(f.assumptions)) for f in hits(self._scan(files), "PSC-AUTHZ-004")]
+
+        schema = "const postSchema = z.object({ title: z.string() });\n"
+        route = "app.post('/api/posts', validate(postSchema), async (req, res) => {\n  await prisma.post.create({ data: req.body });\n});\n"
+        zod = "const r = schema.safeParse(req.body); if (!r.success) return res.status(400).end(); {}"
+        for body, expected in (
+            (zod.format("req.body = r.data; next();"), []),
+            ("req.body = schema.parse(req.body); next();", []),
+            ("req.body = await schema.parseAsync(req.body); next();", []),
+            ("const { error, value } = schema.validate(req.body); if (error) return next(error); req.body = value; next();", []),
+            ("const parsed = schema.parse({ body: req.body, query: req.query }); req.body = parsed.body; next();", []),
+            ("req.body = await schema.validate(req.body, { stripUnknown: true }); next();", []),
+            # Checked, but the raw body goes on to the handler.
+            (zod.format("next();"), [("high", False)]),
+            ("schema.parse(req.body); next();", [("high", False)]),
+            ("req.body = JSON.parse(req.body); next();", [("high", False)]),
+            ("req.body = await schema.validate(req.body); next();", [("high", False)]),
+            ("const { value } = schema.validate(req.body, { allowUnknown: true }); req.body = value; next();", [("high", False)]),
+        ):
+            mw = f"const validate = (schema) => async (req, res, next) => {{ {body} }};\n"
+            with self.subTest(body=body):
+                self.assertEqual(expected, found(express(schema + mw + route)))
+        replaces = "validate = (schema) => (req, res, next) => { req.body = schema.parse(req.body); next(); };\n"
+        imported = express("import { validate } from './validate';\n" + schema + route)
+        self.assertEqual([], found({**imported, "src/validate.ts": "export const " + replaces}))
+        for loose in ("z.object({ title: z.string() }).passthrough()", "z.looseObject({ title: z.string() })", "z.any()"):
+            with self.subTest(schema=loose):
+                self.assertEqual([("high", False)], found(express(f"const postSchema = {loose};\nconst {replaces}{route}")))
+        self.assertEqual([("low", True)], found(express(f"const {replaces}{route}")), "the schema was not found")
+        inline = ("app.post('/api/posts', async (req, res) => {\n  req.body = postSchema.parse(req.body);\n"
+                  "  await prisma.post.create({ data: req.body });\n});\n")
+        self.assertEqual([], found(express(schema + inline)))
+        raw = "  app.post('/api/drafts', async (req, res) => {\n    await prisma.post.create({ data: req.body });\n  });\n"
+        both = express(f"{schema}module.exports = (app) => {{\n{inline}{raw}}};\n")
+        self.assertEqual([("high", False)], found(both), "another route's parse says nothing about this one")
 
     def test_tenant_from_request_with_membership_middleware_negative(self):
         result = self._scan(express("""

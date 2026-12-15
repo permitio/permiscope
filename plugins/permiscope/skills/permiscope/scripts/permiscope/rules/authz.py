@@ -533,19 +533,105 @@ def _privileged_fields(code: str) -> List[str]:
     return sorted(set(_PRIV_FIELDS.findall(code)))[:5]
 
 
+_SETS_BODY = re.compile(r"\b(?:req|request)\s*\.\s*body\s*=(?!=)\s*(?:await\s+)?")
+# Schema calls whose result holds only declared keys: Zod's always, Joi's `value` because unknown keys are an error.
+_PARSE_CALL = r"(?<![\w$.])(?!JSON\b)([\w$]+)(?:\s*\.\s*[\w$]+)*\s*\.\s*(parse|parseAsync|safeParse|safeParseAsync|validate\w*)\s*\("
+_KEEPS_UNKNOWN = re.compile(r"\.\s*(?:passthrough|catchall|unknown)\s*\(|\blooseObject\s*\(|\ballowUnknown\s*:\s*true"
+                            r"|^\s*z\s*\.\s*(?:any|unknown|record)\s*\(")
+_STRIPS_UNKNOWN = re.compile(r"\bstripUnknown\s*:\s*true")
+_SCHEMA_LIBRARIES = {"z", "zod", "Joi", "joi", "yup", "v"}
+
+
+def _parsed_body_schema(code: str) -> Optional[str]:
+    """The schema that ``code`` parses the request body with before it puts the result back into ``req.body``."""
+    if _KEEPS_UNKNOWN.search(code) and not _STRIPS_UNKNOWN.search(code):
+        return None
+    for m in _SETS_BODY.finditer(code):
+        call, joi = re.match(_PARSE_CALL, code[m.end():]), False
+        start = m.end()
+        if call is None:
+            var = re.match(r"[\w$]+", code[m.end():])
+            declared = re.search(rf"\b(?:const|let|var)\s+(?:{re.escape(var.group(0))}|(\{{[^{{}}]*\b{re.escape(var.group(0))}\b[^{{}}]*\}}))"
+                                 rf"\s*=\s*(?:await\s+)?(?={_PARSE_CALL})", code[:m.start()]) if var else None
+            if declared is None:
+                continue
+            start, call = declared.end(), re.match(_PARSE_CALL, code[declared.end():])
+            joi = declared.group(1) is not None or re.match(r"[\w$]+\s*\.\s*value\b", code[m.end():]) is not None
+        if call is None or not re.search(r"\breq(?:uest)?\b", code[start + call.end():].split(";", 1)[0]):
+            continue
+        if not call.group(2).startswith("validate") or joi or _STRIPS_UNKNOWN.search(code):
+            return call.group(1)
+    return None
+
+
+def _js_definition(ctx: ScanContext, f: Any, name: str) -> Tuple[Any, str]:
+    """The file that defines a name ``f`` uses, and the name there."""
+    target = f.imports.get(name)
+    return (f, name) if target is None else (ctx.js_files.get(target[0]), target[1])
+
+
+def _keeps_unknown(ctx: ScanContext, f: Any, names: List[str]) -> Optional[bool]:
+    """Whether one of the schemas lets undeclared keys through; None when no definition was found."""
+    found = None
+    for name in names:
+        g, local = _js_definition(ctx, f, name)
+        m = re.search(rf"(?<![\w$.])(?:const|let|var)\s+{re.escape(local)}\s*(?::[^=\n]+)?=(?!=)", g.skel) if g is not None else None
+        if m:
+            found = bool(found) or _KEEPS_UNKNOWN.search(g.code[m.end():_statement_end(g.skel, m.end())]) is not None
+    return found
+
+
+def _body_parsed(ctx: ScanContext, ep: Optional[Entrypoint], path: str, line: int) -> Optional[str]:
+    """``"yes"`` when `req.body` holds only what a schema declares by the time ``line`` runs, ``"assumed"`` when that schema
+    was not found, None when the body is raw."""
+    f = ctx.js_files.get(path)
+    if f is None:
+        return None
+    at = f.lines.line_start(line)
+    key = f"sets-body:{path}"
+    if key not in ctx.cache:
+        ctx.cache[key] = [(m.start(), *js_scopes(f, m.start())[0]) for m in _SETS_BODY.finditer(f.code)]
+    here = [start for offset, start, end in ctx.cache[key] if offset < at < end]
+    steps = [(f, "", f.code[here[-1]:at])] if here else []
+    home = ctx.js_files.get(ep.file) if ep is not None else None
+    if ep is not None and home is not None:
+        steps += [(home, "", ctx.entrypoint_code(ep))] if "<inline middleware>" in ep.middleware else []
+        for text in ep.middleware:
+            m = re.match(r"(?:([\w$]+)\s*\.\s*)?([\w$]+)", text)
+            g, local = _js_definition(ctx, home, m.group(1) or m.group(2)) if m else (None, "")
+            fn = (g.funcs.get(m.group(2) if m.group(1) else local) or g.funcs.get(m.group(2))) if m and g is not None else None
+            if fn is not None:
+                steps.append((home, text[m.end():], g.code[fn.start:fn.body_end]))
+    for owner, arguments, code in steps:
+        schema = _parsed_body_schema(code)
+        if schema is None or _KEEPS_UNKNOWN.search(arguments.lstrip(" (")):
+            continue
+        used = re.findall(r"(?<![\w$.'\"])([A-Za-z_$][\w$]*)(?![\w$]|\s*:)", arguments) + [schema]
+        if _SCHEMA_LIBRARIES & set(used):
+            return "yes"
+        loose = _keeps_unknown(ctx, owner, used)
+        if not loose:
+            return "assumed" if loose is None else "yes"
+    return None
+
+
 @rule(M004)
 def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
-    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str) -> Finding:
+    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str) -> Iterator[Finding]:
+        parsed = _body_parsed(ctx, ep, path, line)
+        if parsed == "yes":
+            return
         fields = _privileged_fields(ctx.code(ep.file if ep else path))
         privileged = bool(_PRIV_MODEL.search(model) or _PRIV_MODEL.search(where) or fields)
         extra = f" (this code base has fields such as {', '.join(f'`{x}`' for x in fields)})" if fields else ""
         who = f"`{ep.id}` writes" if ep else "This code writes"
-        return ctx.finding(
+        yield ctx.finding(
             M004, path, line,
             f"{who} the raw request body into `{model or 'the record'}`, so callers can set any column, "
             f"including ownership, tenant, and privilege fields{extra}.",
-            confidence="high", severity=None if privileged else "medium", evidence=[evidence],
+            confidence="low" if parsed else "high", severity=None if privileged else "medium", evidence=[evidence],
             entrypoint=ep.id if ep else None,
+            assumptions=["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else (),
         )
 
     for ep in request_entrypoints(ctx):
@@ -553,15 +639,15 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             path = op.file or ep.file
             f = ctx.js_files.get(path)
             if op.op in ("create", "update") and (_op_writes_body(f, op) if f is not None else op.raw_body):
-                yield finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
+                yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
     for f in js_files(ctx):
         if not _JS_BODY.search(f.code):
             continue
         for offset, record in _record_writes(f):
             line = f.line(offset)
             ep = _entrypoint_at(ctx, f.path, line)
-            yield finding(ep, f.path, line, record, ep.path if ep else f.path,
-                          f"line {line}: `{' '.join(ctx.code_line(f.path, line).split())[:90]}`")
+            yield from finding(ep, f.path, line, record, ep.path if ep else f.path,
+                               f"line {line}: `{' '.join(ctx.code_line(f.path, line).split())[:90]}`")
 
 
 # ---------------------------------------------------------------------------
@@ -944,9 +1030,30 @@ def _returned(code: str, var: str) -> bool:
     v = re.escape(var)
     whole = rf"{v}\s*[,)}}]"
     return re.search(
-        rf"\b(?:json|send)\s*\(\s*(?:{whole}|\{{[^;]*?(?:[{{,]\s*{whole}|:\s*{whole}))"
+        rf"\b(?:json|send)\s*\(\s*(?:{whole}|\{{\s*{whole}|\{{[^;]*?(?:[{{,]\s*{whole}|:\s*{whole}))"
         rf"|\breturn\s+{v}\s*;?\s*$|\b(?:Response|NextResponse)\s*\.\s*json\s*\(\s*{whole}",
         code, re.M) is not None
+
+
+_REMOVES_FIELD = re.compile(r"(?<![\w$.])(delete\s+)?([\w$]+)\s*(?:\.\s*([\w$]+)|\[\s*['\"]([\w$]+)['\"]\s*\])(\s*=\s*(?:undefined|null)\b)?")
+_PASSWORD_FIELD = re.compile(r"(?i)passw|pwd|hash")
+# Reads that give a plain object. `delete` does not take a field out of the JSON of a Mongoose or Sequelize record.
+_PLAIN_RECORD = re.compile(r"findUnique|findFirst|findMany|\.\s*(?:lean|toObject)\s*\(|\bselect\s*\(")
+
+
+def _password_removed(f: Any, op: DataOp, var: str) -> str:
+    """The password field that is always taken off the record between the read and the response, if one is."""
+    read = f.lines.line_start(op.line)
+    end, blocks = js_scopes(f, read)[0][1], openers(f.skel, read, 12)
+    for m in _REMOVES_FIELD.finditer(f.code, read, end):
+        field = m.group(3) or m.group(4)
+        taken = bool(m.group(5)) or (bool(m.group(1)) and _PLAIN_RECORD.search(op.text) is not None)
+        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or openers(f.skel, m.start(), 1) != blocks[:1]:
+            continue
+        line_start = f.code.rfind("\n", 0, m.start()) + 1
+        if re.search(r"(?:^|[;{}])\s*$", f.code[line_start:m.start()]) and not _returned(f.code[read:m.start()], var):
+            return field
+    return ""
 
 
 @rule(M008)
@@ -973,6 +1080,14 @@ def _authz_008(ctx: ScanContext) -> Iterator[Finding]:
                                  ctx.line_text(ep.file, op.line)[: ctx.line_text(ep.file, op.line).find(op.text[:12])])
             direct = re.search(r"\b(?:json|send)\s*\(\s*(?:await\s+)?" + re.escape(op.text[:20]), code)
             if not (direct or (assigned and _returned(code, assigned.group(1)))):
+                continue
+            removed = _password_removed(ctx.js_files[ep.file], op, assigned.group(1)) if assigned and not direct else ""
+            if removed:
+                yield ctx.finding(M008, ep.file, op.line,
+                                  f"`{ep.id}` returns the full `{op.model}` record after removing `{removed}`, so any other private "
+                                  "field, such as a token or a privilege flag, still reaches the client.",
+                                  confidence="low", evidence=[_op_evidence(op)], entrypoint=ep.id,
+                                  assumptions=["Assumes the record has other fields the client should not see."])
                 continue
             what = "a related user record (`include: { …: true }`)" if related else f"the full `{op.model}` record"
             yield ctx.finding(M008, ep.file, op.line,
@@ -1011,7 +1126,9 @@ _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
                            r"isAuthorized|hasAccess)\s*=\s*true\b|\bresolve\s*\(\s*true\s*\)")
 _CATCH_TRUE = re.compile(r"\.\s*catch\s*\(\s*(?:async\s*)?\(?[\w$\s,:]*\)?\s*=>\s*(?:\{\s*return\s+)?(?:true\b|next\s*\(\s*\))")
-_CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\s*=\s*(?:null|undefined)\b")
+_CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\s*=\s*(?:null|undefined)\b"
+                          r"|\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:isAuth|isAuthenticated|authenticated|isLoggedIn|loggedIn)"
+                          r"\s*=\s*false\b")
 _LEAVES = re.compile(r"\breturn\b|\bthrow\b|=\s*false\b|\bnext\s*\(\s*\w|\bres\s*\.|\bprocess\s*\.\s*exit")
 
 

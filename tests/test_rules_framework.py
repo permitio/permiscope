@@ -322,10 +322,13 @@ class Time(unittest.TestCase):
           "const u = jwtDecode(t); req.user = u;\n", "jwt.verify(t, k);\n", "jwt.sign({ a }, k);\n",
           "const p = { sub: 1 }; jwt.sign(p, k, opts);\n", "req.session.userId = u; regenerate();\n", "req.session.userId = u;\n",
           "const u = new User(req.body); u.save();\n", "const { role } = req.body; if (role === 'admin') { a(); }\n",
-          "User.create({ email, password: req.body.password });\n", "createHash('md5').update(password);\n")
+          "User.create({ email, password: req.body.password });\n", "createHash('md5').update(password);\n",
+          "const d%d = createHash('md5').update(password).digest(); bcrypt.hash(d%d, 10);\n", "const u%d = req.headers['x-user-id'];\n",
+          "app.post('/u%d', (req, res) => { req.body = S.parse(req.body); new User(req.body).save(); });\n")
     PY = ("hashlib.md5(password).hexdigest()\n", "jwt.decode(t, k, options=opts)\n", "def f(t):\n    return jwt.decode(t, k)\n",
           "def f(t):\n    c = jwt.decode(t, options={'verify_signature': False})\n    verify(t)\n    return c['iss'] == I\n",
-          "for i in x:\n    permit.check(u, 'a', i)\n", "request.session['user_id'] = u\n")
+          "for i in x:\n    permit.check(u, 'a', i)\n", "request.session['user_id'] = u\n",
+          "u = request.headers.get('x-user-id')\n", "bcrypt.hashpw(hashlib.sha256(password).digest(), salt)\n")
 
     def seconds(self, path, source):
         spent = []
