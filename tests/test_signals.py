@@ -771,6 +771,72 @@ def rejecting_roles(code, **kw):
     return [h.enforced for h in js(code, **kw).roles]
 
 
+class RoleMembership(unittest.TestCase):
+    """`roles.includes(req.user.role)`: a role passed to a membership test, when it is the caller's."""
+
+    def test_the_callers_role(self):
+        for test in ("!roles.includes(req.user.role)", "!['admin', 'staff'].includes(req.user?.role)", "!ALLOWED.has(session.user.role)", "roles.indexOf(req.user.role) === -1",
+                     "!roles.includes(req.userRole)", "!roles.includes(user.role)"):
+            with self.subTest(test=test):
+                self.assertEqual([True], rejecting_roles(f"if ({test}) return res.status(403).end();"))
+        for before, role in (("const { role } = req.user;", "role"), ("const userRole = req.user.role;", "userRole"), ("const me = await getCurrentUser();", "me.role"),
+                             ("const m = await prisma.member.findFirst({\n  where: { userId: req.user.id },\n});", "m.role"), ("const { role } = await db.member.findFirst({ where: { userId: session.user.id } });", "role")):
+            with self.subTest(before=before):
+                self.assertEqual([True], rejecting_roles(f"{before}\nif (!['admin'].includes({role})) return res.status(403).end();"))
+        self.assertEqual([True], rejecting_roles("const ok = ['admin'].includes(req.user.role);\nif (!ok) return res.status(403).end();"))
+        self.assertEqual([False], rejecting_roles("res.json({ admin: ['admin'].includes(req.user.role) });"))
+
+    def test_a_role_that_is_not_the_callers(self):
+        for code in ("if (!['user', 'assistant'].includes(msg.role)) return res.status(400).end();", "if (!ROLES.includes(req.body.role)) return res.status(400).end();",
+                     "const { role } = req.body;\nif (!ROLES.includes(role)) return res.status(400).end();", "for (const m of messages) { if (!['user'].includes(m.role)) throw new Error('x'); }",
+                     "const user = await prisma.user.findUnique({ where: { id: req.params.id } });\nif (['owner'].includes(user.role)) return res.status(403).end();",
+                     "if (!labels.includes(role)) return res.status(400).end();"):
+            with self.subTest(code=code):
+                self.assertEqual([], rejecting_roles(code))
+
+    def test_a_branch_for_a_role_guards_what_is_in_it(self):
+        body = js("if (['admin'].includes(req.user.role)) {\n  await prisma.note.delete({ where: { id: req.params.id } });\n}")
+        self.assertEqual([True], [op.guarded for op in body.data_ops])
+
+
+class TenantChecks(unittest.TestCase):
+    """The caller's own tenant compared with the one that the request names."""
+
+    def test_python(self):
+        for name in ("user", "current_user"):
+            for check in ("org_id != {}.org_id", "{}.org_id != org_id", "str({}.org_id) != str(org_id)", "{} is None or {}.org_id != org_id", "org_id not in {}.org_ids", "org_id not in {}.organizations"):
+                with self.subTest(name=name, check=check):
+                    code = f"if {check.replace('{}', name)}:\n    raise HTTPException(403)\n"
+                    self.assertEqual([True], [h.enforced for h in py(code, id_params=["org_id"], identity_vars=[name]).ownership])
+            for check in ("{}.org_id is None", "{}.org_id == settings.ADMIN_ORG", "{}.org_id != ADMIN_ORG", "org_id not in ALLOWED_ORGS", "org_id not in request.json['org_ids']", "'x' in {}.org_ids"):
+                with self.subTest(name=name, check=check):
+                    code = f"if {check.replace('{}', name)}:\n    raise HTTPException(403)\n"
+                    self.assertEqual([], py(code, id_params=["org_id"], identity_vars=[name]).ownership)
+
+    def test_javascript(self):
+        params = "const { orgId } = await params;\n"
+        for before in ("const user = await requireUser();\n", "const { user } = await requireSession();\n"):
+            for check in ("user.orgId !== orgId", "orgId !== user.orgId", "user.orgId.toString() !== orgId", "!user.orgIds.includes(orgId)", "!user.tenants?.has(orgId)", "user.orgIds.indexOf(orgId) === -1"):
+                with self.subTest(before=before, check=check):
+                    body = js(f"{before}{params}if ({check}) return new Response(null, {{ status: 403 }});", id_params=["orgId"])
+                    self.assertEqual([True], [h.enforced for h in body.ownership])
+        self.assertEqual([True], [h.enforced for h in js("if (!req.user.orgIds.includes(req.params.orgId)) return res.status(403).end();").ownership])
+        for check in ("!ALLOWED_ORGS.includes(orgId)", "!req.body.orgIds.includes(orgId)", "user.orgId === null", "user.orgId !== ADMIN_ORG", "!user.orgIds.includes('acme')", "user.name !== orgId",
+                      "!user.tags.includes(orgId)"):
+            with self.subTest(check=check):
+                body = js(f"const user = await requireUser();\n{params}if ({check}) return new Response(null, {{ status: 403 }});", id_params=["orgId"])
+                self.assertEqual([], body.ownership)
+        shown = js("const user = await requireUser();\nreturn Response.json({ mine: user.orgIds.includes(orgId) });", id_params=["orgId"])
+        self.assertEqual([], [h for h in shown.ownership if h.enforced])
+
+    def test_an_owner_comparison_kept_in_a_constant(self):
+        note = "const note = await prisma.note.findUnique({ where: { id: req.params.id } });\n"
+        for test in ("const allowed = note.userId === req.user.id;", "const allowed =\n  note.userId === req.user.id || req.user.isAdmin;", "const isAuthor = note.authorId === req.user.id;"):
+            with self.subTest(test=test):
+                self.assertEqual("resource", summarize_authz(js(f"{note}{test}\nif (!{test.split()[1]}) return res.status(403).end();"), "none")[0])
+        self.assertEqual("none", summarize_authz(js(note + "const allowed = note.userId === req.user.id;\nres.json({ allowed });"), "none")[0])
+
+
 class CredentialHeaders(unittest.TestCase):
     """A handler that compares a credential with a secret, or looks one up, and answers 401."""
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import lexer
 from .config import Config
@@ -1718,7 +1718,10 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
     if re.match(r"\s*return\b", before) and ((helper and not result_unread)
                                               or re.search(r"\.\s*(?:filter|find|some|every)\s*\(", before)):
         return True
-    assigned = re.match(r"\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=(?!=)", before)
+    head = line_start
+    while head and re.search(r"(?:(?<![=!<>])=|&&|\|\|)[ \t]*\n$", skel[:head][-200:]):  # `const ok =\n  a.userId === b`
+        head = skel.rfind("\n", 0, head - 1) + 1
+    assigned = re.match(r"\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=(?!=)", skel[head:start])
     if assigned:
         name = re.compile(rf"(?<![\w$.]){re.escape(assigned.group(1))}(?![\w$])")
         return any(a > start and name.search(skel, a, b) and decides(then, then_end) for a, b, then, then_end in conditions)
@@ -1771,13 +1774,31 @@ _BRANCH_GUARD_COND = re.compile(
 )
 
 
-def _is_positive_guard_cond(cond: str, skel_cond: str) -> bool:
+# A role passed to a membership test: `roles.includes(req.user.role)`.
+_ROLE_MEMBER = re.compile(r"\.\s*(?:includes|has|indexOf)\s*\(\s*((?:[\w$]+\s*[?!]?\.\s*)*)((?:\w*R|r)oles?)\b(?!\s*[?!]?[.(\[])")
+_ROLE_ON_REQUEST = re.compile(r"(?:req|request|ctx|context|c|session|req\.session|res\.locals)\.\w+")
+_CALLER_NAMES = {"user", "currentuser", "me", "viewer", "actor", "caller", "principal", "claims", "member", "membership", "account"}
+
+
+def _is_callers_role(code: str, skel: str, m: "re.Match[str]", taint: "_Taint") -> bool:
+    """Whether the role in a membership test belongs to the caller, rather than to a message, the request body, or another user."""
+    path = re.sub(r"[\s?!]", "", m.group(1) + m.group(2))
+    root = path.split(".")[0]
+    if _has_identity(path, taint) or _ROLE_ON_REQUEST.fullmatch(path):
+        return True
+    value = _value_of(code, skel, root, m.start())
+    if value:
+        return _has_identity(value, taint) and root not in taint.request
+    return root != path and root.lower() in _CALLER_NAMES and not re.search(rf"\bof\s+\w+|\b(?:const|let|var)\s+{re.escape(root)}\b", skel[max(0, m.start() - 400): m.start()])
+
+
+def _is_positive_guard_cond(cond: str, skel_cond: str, role: bool = False) -> bool:
     c = cond.strip()
     if not c or re.match(r"^(?:!|not\b)", c):
         return False
     if re.search(r"!=|!==|\bnot\s+in\b|\bis\s+not\b", c):
         return False
-    return bool(_BRANCH_GUARD_COND.search(c) or ROLE_CHECK.search(c) or PERMISSION_CALL.search(skel_cond))
+    return bool(role or _BRANCH_GUARD_COND.search(c) or ROLE_CHECK.search(c) or PERMISSION_CALL.search(skel_cond))
 
 
 _ASSIGNED_VAR = re.compile(r"^[ \t]*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=(?!=)")
@@ -1805,7 +1826,7 @@ def _propagate_authorized_parents(code: str, line_offset: int, ops: Sequence[Dat
 
 
 def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: int,
-                    conditions: Sequence[Tuple[int, int, int, int]], out: BodyAnalysis) -> None:
+                    conditions: Sequence[Tuple[int, int, int, int]], role_tests: Sequence[int], out: BodyAnalysis) -> None:
     """Mark per-operation branch guards and detect mutations that run before any in-body resource check."""
     if not out.data_ops:
         return
@@ -1819,7 +1840,7 @@ def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: i
         line_starts.append(nl + 1)
         idx = nl + 1
     positive_branches = [(then, then_end) for a, b, then, then_end in conditions
-                         if _is_positive_guard_cond(code[a:b], skel[a:b])]
+                         if _is_positive_guard_cond(code[a:b], skel[a:b], any(a <= at < b for at in role_tests))]
     resource_lines = (
         [h.line for h in out.ownership if h.enforced]
         + [h.line for h in out.permissions if h.enforced and h.resource_level]
@@ -1891,7 +1912,8 @@ def analyze_body(
     out.reads_credentials = bool(_READS_CREDENTIALS.search(code))
 
     # Role checks
-    for m in ROLE_CHECK.finditer(code):
+    role_tests = [] if is_py else [m for m in _ROLE_MEMBER.finditer(skel) if _is_callers_role(code, skel, m, taint)]
+    for m in [*ROLE_CHECK.finditer(code), *role_tests]:
         if skel[m.start()] == code[m.start()]:  # not the text of a string
             hit = _hit(code, lines, m.start(), line_offset)
             hit.enforced = enforced(m.start(), m.end())
@@ -1929,35 +1951,31 @@ def analyze_body(
     owner = (r"(?:owner|user|author|creator|created_?[bB]y|customer|account|org|organization|organisation|tenant|workspace|team|"
              r"company|patient|member|uploader)(?:_?[iI][dD])?")
     owner_attr = re.compile(rf"\.\s*{owner}\b|(?:\[|\.\s*get\s*\()\s*['\"]{owner}['\"]")
+    caller = _caller_pattern(taint)
     offset = 0
     for line_text in code.split("\n"):
         line_start, offset = offset, offset + len(line_text) + 1
-        compare = re.search(r"===?|!==?|\bis\b|\.\s*equals\s*\(", line_text)
-        if not compare:
+        if not _has_identity(line_text, taint) or re.search(r"\b(?:where|filter|filter_by)\s*[:(]", line_text):
             continue
-        if not _has_identity(line_text, taint) or re.search(r"^\s*(?:const|let|var)\s", line_text):
-            continue
-        without_identity = IDENTITY_TOKEN.sub(" ", line_text)
-        if taint.identity:
-            without_identity = re.sub(
-                r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(taint.identity))) + r")\b(?:\s*[!?]?\s*\.\s*[\w$]+)*",
-                " ",
-                without_identity,
-            )
-        # `if current_user.id != user_id: abort(403)`: the caller may only act on their own record.
-        self_only = bool(_tokens(without_identity) & ids) and bool(re.search(r"\.\s*(?:id|pk)\b", line_text))
-        if owner_attr.search(without_identity) or self_only:
-            if re.search(r"\b(?:where|filter|filter_by)\s*[:(]", line_text):
-                continue
+        compares = [m for m in _COMPARES.finditer(line_text) if skel[line_start + m.start()] == code[line_start + m.start()]]
+        at = None
+        if compares and not (re.match(r"\s*(?:const|let|var)\s", line_text) and _FETCH.search(line_text)):
+            without_identity = caller.sub(" ", line_text)
+            # `if current_user.id != user_id: abort(403)`: the caller may only act on their own record.
+            self_only = bool(_tokens(without_identity) & ids) and bool(re.search(r"\.\s*(?:id|pk)\b", line_text))
+            if owner_attr.search(without_identity) or self_only:
+                at = compares[0].start()
+        if at is None:
+            at = _own_tenant(line_text, compares, caller, lambda text: _names_a_record(code, skel, text, line_start, lang, taint))
+        if at is not None:
             hit = _hit(code, lines, line_start, line_offset)
-            at = line_start + compare.start()
-            hit.enforced = skel[at] == code[at] and enforced(at, at)
+            hit.enforced = enforced(line_start + at, line_start + at)
             out.ownership.append(hit)
 
     out.forbids = bool(FORBID.search(code))
     out.identity_refs = _has_identity(code, taint)
     out.approval = _has_enforced_approval(code, skel, conditions, is_py, helper)
-    _mark_op_guards(code, skel, lines, line_offset, conditions, out)
+    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests], out)
 
     # Capabilities
     for cap, pat in CAPABILITY_PATTERNS.items():
@@ -2012,6 +2030,57 @@ def analyze_body(
         args = code[open_idx + 1: close] if close > 0 else ""
         out.calls.append((name, line_offset + lines.line_of(m.start()), args))
     return out
+
+
+_COMPARES = re.compile(r"===?|!==?|\bis\b(?:\s+not\b)?|\.\s*equals\s*\(")
+# What is read from the caller: `.orgId`, `["org_id"]`, `.get("org_id")`.
+_MEMBERS = r"(?:\s*[?!]?\s*\.\s*(?:get\s*\(\s*['\"][\w-]+['\"][^()]*\)|[\w$]+)|\s*\[\s*['\"][\w-]+['\"]\s*\])*"
+_ORG = r"(?:org|organi[sz]ation|tenant|workspace|team|account|project|group|realm|membership)"
+_TENANT_REF = re.compile(rf"(?i)(?:{_ORG}|company)_?(?:id|slug|uuid)?$|^(?:user|customer|member|owner|profile)_?id$")
+_TENANT_LIST = re.compile(rf"(?i)(?:{_ORG}s?|compan(?:y|ies))_?(?:id|slug|uuid)s$|(?:{_ORG}s|companies)$")
+
+
+def _caller_pattern(taint: "_Taint") -> "re.Pattern[str]":
+    """Matches an expression that reads the caller, with the members that follow."""
+    names = "".join(rf"|(?<![\w$.]){re.escape(name)}\b" for name in sorted(taint.identity))
+    return re.compile(rf"(?:{IDENTITY_TOKEN.pattern}{names}){_MEMBERS}")
+
+
+def _names_a_record(code: str, skel: str, text: str, before: int, lang: str, taint: "_Taint") -> bool:
+    """Whether an operand names a record or tenant: a value from the request, one that was loaded, or an ID that was passed in."""
+    if _has_request(text, lang, taint) or _tokens(text) & taint.fetched:
+        return True
+    name = re.sub(r"[\s():]", "", text)
+    if not _IDENT.fullmatch(name) or name.isupper():
+        return False
+    value = _value_of(code, skel, name, before)
+    return bool(_tokens(value) & (taint.request | taint.fetched)) if value else bool(_TENANT_REF.search(name))
+
+
+def _own_tenant(line: str, compares: Sequence["re.Match[str]"], caller: "re.Pattern[str]", names_a_record: Callable[[str], bool]) -> Optional[int]:
+    """Where a line compares the caller's own tenant, or the list of those the caller belongs to, with the one that is asked for."""
+    def callers(text: str, kind: "re.Pattern[str]") -> bool:
+        for m in caller.finditer(text):
+            last = re.search(r"([\w$]+)['\")\]\s]*$", re.sub(r"\s*[?!]?\.\s*(?:toString|valueOf|toLowerCase|lower|strip|trim)$", "", m.group()))
+            if last and kind.search(last.group(1)):
+                return True
+        return False
+
+    for m in compares:
+        left, right = _clauses(line, m.start(), m.end())
+        for own, other in ((left, right), (right, left)):
+            if callers(own, _TENANT_REF) and not caller.search(other) and names_a_record(other):
+                return m.start()
+    for m in re.finditer(r"\s(?:not\s+)?in\s", line):
+        wanted, held = _clauses(line, m.start(), m.end())
+        if callers(held, _TENANT_LIST) and not re.search(r"\bfor\b", line) and not caller.search(wanted) and names_a_record(re.sub(r"\bnot\b", " ", wanted)):
+            return m.start() + 1
+    for m in caller.finditer(line):
+        held = re.fullmatch(r"(.+?)\s*[?!]?\s*\.\s*(?:includes|has|indexOf)", m.group(), re.S)
+        wanted = re.compile(r"\s*\(((?:[^()]|\([^()]*\))*)\)").match(line, m.end()) if held else None
+        if held and wanted and callers(held.group(1), _TENANT_LIST) and not caller.search(wanted.group(1)) and names_a_record(wanted.group(1)):
+            return m.end()
+    return None
 
 
 EXEC_SINK = re.compile(
