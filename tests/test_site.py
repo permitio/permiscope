@@ -49,8 +49,10 @@ class Site(unittest.TestCase):
 
     def test_any_agent_prompt_is_the_first_install_option_and_matches_the_docs(self):
         tabs = (SITE / "src" / "components" / "landing" / "InstallTabs.astro").read_text(encoding="utf-8")
-        self.assertEqual("agent", re.search(r"id: '([^']+)'", tabs).group(1))
+        first = re.search(r"id: '([^']+)'", tabs)
         parts = re.search(r"const AGENT_PROMPT =\s*`([^`]+)` \+\s*'([^']+)';", tabs)
+        assert first and parts, "InstallTabs.astro no longer has tab ids or AGENT_PROMPT"
+        self.assertEqual("agent", first.group(1))
         prompt = (parts.group(1) + parts.group(2)).replace("${REPO}", "https://github.com/permitio/permiscope")
         for page in ("quickstart.mdx", "installation.mdx"):
             with self.subTest(page=page):
