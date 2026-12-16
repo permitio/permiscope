@@ -1,7 +1,18 @@
 ---
 import { REPO } from '../../lib/links';
 
+const AGENT_PROMPT =
+	`Install the Permiscope skill: download ${REPO}/releases/latest/download/permiscope-skill.zip ` +
+	'and unzip it into my Agent Skills folder (such as .claude/skills/ or .agents/skills/), so that permiscope/SKILL.md exists.';
+
 const tabs = [
+	{
+		id: 'agent',
+		label: 'Any agent',
+		note: 'Paste this prompt into Claude Code, Cursor, Codex, Copilot, or any agent that runs commands:',
+		steps: [AGENT_PROMPT],
+		prompt: '›',
+	},
 	{
 		id: 'claude',
 		label: 'Claude Code',
@@ -34,7 +45,7 @@ const tabs = [
 		steps: ['codex plugin marketplace add permitio/permiscope', 'codex plugin add permiscope@permiscope'],
 	},
 	{ id: 'gemini', label: 'Gemini CLI', steps: [`gemini extensions install ${REPO}`] },
-	{ id: 'skills', label: 'Any agent', steps: ['npx skills add permitio/permiscope'] },
+	{ id: 'skills', label: 'skills CLI', steps: ['npx skills add permitio/permiscope'] },
 	{
 		id: 'cli',
 		label: 'CLI',
