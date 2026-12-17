@@ -49,7 +49,7 @@ Then ask: *"Review my application's authentication and authorization with Permis
 
 The skill runs the scanner, verifies each candidate finding, has high-severity findings challenged by fresh zero-context subagents, and asks before it changes your code. Its working files go to `.permiscope/`, a folder git ignores.
 
-Planning something new? Ask: *"Design authentication and authorization for this service with Permiscope."* The Auth Design mode interviews you about principals, tenancy, and sharing, picks the smallest model that fits, and returns an architecture, a policy model, and an implementation plan with tests. See the [auth design guide](https://permiscope.permit.io/docs/guides/auth-design/).
+Planning something new? Ask: *"Design authentication and authorization for this service with Permiscope."* The Auth Design mode interviews you about principals, tenancy, and sharing, picks the smallest model that fits, and returns an architecture, a policy model, and an implementation plan with tests. See the [policy authoring guide](https://permiscope.permit.io/docs/guides/auth-design/).
 
 ### From the command line
 

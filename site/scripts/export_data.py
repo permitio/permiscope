@@ -351,6 +351,70 @@ def fixtures() -> List[Dict[str, Any]]:
     return rows
 
 
+def _ecosystem_scan(eco: Dict[str, Any]) -> Dict[str, Any]:
+    status = eco["status_counts"]
+    top_rules = []
+    for item in eco["top_rules_above"]:
+        rid = item["rule_id"]
+        meta = REGISTRY[rid][0]
+        area_slug = AREA_PAGES[AREAS[meta.category][0]][0]
+        anchor = _slug(f"{meta.id} {meta.title}")
+        top_rules.append({
+            "ruleId": rid,
+            "title": meta.title,
+            "href": f"/docs/reference/rules/{area_slug}/#{anchor}",
+            "aboveCutoff": item["above_cutoff"],
+            "repos": item["repos"],
+            "openTotal": item["open_total"],
+        })
+    return {
+        "version": eco["version"],
+        "generated": eco["generated"],
+        "cutoff": eco["cutoff"],
+        "totalRepos": eco["total_repos"],
+        "completed": eco["completed"],
+        "scanTimeouts": status["scan_timeout"],
+        "cloneErrors": status["clone_error"] + status["clone_timeout"],
+        "ruleErrors": eco["rule_errors"],
+        "files": eco["files_analyzed"],
+        "entrypoints": eco["entrypoints"],
+        "mcpServers": eco["mcp_servers"],
+        "openFindings": eco["open_findings"],
+        "aboveCutoff": eco["above_cutoff"],
+        "criticalHighAbove": eco["critical_high_above"],
+        "reposWithAbove": eco["repos_with_above"],
+        "reposWithHiCritAbove": eco["repos_with_hi_crit_above"],
+        "slices": [
+            {
+                "slice": s["slice"],
+                "label": s["label"],
+                "total": s["total"],
+                "completed": s["completed"],
+                "files": s["files_analyzed"],
+                "entrypoints": s["entrypoints"],
+                "mcpServers": s["mcp_servers"],
+                "openFindings": s["open_findings"],
+                "aboveCutoff": s["above_cutoff"],
+                "criticalHighAbove": s["critical_high_above"],
+                "reposWithAbove": s["repos_with_above"],
+                "reposWithHiCritAbove": s["repos_with_hi_crit_above"],
+            }
+            for s in eco["slices"]
+        ],
+        "starTiers": [
+            {
+                "tier": t["tier"],
+                "completed": t["completed"],
+                "reposWithHiCritAbove": t["repos_with_hi_crit_above"],
+                "criticalHighAbove": t["critical_high_above"],
+                "aboveCutoff": t["above_cutoff"],
+            }
+            for t in eco["star_tiers"]
+        ],
+        "topRules": top_rules,
+    }
+
+
 def benchmarks() -> Dict[str, Any]:
     reports = REPO / "reports"
     published = []
@@ -380,7 +444,8 @@ def benchmarks() -> Dict[str, Any]:
     goldfish = {**real["goldfish"], "targets": totals["targets"]}
     # The dogfood reports may predate the current version; the fixture results are always current.
     return {"version": real["version"], "totals": totals, "published": published, "realWorld": real_world,
-            "goldfish": goldfish, "fixtures": fixtures(), "calibration": calibration()}
+            "goldfish": goldfish, "ecosystemScan": _ecosystem_scan(real["ecosystem_scan"]),
+            "fixtures": fixtures(), "calibration": calibration()}
 
 
 def calibration() -> Dict[str, Any]:

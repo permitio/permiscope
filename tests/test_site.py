@@ -80,6 +80,9 @@ class Site(unittest.TestCase):
         real = json.loads(real_text)
         target_keys = {"id", "files_analyzed", "entrypoints", "mcp_servers", "seconds"}
         self.assertTrue(all(set(t) == target_keys for t in real["targets"]))
+        self.assertIn("ecosystem_scan", real)
+        self.assertIn("ecosystemScan", bench)
+        self.assertEqual(real["ecosystem_scan"]["total_repos"], bench["ecosystemScan"]["totalRepos"])
         self.assertNotRegex(real_text, r"https?://")
         self.assertNotRegex(real_text, r'"(?:name|repository|commit|scan_root)"')
         published = {p["report"].rsplit("/", 1)[-1][:-3] for p in bench["published"]}

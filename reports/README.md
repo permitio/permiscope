@@ -21,6 +21,8 @@ Each Markdown report has a JSON companion with the same name, which `permiscope 
 
 Totals: 17,667 files and 803 entrypoints, with 140 open candidate findings (3 critical, 64 high, 20 medium, 53 low), of which 53 are at or above the balanced probability cutoff. The Goldfish pre-check challenged up to 15 findings per project, 110 in all: 45 supported, 23 contested, and 42 inconclusive. Every scan finished without an internal error or a rule error. Scan times are from one run on a cloud VM.
 
+`real-world.json` also records the anonymized aggregate totals from the 5,500-repository open-source ecosystem benchmark run with Permiscope `0.4.2` on 2026-12-14 (4,407 completed scans, 1,082 scan timeouts on giant monorepos, 11 clone errors/timeouts, 0 rule errors; 1,189,512 files, 53,969 entrypoints, 2,294 MCP servers; 22,453 raw open findings reduced to 4,870 at or above the 39% balanced cutoff across 1,847 repositories, including 1,421 high/critical findings across 816 repositories), broken down by domain slice, star tier, and top rules.
+
 ## Probability calibration (aggregate only)
 
 [`calibration.json`](calibration.json) is written by `scripts/calibrate.py`: how the probability model behind every finding was fitted, the balanced cutoff, held-out precision and recall on judged real-world findings and the example apps, and how zero-context Goldfish reviewers scored against the same judgments. It contains counts and rates only. The [benchmarks page](https://permiscope.permit.io/docs/project/benchmarks/#false-positives-and-the-balanced-cutoff) explains the numbers.
