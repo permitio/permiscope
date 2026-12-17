@@ -16,6 +16,10 @@ description: "Release notes for Permiscope by Permit.io."
 - The secure Next.js app runs on Next.js 15, and the example apps no longer declare versions with known vulnerabilities, except the ones that are planted bugs
 - The secure Django app limits requests per user and sign-in attempts per address, and the secure Express app limits API requests per address
 
+### Docs and site
+
+- Added strictly anonymized aggregate results from the 5,500-repository open-source ecosystem benchmark (v0.4.2, calibrated 39% cutoff, domain slices, star tiers, and top rules) to `reports/real-world.json` and the docs Benchmarks page
+
 ## 0.5.0 — 2026-12-15
 
 ### Releases and contributors
