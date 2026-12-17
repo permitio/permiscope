@@ -529,8 +529,8 @@ _VERIFIED = re.compile(
     r"(?i)\b\w{0,60}(?:verif(?!ied_)|validat|decod|authenticat|introspect)\w{0,60}\s*\([^()]{0,200}(?:token|jwt|bearer|api_?key|credential|authorization)")
 _UNVERIFIED = re.compile(r"(?i)unverified|verify_signature['\"]?\s*[:=]\s*False|verify\s*=\s*False")
 _FETCH = re.compile(
-    r"\b(?:prisma|db|tx|session|repo\w*|\w*[Rr]epository)\s*\.\s*(?:\w+\s*\.\s*)?(?:findUnique|findFirst|findMany|findOne|findById|"
-    r"findByPk|findAll|find|get|scalar|scalars|execute|query|scalar_one)\w*\s*\(|\bselect\s*\(\s*[A-Z]\w*\s*\)|\.\s*objects\s*\.|"
+    r"\b(?:prisma|db|tx|database|session|repo\w*|\w*[Rr]epository)\s*\.\s*(?:\w+\s*\.\s*)?(?:findUnique|findFirst|findMany|findOne|findById|"
+    r"findByPk|findAll|find|get|select|selectDistinct|scalar|scalars|execute|query|scalar_one)\w*\s*\(|\bselect\s*\(\s*[A-Z]\w*\s*\)|\.\s*objects\s*\.|"
     r"\bget_object_or_404\s*\(|\b[A-Z]\w*\s*\.\s*(?:findById|findOne|findByPk|findAll|query\s*\.)"
 )
 _DATA_HINT = re.compile(
@@ -895,7 +895,7 @@ _SLOT_PATTERNS = [
     re.compile(r"(?<![\w$.])['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:\s*([^,{}\n)\s][^,{}\n)]*)"),  # key: value
     re.compile(r"(?<![\w$.=!<>])([A-Za-z_][\w]*)\s*=(?!=)\s*([^,)\n]+)"),  # Python kwarg
     re.compile(r"\.\s*([A-Za-z_][\w]*)\s*(?:===?|!=|is)\s*([^,)\n&|]+)"),  # SQLAlchemy / generic compare
-    re.compile(r"\b(?:eq|ne)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^)]+)\)"),  # drizzle eq(col, v)
+    re.compile(r"\b(?:eq|ne|inArray)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^)]+)\)"),  # drizzle eq/inArray(col, v)
     re.compile(r"\.\s*(?:eq|match|(?:and|or)?[wW]here|filter)\s*\(\s*['\"](?:\w+\.)?(\w+)['\"]\s*,\s*(?:['\"]=+['\"]\s*,\s*)?([^)]+)\)"),  # .eq('id', v)
 ]
 _SHORTHAND = re.compile(r"[{,]\s*([A-Za-z_$][\w$]*)\s*(?=[,}])")
