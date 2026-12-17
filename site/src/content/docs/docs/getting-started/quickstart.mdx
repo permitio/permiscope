@@ -10,6 +10,13 @@ import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
 1. **Install Permiscope** where you review code.
 
     <Tabs syncKey="assistant">
+    	<TabItem label="Any agent">
+    		Paste this prompt into your agent:
+
+    		```text
+    		Install the Permiscope skill: download https://github.com/permitio/permiscope/releases/latest/download/permiscope-skill.zip and unzip it into my Agent Skills folder (such as .claude/skills/ or .agents/skills/), so that permiscope/SKILL.md exists.
+    		```
+    	</TabItem>
     	<TabItem label="Claude Code">
     		```text
     		/plugin marketplace add permitio/permiscope
@@ -30,7 +37,7 @@ import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
     		gemini extensions install https://github.com/permitio/permiscope
     		```
     	</TabItem>
-    	<TabItem label="Any agent">
+    	<TabItem label="skills CLI">
     		```bash
     		npx skills add permitio/permiscope
     		```

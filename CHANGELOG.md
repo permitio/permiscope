@@ -14,6 +14,7 @@
 ### Docs and site
 
 - Added strictly anonymized aggregate results from the 5,500-repository open-source ecosystem benchmark (v0.4.2, calibrated 39% cutoff, domain slices, star tiers, and top rules) to `reports/real-world.json` and the docs Benchmarks page
+- The first install option on the home page and in the docs is "Any agent": a prompt to paste into any agent, which installs the skill from the latest release. The `npx skills` tab is now called "skills CLI"
 
 ## 0.5.0 — 2026-12-15
 

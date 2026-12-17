@@ -35,6 +35,7 @@ It's open source, runs locally in your coding assistant or terminal, and doesn't
 
 | Assistant | Install |
 |---|---|
+| **Any agent** | Paste the prompt from the [installation guide](https://permiscope.permit.io/docs/getting-started/installation/#any-agent-paste-a-prompt): your agent downloads the [skill ZIP](https://github.com/permitio/permiscope/releases/latest/download/permiscope-skill.zip) into its skills folder |
 | **Claude Code** | `/plugin marketplace add permitio/permiscope`, then `/plugin install permiscope@permiscope` |
 | **Claude apps** (claude.ai, Desktop, Cowork) | Upload [`permiscope-skill.zip`](https://github.com/permitio/permiscope/releases/latest/download/permiscope-skill.zip) in your [skills list](https://claude.ai/customize/skills/yours) |
 | **Cursor** | **Settings → Plugins → From GitHub Repository**, then enter `permitio/permiscope` |
