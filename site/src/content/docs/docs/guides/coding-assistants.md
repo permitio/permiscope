@@ -29,7 +29,7 @@ Ask for a mode by describing what you want. You don't need to name it.
 | Agentic readiness | "Is this API safe to expose to AI agents?" | Delegation, tool scope, approvals, credentials |
 | MCP review | "Review my MCP server's tool authorization." | Transport auth, audience, token passthrough, Origin |
 | Policy modeling | "Suggest a better authorization model." | RBAC, ABAC, and ReBAC sketches, vendor-neutral first |
-| [Auth design](/docs/guides/auth-design/) | "How should we build authorization for shared projects?" | An AuthN and AuthZ design, a policy model with tests, and an implementation plan |
+| [Auth design (policy authoring)](/docs/guides/auth-design/) | "How should we build authorization for shared projects?" | An AuthN and AuthZ design, a policy model with tests, and an implementation plan |
 | Compliance mapping | "Map the access-control findings to SOC 2 and HIPAA." | Control relevance with evidence statuses |
 | Healthcare and privacy | "We handle PHI. What should we check?" | Minimum necessary, GDPR Art. 9, SMART on FHIR scopes |
 | Fix and test | "Fix the confirmed findings and add negative tests." | Patches and deny-path regression tests |

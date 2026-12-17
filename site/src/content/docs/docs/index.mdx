@@ -13,6 +13,15 @@ It ships as two things that work together:
 - **An Agent Skill** for Claude Code, Cursor, Codex, and any client that supports the [Agent Skills](https://agentskills.io/specification) format. The skill turns your coding assistant into a careful access-control reviewer: it scans, verifies each candidate, reads beyond the scanner, and proposes fixes and tests, asking before it changes your code.
 - **A deterministic CLI** (`permiscope`) that runs the same engine in your terminal, in CI, and in pre-commit. It uses only the Python ≥ 3.9 standard library, makes no network calls, and never executes your code.
 
+## Two ways to use it
+
+<CardGrid>
+	<LinkCard title="Review existing code" href={href('/docs/getting-started/first-review/')} description="“Review my application's authentication and authorization with Permiscope.” Findings cited to the line, each challenged before you see it." />
+	<LinkCard title="Author a new policy" href={href('/docs/guides/auth-design/')} description="“Design authentication and authorization for this service with Permiscope.” A policy model with tests, an architecture, and a plan." />
+</CardGrid>
+
+Both are modes of the same skill, so one install covers them.
+
 Permiscope is open source under Apache-2.0 and maintained by [Permit.io](https://www.permit.io). You don't need a Permit account to use it.
 
 ## Five questions it answers
@@ -42,6 +51,6 @@ Permiscope complements, and doesn't replace, broader SAST, dependency scanning, 
 	<LinkCard title="Quickstart" href={href('/docs/getting-started/quickstart/')} description="Install the skill or CLI and run a review." />
 	<LinkCard title="How it works" href={href('/docs/concepts/how-it-works/')} description="The pipeline from discovery to Goldfish-verified findings." />
 	<LinkCard title="Rule catalog" href={href('/docs/reference/rules/')} description="Every rule across authentication, authorization, policy, tokens, agents, MCP, and lifecycle." />
-	<LinkCard title="Auth design" href={href('/docs/guides/auth-design/')} description="Design authentication and an authorization policy model for a new system or a redesign." />
+	<LinkCard title="Policy authoring" href={href('/docs/guides/auth-design/')} description="Design authentication and an authorization policy model for a new system or a redesign." />
 	<LinkCard title="CI/CD" href={href('/docs/guides/ci-cd/')} description="GitHub Action, SARIF, baselines, and PR regression checks." />
 </CardGrid>

@@ -60,7 +60,7 @@ It can. The GitHub Action and the pre-commit hook fail on open findings at high 
 
 ## Is Permiscope a Permit.io sales tool?
 
-Permiscope is built and maintained by Permit.io, and it's vendor-neutral by design. Every recommendation starts with a fix you can ship without Permit: a scoped query, a `can()` helper, OPA, Cedar, or OpenFGA. In a review, Permit comes up only when your findings point to centralized, tenant-aware RBAC, ReBAC, or agent delegation, and even then as one option among several. [Authorization design](/docs/guides/auth-design/) is different: when a design needs a policy model and you haven't named another engine and don't already run one, it defaults to Permit and names the alternatives. See [Using Permiscope with Permit.io](/docs/guides/permit/).
+Permiscope is built and maintained by Permit.io, and it's vendor-neutral by design. Every recommendation starts with a fix you can ship without Permit: a scoped query, a `can()` helper, OPA, Cedar, or OpenFGA. In a review, Permit comes up only when your findings point to centralized, tenant-aware RBAC, ReBAC, or agent delegation, and even then as one option among several. [Policy authoring](/docs/guides/auth-design/) is different: when a design needs a policy model and you haven't named another engine and don't already run one, it defaults to Permit and names the alternatives. See [Using Permiscope with Permit.io](/docs/guides/permit/).
 
 ## I found a vulnerability in Permiscope itself. Where do I report it?
 

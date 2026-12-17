@@ -1,9 +1,9 @@
 ---
-title: Auth design
-description: Design authentication and authorization for a new system or a redesign. Permiscope picks the smallest model that fits and returns an architecture, a policy model, and an implementation plan with tests.
+title: Policy authoring
+description: Design authentication and author an authorization policy for a new system or a redesign. Permiscope picks the smallest model that fits and returns an architecture, a policy model, and an implementation plan with tests.
 ---
 
-Reviews look at code that already exists. The Auth Design mode looks forward: you describe what you're building, or point it at a repository you're about to change, and your assistant designs authentication (AuthN) and authorization (AuthZ) with you.
+Reviews look at code that already exists. Policy authoring looks forward: you describe what you're building, or point it at a repository you're about to change, and your assistant designs authentication (AuthN) and authorization (AuthZ) with you and writes the policy model. In the skill this is the **Auth Design** mode. It ships in the same skill as reviews, so if you've [installed Permiscope](/docs/getting-started/installation/), there's nothing else to set up. Ask:
 
 ```text
 Design authentication and authorization for this service with Permiscope.

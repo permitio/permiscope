@@ -161,6 +161,11 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<section class="hero">
 		<div class="container hero__layout">
 			<div class="hero__copy">
+				<a class="hero__new" href="#design">
+					<span class="hero__new-tag">New</span>
+					<span>Policy authoring: design your authorization model before the code</span>
+					<span class="hero__new-arrow" aria-hidden="true">→</span>
+				</a>
 				<h1>Find the permission check that <em>isn't there.</em></h1>
 				<p class="hero__lede">
 					Permiscope reviews authentication, authorization, and AI agent access in your code, cited to the line.
@@ -323,8 +328,73 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		</div>
 	</section>
 
+	<!-- Auth design: the skill authors the model, not only reviews the code. -->
+	<section class="section section--raised" id="design" aria-labelledby="design-title">
+		<div class="container design">
+			<div class="design__copy" data-reveal>
+				<p class="eyebrow">Policy authoring skill</p>
+				<h2 class="section-title" id="design-title">Building auth? Design the policy before the code.</h2>
+				<p class="section-lede">
+					Ask how to build authentication and authorization, and the skill designs it with you. It reads your
+					scan, asks only what the code can't tell it, and climbs the model ladder only as far as your
+					requirements force it.
+				</p>
+				<ol class="ladder" aria-label="The authorization model ladder">
+					{
+						ladder.map((r, i) => (
+							<li class:list={['ladder__rung', { 'ladder__rung--chosen': r.chosen }]} style={`--i:${ladder.length - 1 - i}`}>
+								<span class="ladder__step" aria-hidden="true">{r.step}</span>
+								<span class="ladder__model">{r.model}</span>
+								<span class="ladder__when">{r.when}</span>
+								{r.chosen && <span class="ladder__pick">Picked: documents inherit access from projects</span>}
+							</li>
+						))
+					}
+				</ol>
+				<a class="btn btn--ghost" href={href('/docs/guides/auth-design/')}>Read the policy authoring guide</a>
+			</div>
+			<div class="design__out" data-reveal style="--i:2">
+				<p class="design__ask">
+					<span class="design__you">You</span>
+					Design authentication and authorization for this service with Permiscope.
+				</p>
+				<figure class="code model" aria-labelledby="model-cap">
+					<figcaption>policy-model.yaml</figcaption>
+					<pre tabindex="0" aria-label="Excerpt of the worked policy model: the document resource's roles and derivations"><code>{
+						modelExcerpt.map((l) => (
+							<span class:list={['ml', { 'ml--proposed': l.proposed }]} aria-hidden={l.skip ? 'true' : undefined}><span class="ml__n" aria-hidden="true">{l.skip ? '⋮' : l.n}</span><span class="ml__t" style={`--ind:${l.indent}ch`}>{l.toks.map((tok) => (tok.c ? <span class={tok.c}>{tok.t}</span> : tok.t))}</span>{'\n'}</span>
+						))
+					}</code></pre>
+				</figure>
+				<p id="model-cap" class="design__cap">
+					A vendor-neutral model with test cases, where every element is <code>observed</code> in your code,{' '}
+					<code>inferred</code>, or <code>proposed</code> to design out a finding. From the skill's{' '}
+					<a href={`${REPO}/blob/main/plugins/permiscope/skills/permiscope/assets/policy-model.example.yaml`}>worked example</a>.
+				</p>
+				<dl class="design__facts">
+					<div>
+						<dt>Then it translates</dt>
+						<dd>
+							{engines.map((e, i) => (
+								<span class:list={['engine', { 'engine--default': i === 0 }]}>{e}</span>
+							))}
+						</dd>
+					</div>
+					<div>
+						<dt>You also get</dt>
+						<dd>An authentication plan per principal and client, and merge-sized steps with negative tests.</dd>
+					</div>
+				</dl>
+				<p class="design__note">
+					When a policy model is needed and you haven't named an engine, it defaults to Permit.io, says so, and
+					names the alternatives. Nothing is written to your repository until you say so.
+				</p>
+			</div>
+		</div>
+	</section>
+
 	<!-- Goldfish -->
-	<section class="section section--raised" id="goldfish" aria-labelledby="goldfish-title">
+	<section class="section" id="goldfish" aria-labelledby="goldfish-title">
 		<div class="container goldfish">
 			<div data-reveal>
 				<div class="goldfish__art" aria-hidden="true">
@@ -366,70 +436,6 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 					<p>The finding the pre-check would have marked down stays in the report.</p>
 				</li>
 			</ol>
-		</div>
-	</section>
-
-	<!-- Auth design: the skill authors the model, not only reviews the code. -->
-	<section class="section" id="design" aria-labelledby="design-title">
-		<div class="container design">
-			<div class="design__copy" data-reveal>
-				<h2 class="section-title" id="design-title">Building auth? Design the policy before the code.</h2>
-				<p class="section-lede">
-					Ask how to build authentication and authorization, and the skill designs it with you. It reads your
-					scan, asks only what the code can't tell it, and climbs the model ladder only as far as your
-					requirements force it.
-				</p>
-				<ol class="ladder" aria-label="The authorization model ladder">
-					{
-						ladder.map((r, i) => (
-							<li class:list={['ladder__rung', { 'ladder__rung--chosen': r.chosen }]} style={`--i:${ladder.length - 1 - i}`}>
-								<span class="ladder__step" aria-hidden="true">{r.step}</span>
-								<span class="ladder__model">{r.model}</span>
-								<span class="ladder__when">{r.when}</span>
-								{r.chosen && <span class="ladder__pick">Picked: documents inherit access from projects</span>}
-							</li>
-						))
-					}
-				</ol>
-				<a class="btn btn--ghost" href={href('/docs/guides/auth-design/')}>How auth design works</a>
-			</div>
-			<div class="design__out" data-reveal style="--i:2">
-				<p class="design__ask">
-					<span class="design__you">You</span>
-					Design authentication and authorization for this service with Permiscope.
-				</p>
-				<figure class="code model" aria-labelledby="model-cap">
-					<figcaption>policy-model.yaml</figcaption>
-					<pre tabindex="0" aria-label="Excerpt of the worked policy model: the document resource's roles and derivations"><code>{
-						modelExcerpt.map((l) => (
-							<span class:list={['ml', { 'ml--proposed': l.proposed }]} aria-hidden={l.skip ? 'true' : undefined}><span class="ml__n" aria-hidden="true">{l.skip ? '⋮' : l.n}</span><span class="ml__t" style={`--ind:${l.indent}ch`}>{l.toks.map((tok) => (tok.c ? <span class={tok.c}>{tok.t}</span> : tok.t))}</span>{'\n'}</span>
-						))
-					}</code></pre>
-				</figure>
-				<p id="model-cap" class="design__cap">
-					A vendor-neutral model with test cases, where every element is <code>observed</code> in your code,{' '}
-					<code>inferred</code>, or <code>proposed</code> to design out a finding. From the skill's{' '}
-					<a href={`${REPO}/blob/main/plugins/permiscope/skills/permiscope/assets/policy-model.example.yaml`}>worked example</a>.
-				</p>
-				<dl class="design__facts">
-					<div>
-						<dt>Then it translates</dt>
-						<dd>
-							{engines.map((e, i) => (
-								<span class:list={['engine', { 'engine--default': i === 0 }]}>{e}</span>
-							))}
-						</dd>
-					</div>
-					<div>
-						<dt>You also get</dt>
-						<dd>An authentication plan per principal and client, and merge-sized steps with negative tests.</dd>
-					</div>
-				</dl>
-				<p class="design__note">
-					When a policy model is needed and you haven't named an engine, it defaults to Permit.io, says so, and
-					names the alternatives. Nothing is written to your repository until you say so.
-				</p>
-			</div>
 		</div>
 	</section>
 
@@ -553,7 +559,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 				<h2 class="section-title" id="final-title">Run your first review in a minute.</h2>
 				<p class="section-lede">
 					Install the skill, open your repository, and ask your assistant to review authentication and
-					authorization with Permiscope.
+					authorization with Permiscope. Starting something new? Ask it to design them instead.
 				</p>
 				<div class="final__cta">
 					<a class="btn btn--primary" href={href('/docs/getting-started/quickstart/')}>Read the quickstart</a>
@@ -622,6 +628,48 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		color: var(--ps-text-muted);
 		margin: 0 0 var(--ps-space-6);
 		max-width: 40ch;
+	}
+	/* The second door: the policy authoring skill, for code that doesn't exist yet. */
+	.hero__new {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		max-width: 100%;
+		margin: 0 0 var(--ps-space-5);
+		padding: 0.3rem 0.85rem 0.3rem 0.3rem;
+		border: 1px solid var(--ps-ink-600);
+		border-radius: 999px;
+		background: rgb(135 92 255 / 0.08);
+		color: var(--ps-text);
+		font-size: 0.9rem;
+		font-weight: 600;
+		line-height: 1.3;
+		transition:
+			border-color 0.15s var(--ps-ease-out),
+			background 0.15s var(--ps-ease-out);
+	}
+	.hero__new:hover {
+		color: #fff;
+		border-color: var(--ps-violet-400);
+		background: rgb(135 92 255 / 0.16);
+	}
+	.hero__new-tag {
+		flex: none;
+		padding: 0.15rem 0.55rem;
+		border-radius: 999px;
+		background: var(--ps-violet-500);
+		color: #fff;
+		font-size: 0.75rem;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+	}
+	.hero__new-arrow {
+		flex: none;
+		color: var(--ps-violet-300);
+		transition: translate 0.15s var(--ps-ease-out);
+	}
+	.hero__new:hover .hero__new-arrow {
+		translate: 3px 0;
 	}
 	.hero__facts {
 		margin: var(--ps-space-4) 0 0;
@@ -801,6 +849,9 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	}
 	:global(.motion) .hero__copy > :nth-child(4) {
 		animation-delay: 0.36s;
+	}
+	:global(.motion) .hero__copy > :nth-child(5) {
+		animation-delay: 0.48s;
 	}
 	@keyframes ps-rise-up {
 		from {
