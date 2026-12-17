@@ -1,13 +1,25 @@
 ---
 import benchmarks from '../../data/benchmarks.json';
-import { repoFile } from '../../lib/links';
+import { href, repoFile } from '../../lib/links';
 
 interface Props {
-	view: 'totals' | 'published' | 'real-world' | 'goldfish' | 'fixtures' | 'calibration' | 'categories' | 'reviews';
+	view:
+		| 'totals'
+		| 'published'
+		| 'real-world'
+		| 'goldfish'
+		| 'fixtures'
+		| 'calibration'
+		| 'categories'
+		| 'reviews'
+		| 'ecosystem-totals'
+		| 'ecosystem-slices'
+		| 'ecosystem-stars'
+		| 'ecosystem-rules';
 }
 
 const { view } = Astro.props;
-const { totals, published, realWorld, goldfish, fixtures, calibration } = benchmarks;
+const { totals, published, realWorld, goldfish, ecosystemScan, fixtures, calibration } = benchmarks;
 const categories = Object.entries(calibration.byCategory).sort((a, b) => b[1].findings - a[1].findings);
 const scorers = [
 	['engine', 'Permiscope alone'],
@@ -258,6 +270,152 @@ const secure = fixtures.filter((f) => f.kind === 'secure');
 						<td>{calibration.reviews.auc[key].toFixed(2)}</td>
 						<td>{pct(calibration.reviews.atCutoff[key].precision)}</td>
 						<td>{pct(calibration.reviews.atCutoff[key].recall)}</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'ecosystem-totals' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Metric</th>
+					<th>Aggregate count</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td>Unique repositories scanned (TS / JS / Python)</td>
+					<td>
+						{ecosystemScan.totalRepos.toLocaleString('en-US')} ({ecosystemScan.completed.toLocaleString('en-US')} completed ·{' '}
+						{ecosystemScan.scanTimeouts.toLocaleString('en-US')} scan timeouts on giant monorepos ·{' '}
+						{ecosystemScan.cloneErrors.toLocaleString('en-US')} clone errors/timeouts · {ecosystemScan.ruleErrors} rule errors)
+					</td>
+				</tr>
+				<tr>
+					<td>Surface analyzed</td>
+					<td>
+						{ecosystemScan.files.toLocaleString('en-US')} source files ·{' '}
+						{ecosystemScan.entrypoints.toLocaleString('en-US')} HTTP entrypoints ·{' '}
+						{ecosystemScan.mcpServers.toLocaleString('en-US')} MCP servers
+					</td>
+				</tr>
+				<tr>
+					<td>Raw open candidate findings</td>
+					<td>{ecosystemScan.openFindings.toLocaleString('en-US')}</td>
+				</tr>
+				<tr>
+					<td>High-signal findings (probability &ge; {pct(ecosystemScan.cutoff)})</td>
+					<td>
+						{ecosystemScan.aboveCutoff.toLocaleString('en-US')} across{' '}
+						{ecosystemScan.reposWithAbove.toLocaleString('en-US')} repositories (
+						{pct(ecosystemScan.reposWithAbove / ecosystemScan.completed)} of completed scans)
+					</td>
+				</tr>
+				<tr>
+					<td>High &amp; Critical findings (probability &ge; {pct(ecosystemScan.cutoff)})</td>
+					<td>
+						{ecosystemScan.criticalHighAbove.toLocaleString('en-US')} across{' '}
+						{ecosystemScan.reposWithHiCritAbove.toLocaleString('en-US')} repositories (
+						{pct(ecosystemScan.reposWithHiCritAbove / ecosystemScan.completed)} of completed scans)
+					</td>
+				</tr>
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'ecosystem-slices' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Slice</th>
+					<th>Completed / Total</th>
+					<th>Files</th>
+					<th>Entrypoints</th>
+					<th>MCP servers</th>
+					<th>Findings &ge; {pct(ecosystemScan.cutoff)}</th>
+					<th>High/Crit &ge; {pct(ecosystemScan.cutoff)}</th>
+					<th>Repos w/ High/Crit</th>
+				</tr>
+			</thead>
+			<tbody>
+				{ecosystemScan.slices.map((s) => (
+					<tr>
+						<td>
+							<code>{s.slice}</code> ({s.label})
+						</td>
+						<td>
+							{s.completed.toLocaleString('en-US')} / {s.total.toLocaleString('en-US')}
+						</td>
+						<td>{s.files.toLocaleString('en-US')}</td>
+						<td>{s.entrypoints.toLocaleString('en-US')}</td>
+						<td>{s.mcpServers.toLocaleString('en-US')}</td>
+						<td>{s.aboveCutoff.toLocaleString('en-US')}</td>
+						<td>{s.criticalHighAbove.toLocaleString('en-US')}</td>
+						<td>
+							{s.reposWithHiCritAbove.toLocaleString('en-US')} ({pct(s.reposWithHiCritAbove / s.completed)})
+						</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'ecosystem-stars' && (
+		<table>
+			<thead>
+				<tr>
+					<th>Star tier</th>
+					<th>Completed repos</th>
+					<th>Findings &ge; {pct(ecosystemScan.cutoff)}</th>
+					<th>High/Crit &ge; {pct(ecosystemScan.cutoff)}</th>
+					<th>Repos w/ High/Crit</th>
+				</tr>
+			</thead>
+			<tbody>
+				{ecosystemScan.starTiers.map((t) => (
+					<tr>
+						<td>{t.tier}</td>
+						<td>{t.completed.toLocaleString('en-US')}</td>
+						<td>{t.aboveCutoff.toLocaleString('en-US')}</td>
+						<td>{t.criticalHighAbove.toLocaleString('en-US')}</td>
+						<td>
+							{t.reposWithHiCritAbove.toLocaleString('en-US')} ({pct(t.reposWithHiCritAbove / t.completed)})
+						</td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	)
+}
+{
+	view === 'ecosystem-rules' && (
+		<table class="fixtures">
+			<thead>
+				<tr>
+					<th>Rule</th>
+					<th>Title</th>
+					<th>Findings &ge; {pct(ecosystemScan.cutoff)}</th>
+					<th>Repos affected</th>
+					<th>Raw open</th>
+				</tr>
+			</thead>
+			<tbody>
+				{ecosystemScan.topRules.map((r) => (
+					<tr>
+						<td>
+							<a href={href(r.href)}>
+								<code>{r.ruleId}</code>
+							</a>
+						</td>
+						<td>{r.title}</td>
+						<td>{r.aboveCutoff.toLocaleString('en-US')}</td>
+						<td>{r.repos.toLocaleString('en-US')}</td>
+						<td>{r.openTotal.toLocaleString('en-US')}</td>
 					</tr>
 				))}
 			</tbody>

@@ -7,15 +7,36 @@ import Benchmarks from '../../../../components/docs/Benchmarks.astro';
 import meta from '../../../../data/benchmarks.json';
 
 export const cal = meta.calibration;
+export const eco = meta.ecosystemScan;
 export const pct = (n) => `${Math.round(n * 1000) / 10}%`;
 
-Permiscope is run on in-repository fixtures and anonymized open-source projects. The labelled-fixture table and in-repository example reports are current. The real-world aggregate totals and Goldfish pre-check were measured with Permiscope {meta.version}, and the probability model was refitted on {cal.fitted}.
+Permiscope is run on in-repository fixtures and anonymized open-source projects. The labelled-fixture table and in-repository example reports are current. The {eco.totalRepos.toLocaleString('en-US')}-repository ecosystem benchmark was run with Permiscope {eco.version} on {eco.generated}, the {meta.realWorld.length}-project Goldfish pre-check cohort was measured with Permiscope {meta.version}, and the probability model was refitted on {cal.fitted}.
 
-## Totals
+## Open-source ecosystem benchmark ({eco.totalRepos.toLocaleString('en-US')} repositories)
+
+Permiscope {eco.version} was run across {eco.totalRepos.toLocaleString('en-US')} unique open-source TypeScript, JavaScript, and Python repositories using the calibrated balanced cutoff (`--min-probability balanced`, &ge; {pct(eco.cutoff)}). Only strictly anonymized aggregate counts are published here: no third-party repository names, URLs, commit SHAs, or per-project findings are included.
+
+<Benchmarks view="ecosystem-totals" />
+
+Across {eco.completed.toLocaleString('en-US')} completed scans ({eco.scanTimeouts.toLocaleString('en-US')} timed out on giant monorepos and {eco.cloneErrors} failed or timed out during clone), Permiscope completed with {eco.ruleErrors} rule errors. The calibrated cutoff reduced {eco.openFindings.toLocaleString('en-US')} raw open candidate findings to {eco.aboveCutoff.toLocaleString('en-US')} high-signal candidates ({pct(eco.aboveCutoff / eco.openFindings)} kept) across {eco.reposWithAbove.toLocaleString('en-US')} repositories. All counts represent static candidate findings before human or Goldfish verification, not confirmed vulnerabilities.
+
+### By domain slice
+
+<Benchmarks view="ecosystem-slices" />
+
+### By star tier
+
+<Benchmarks view="ecosystem-stars" />
+
+### Most frequent rules above the balanced cutoff
+
+<Benchmarks view="ecosystem-rules" />
+
+## Goldfish cohort totals
 
 <Benchmarks view="totals" />
 
-These are the open-source projects only. The example apps in the repository are listed separately below.
+These are the {meta.realWorld.length} anonymized open-source projects used for the per-project timing and Goldfish pre-check tables below. The example apps in the repository are listed separately.
 
 "Open candidate findings" are engine output before human or Goldfish verification. They are leads to verify, not confirmed vulnerabilities.
 

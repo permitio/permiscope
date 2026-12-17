@@ -107,5 +107,218 @@
     "supported": 45,
     "contested": 23,
     "inconclusive": 42
+  },
+  "ecosystem_scan": {
+    "note": "Strictly anonymized aggregate counts across 5,500 open-source TypeScript, JavaScript, and Python repositories. Third-party project identifiers, URLs, SHAs, and per-project findings are omitted.",
+    "version": "0.4.2",
+    "generated": "2026-12-14",
+    "cutoff": 0.39,
+    "total_repos": 5500,
+    "completed": 4407,
+    "status_counts": {
+      "ok": 4407,
+      "scan_timeout": 1082,
+      "clone_error": 3,
+      "clone_timeout": 8
+    },
+    "rule_errors": 0,
+    "files_analyzed": 1189512,
+    "entrypoints": 53969,
+    "mcp_servers": 2294,
+    "open_findings": 22453,
+    "above_cutoff": 4870,
+    "critical_high_above": 1421,
+    "repos_with_above": 1847,
+    "repos_with_hi_crit_above": 816,
+    "slices": [
+      {
+        "slice": "ts-web",
+        "label": "TypeScript web",
+        "total": 2112,
+        "completed": 1760,
+        "files_analyzed": 634845,
+        "entrypoints": 13598,
+        "mcp_servers": 125,
+        "open_findings": 6555,
+        "above_cutoff": 1314,
+        "critical_high_above": 233,
+        "repos_with_above": 513,
+        "repos_with_hi_crit_above": 145
+      },
+      {
+        "slice": "ai-agent",
+        "label": "AI agents",
+        "total": 1698,
+        "completed": 1222,
+        "files_analyzed": 284290,
+        "entrypoints": 16846,
+        "mcp_servers": 199,
+        "open_findings": 7776,
+        "above_cutoff": 1518,
+        "critical_high_above": 392,
+        "repos_with_above": 600,
+        "repos_with_hi_crit_above": 241
+      },
+      {
+        "slice": "mcp",
+        "label": "MCP servers",
+        "total": 1510,
+        "completed": 1245,
+        "files_analyzed": 242214,
+        "entrypoints": 20199,
+        "mcp_servers": 1970,
+        "open_findings": 6886,
+        "above_cutoff": 1721,
+        "critical_high_above": 690,
+        "repos_with_above": 633,
+        "repos_with_hi_crit_above": 372
+      },
+      {
+        "slice": "py-web",
+        "label": "Python web",
+        "total": 100,
+        "completed": 100,
+        "files_analyzed": 21684,
+        "entrypoints": 2150,
+        "mcp_servers": 0,
+        "open_findings": 907,
+        "above_cutoff": 172,
+        "critical_high_above": 57,
+        "repos_with_above": 60,
+        "repos_with_hi_crit_above": 34
+      },
+      {
+        "slice": "js-api",
+        "label": "JavaScript API",
+        "total": 80,
+        "completed": 80,
+        "files_analyzed": 6479,
+        "entrypoints": 1176,
+        "mcp_servers": 0,
+        "open_findings": 329,
+        "above_cutoff": 145,
+        "critical_high_above": 49,
+        "repos_with_above": 41,
+        "repos_with_hi_crit_above": 24
+      }
+    ],
+    "star_tiers": [
+      {
+        "tier": "10k+ stars",
+        "completed": 411,
+        "repos_with_hi_crit_above": 30,
+        "critical_high_above": 52,
+        "above_cutoff": 358
+      },
+      {
+        "tier": "5k–10k stars",
+        "completed": 87,
+        "repos_with_hi_crit_above": 19,
+        "critical_high_above": 39,
+        "above_cutoff": 114
+      },
+      {
+        "tier": "2k–5k stars",
+        "completed": 853,
+        "repos_with_hi_crit_above": 107,
+        "critical_high_above": 177,
+        "above_cutoff": 874
+      },
+      {
+        "tier": "1k–2k stars",
+        "completed": 902,
+        "repos_with_hi_crit_above": 111,
+        "critical_high_above": 179,
+        "above_cutoff": 773
+      },
+      {
+        "tier": "500–1k stars",
+        "completed": 455,
+        "repos_with_hi_crit_above": 103,
+        "critical_high_above": 156,
+        "above_cutoff": 510
+      },
+      {
+        "tier": "<500 stars",
+        "completed": 1699,
+        "repos_with_hi_crit_above": 446,
+        "critical_high_above": 818,
+        "above_cutoff": 2241
+      }
+    ],
+    "top_rules_above": [
+      {
+        "rule_id": "PSC-LIFE-003",
+        "above_cutoff": 722,
+        "repos": 722,
+        "open_total": 722
+      },
+      {
+        "rule_id": "PSC-AUTHN-015",
+        "above_cutoff": 400,
+        "repos": 308,
+        "open_total": 1540
+      },
+      {
+        "rule_id": "PSC-AGENT-001",
+        "above_cutoff": 310,
+        "repos": 165,
+        "open_total": 1181
+      },
+      {
+        "rule_id": "PSC-AUTHN-014",
+        "above_cutoff": 227,
+        "repos": 133,
+        "open_total": 431
+      },
+      {
+        "rule_id": "PSC-AUTHN-008",
+        "above_cutoff": 221,
+        "repos": 132,
+        "open_total": 230
+      },
+      {
+        "rule_id": "PSC-AUTHN-004",
+        "above_cutoff": 204,
+        "repos": 170,
+        "open_total": 1750
+      },
+      {
+        "rule_id": "PSC-TOKEN-009",
+        "above_cutoff": 191,
+        "repos": 79,
+        "open_total": 633
+      },
+      {
+        "rule_id": "PSC-AUTHZ-007",
+        "above_cutoff": 177,
+        "repos": 177,
+        "open_total": 177
+      },
+      {
+        "rule_id": "PSC-MCP-001",
+        "above_cutoff": 153,
+        "repos": 146,
+        "open_total": 295
+      },
+      {
+        "rule_id": "PSC-AGENT-006",
+        "above_cutoff": 151,
+        "repos": 87,
+        "open_total": 295
+      },
+      {
+        "rule_id": "PSC-MCP-004",
+        "above_cutoff": 145,
+        "repos": 87,
+        "open_total": 728
+      },
+      {
+        "rule_id": "PSC-AUTHN-005",
+        "above_cutoff": 133,
+        "repos": 85,
+        "open_total": 521
+      }
+    ]
   }
 }
