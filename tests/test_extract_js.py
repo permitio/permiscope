@@ -1698,3 +1698,118 @@ class NestMiddleware(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GatesOutsideTheHandler(_Base):
+    """Checks that a Next.js handler makes through helpers in other files (found scanning a Next.js + MCP app)."""
+
+    VIEWER = """
+        import { headers } from "next/headers";
+        import { redirect } from "next/navigation";
+        export async function getViewer() {
+          const session = await auth.api.getSession({ headers: await headers() });
+          if (!session) redirect("/sign-in");
+          return session;
+        }
+        """
+
+    def backoffice(self, gate: str):
+        return {
+            "src/server/auth/session.ts": self.VIEWER,
+            "src/server/backoffice/context.ts": """
+            export async function platformAdminRefusal(ctx) {
+              const [row] = await ctx.db.select({ email: user.email }).from(user).where(eq(user.id, ctx.admin.id));
+              if (!row || !admins().has(row.email)) return "not_admin";
+              return null;
+            }
+            """,
+            "src/server/backoffice/session.ts": f"""
+            import {{ notFound }} from "next/navigation";
+            import {{ cache }} from "react";
+            import {{ getViewer }} from "../auth/session";
+            import {{ platformAdminRefusal }} from "./context";
+            export const requireBackoffice = cache(async () => {{
+              const {{ user }} = await getViewer();
+              const ctx = {{ db, admin: user }};
+              {gate}
+              return {{ ctx }};
+            }});
+            """,
+            "src/app/admin/export/route.ts": """
+            import { requireBackoffice } from "../../../server/backoffice/session";
+            export async function GET(request: Request): Promise<Response> {
+              const access = await requireBackoffice();
+              return new Response(JSON.stringify(await exportAll(access.ctx)));
+            }
+            """,
+        }
+
+    def test_an_admin_gate_that_ends_in_not_found_is_a_role_check(self):
+        gate = 'const refusal = await platformAdminRefusal(ctx);\n              if (refusal === "not_admin") notFound();'
+        eps, _ = self.extract(self.backoffice(gate))
+        ep = eps["GET /admin/export"]
+        self.assertEqual(("enforced", "role"), (ep.authn, ep.authz))
+        self.assertIn("platformAdminRefusal", " ".join(ep.authz_evidence))
+
+    def test_an_admin_lookup_that_turns_nobody_away_is_not(self):
+        eps, _ = self.extract(self.backoffice("const refusal = await platformAdminRefusal(ctx);"))
+        self.assertEqual(("enforced", "none"), (eps["GET /admin/export"].authn, eps["GET /admin/export"].authz))
+
+    def test_a_handler_a_factory_makes_is_read(self):
+        def files(check: str):
+            return {
+                "src/app/native/confirm/route.ts": """
+                import { confirmRoute } from "../../../server/native";
+                export function POST(request: Request): Promise<Response> {
+                  return confirmRoute(auth, "https://example.com")(request);
+                }
+                """,
+                "src/server/native.ts": f"""
+                export function confirmRoute(provider, baseUrl) {{
+                  return async (request) => {{
+                    const form = await request.formData();
+                    {check}
+                    await decide(provider, {{ requestId: String(form.get("request")) }});
+                    return Response.redirect(baseUrl, 303);
+                  }};
+                }}
+                """,
+            }
+        session = ('const session = await provider.api.getSession({ headers: request.headers });\n'
+                   '                    if (!session) return Response.redirect(baseUrl + "/sign-in", 303);')
+        eps, _ = self.extract(files(session))
+        self.assertEqual("enforced", eps["POST /native/confirm"].authn)
+        self.assertIn("via confirmRoute(…)", " ".join(eps["POST /native/confirm"].authz_evidence))
+        eps, _ = self.extract(files("const session = null;"))
+        self.assertEqual("none", eps["POST /native/confirm"].authn)
+
+    def test_better_auth_endpoints_that_require_a_session(self):
+        def action(call: str):
+            return {"src/app/account/actions.ts": f"""
+                "use server";
+                import {{ headers }} from "next/headers";
+                export async function changeAction(value: string) {{
+                  await auth.api.{call}({{ body: {{ value }}, headers: await headers() }});
+                  return {{ ok: true }};
+                }}
+                """}
+        eps, _ = self.extract(action("setPassword"))
+        self.assertEqual("enforced", eps["action:changeAction"].authn)
+        eps, _ = self.extract(action("signUpEmail"))
+        self.assertEqual("none", eps["action:changeAction"].authn)
+
+    def test_a_route_only_a_server_secret_opens_is_a_service_route(self):
+        def route(extra: str):
+            return {"src/app/api/admin/rollup/route.ts": f"""
+                export async function GET(request: Request): Promise<Response> {{
+                  const secret = process.env.CRON_SECRET;
+                  const authorized = secret ? request.headers.get("authorization") === `Bearer ${{secret}}` : false;
+                  if (!authorized) return new Response("Unauthorized", {{ status: 401 }});
+                  {extra}
+                  return Response.json(await rollUp());
+                }}
+                """}
+        eps, _ = self.extract(route(""))
+        self.assertIn("service-credential", eps["GET /api/admin/rollup"].tags)
+        eps, _ = self.extract(route("const session = await getSession(); if (!session) return new Response('no', { status: 401 });"))
+        self.assertNotIn("service-credential", eps["GET /api/admin/rollup"].tags)

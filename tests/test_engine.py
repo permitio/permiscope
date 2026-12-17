@@ -61,6 +61,16 @@ class Engine(unittest.TestCase):
         self.assertEqual(len(result.compliance), len(restored.compliance))
         self.assertEqual([p.area for p in result.posture], [p.area for p in restored.posture])
 
+    def test_a_scan_with_denial_tests_reads_back(self):
+        """The denial-tests signal carries a list of files; `permiscope report` must accept the scan that wrote it."""
+        files = dict(EXPRESS)
+        files["tests/orders.test.js"] = "it('refuses', async () => { expect((await get('/orders/1')).status).toBe(403); });\n"
+        result = scan_files(files)
+        listed = [s for f in result.findings for s in f.screening if "files" in s]
+        self.assertTrue(listed, "the fixture should produce a denial-tests signal with its files")
+        restored = ScanResult.from_dict(json.loads(json.dumps(result.to_dict())))
+        self.assertEqual([f.screening for f in result.findings], [f.screening for f in restored.findings])
+
     @unittest.skipUnless(hasattr(os, "symlink"), "needs symlinks")
     def test_a_symlinked_scan_path_is_noted(self):
         tmp = write_tree(temp_dir(), {"outside/app.py": "x = 1\n"})

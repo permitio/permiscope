@@ -1334,7 +1334,10 @@ _PASS_THROUGH = re.compile(
     r"\bif\s*\(\s*!\s*[\w$.?!\[\]'\"]*(?i:token|session|jwt|auth|cookie|user)[\w$.?!\[\]'\"]*\s*\)\s*\{?\s*(?:return\s+)?next\s*\(\s*\)")
 _RAISING_CALL = re.compile(
     r"(?:^|\.)(?:jwtVerify|verifyIdToken|verify_id_token|verify_jwt_in_request|getUserOrThrow|withApiAuthRequired)$|"
-    r"^(?:jwt|jsonwebtoken|JWT|jose)\.verify$|^auth(?:\(\))?\.protect$")
+    r"^(?:jwt|jsonwebtoken|JWT|jose)\.verify$|^auth(?:\(\))?\.protect$"
+    # Better Auth's server API runs these endpoints behind its session middleware: without a session they throw 401.
+    r"|(?:^|\.)api\.(?:setPassword|changePassword|changeEmail|updateUser|deleteUser|listSessions|revokeSessions?|"
+    r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts)$")
 _CALLEE = re.compile(r"(?<![\w$.])((?:[A-Za-z_$][\w$]*(?:\s*\(\s*\))?\s*[?!]?\s*\.\s*){0,5}[A-Za-z_$][\w$]*)\s*\(")
 
 

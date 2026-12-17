@@ -833,3 +833,60 @@ export abstract class Base extends StructuredTool { tenant = 1; }
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolTables(_Base):
+    """Tools registered in a loop over a table of definitions: `for (const tool of TOOLS) register(server, tool)`."""
+
+    TABLE = """
+        export const TOOLS = [
+          defineTool({ name: "delete_task", description: "Deletes a task.", annotations: { destructiveHint: true },
+            run: async (ctx, input) => prisma.task.delete({ where: { id: input.taskId, orgId: ctx.orgId } }) }),
+          { name: "post_note", description: "Adds a note.", annotations: { destructiveHint: false },
+            handler: async (input) => prisma.note.create({ data: { text: input.text } }) },
+        ];
+        """
+
+    def test_each_entry_of_the_table_is_a_tool(self):
+        handler = """
+            import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+            import { TOOLS } from "./tools";
+            function registerTool(server, tool) {
+              server.registerTool(tool.name, { description: tool.description, annotations: tool.annotations },
+                async (raw, call) => tool.run(ctxOf(call), raw));
+            }
+            export function build() {
+              const server = new McpServer({ name: "s", version: "1" });
+              for (const tool of TOOLS) registerTool(server, tool);
+              return server;
+            }
+            """
+        tools, res = self.extract({"src/tools.ts": self.TABLE, "src/handler.ts": handler})
+        self.assertEqual({"delete_task", "post_note"}, set(tools))
+        self.assertEqual(["delete"], [o.op for o in tools["delete_task"].data_ops])
+        self.assertIn("declared-additive", tools["post_note"].tags)
+        self.assertNotIn("declared-additive", tools["delete_task"].tags)
+        self.assertEqual([], [n for n in res.notes if "could not be read" in n])
+
+    def test_a_registration_whose_name_cannot_be_traced_is_still_noted(self):
+        handler = """
+            import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+            export function build(tool) {
+              const server = new McpServer({ name: "s", version: "1" });
+              server.registerTool(tool.name, {}, async (raw) => tool.run(raw));
+              return server;
+            }
+            """
+        tools, res = self.extract({"src/handler.ts": handler})
+        self.assertEqual({}, tools)
+        self.assertTrue([n for n in res.notes if "could not be read" in n])
+
+    def test_inbox_counts_as_untrusted_only_as_a_mailbox(self):
+        def tool(description):
+            return {"src/s.ts": "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';\n"
+                                "const server = new McpServer({ name: 's', version: '1' });\n"
+                                f"server.registerTool('t', {{ description: {description!r} }}, async () => ({{}}));\n"}
+        tools, _ = self.extract(tool("File tasks under a goal. Inbox tasks become todo."))
+        self.assertNotIn("untrusted-input", tools["t"].capabilities)
+        tools, _ = self.extract(tool("Summarizes your inbox."))
+        self.assertIn("untrusted-input", tools["t"].capabilities)

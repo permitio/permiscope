@@ -369,3 +369,14 @@ class Helpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRunnerConfigs(unittest.TestCase):
+    def test_a_test_runners_configuration_is_test_code(self):
+        for path in ("playwright.config.ts", "apps/web/vitest.config.mts", "cypress.config.js", "playwright.ct.config.ts",
+                     "jest.config.cjs", "wdio.config.ts"):
+            with self.subTest(path):
+                self.assertTrue(is_test_path(path))
+        for path in ("next.config.ts", "src/config.ts", "src/playwright-config.ts", "tailwind.config.js"):
+            with self.subTest(path):
+                self.assertFalse(is_test_path(path))

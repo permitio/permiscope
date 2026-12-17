@@ -2002,8 +2002,29 @@ def _comparisons(ctx: ScanContext) -> Iterator[Tuple[str, int, str, str]]:
                 yield path, ctx.line_of(path, m.start()), left, right
 
 
+# `header === \`Bearer ${process.env.CRON_SECRET}\``: the secret is spliced into the value it is compared with.
+_SCHEME_TEMPLATE = r"`(?:Bearer|Basic|Token|Bot)\s+\$\{\s*[A-Za-z_$][\w$.]*\s*\}`"
+_TEMPLATE_COMPARE = re.compile(rf"(?<![=!<>])[!=]==?\s*{_SCHEME_TEMPLATE}|{_SCHEME_TEMPLATE}\s*[!=]==?(?!=)")
+
+
+def _template_comparisons(ctx: ScanContext) -> Iterator[Tuple[str, int]]:
+    for path, f in ctx.js_files.items():
+        if CLIENT_DIRECTIVE.match(f.code) or "${" not in f.code:
+            continue
+        for m in _TEMPLATE_COMPARE.finditer(f.code):
+            if f.skel[m.start()] == f.code[m.start()]:  # not inside a comment or another string
+                yield path, ctx.line_of(path, m.start())
+
+
 @rule(M015)
 def _authn_015(ctx: ScanContext) -> Iterator[Finding]:
+    for path, line in _template_comparisons(ctx):
+        if not _CMP_SKIP_LINE.search(ctx.code_line(path, line)):
+            yield ctx.finding(M015, path, line,
+                              "A credential is compared with a regular equality operator against a value built from a "
+                              "secret, which returns as soon as a character differs and can leak the secret through "
+                              "response timing.",
+                              confidence="medium")
     for path, line, left, right in _comparisons(ctx):
         if _CMP_SKIP_LINE.search(ctx.code_line(path, line)) or _not_secret_compare(path, left, right) or _plaintext_compare(left, right):
             continue

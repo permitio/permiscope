@@ -113,6 +113,35 @@ def _post_fetch_visibility_guard(ctx: ScanContext, path: str, line: int) -> bool
     return False
 
 
+_BOUND_NAME = re.compile(r"^\s*(?:(?:const|let|var)\s+)?(?:\[\s*([A-Za-z_$][\w$]*)\s*\]|([A-Za-z_$][\w$]*))\s*(?::[^=\n]+)?=(?!=)")
+_STORED_SECRET_FIELD = r"\w*(?i:secret|token|hash|digest|signature|passcode|api_?key)\w*"  # noqa: S105 (a pattern)
+
+
+def _post_fetch_secret_guard(ctx: ScanContext, path: str, line: int) -> bool:
+    """True when the statements right after a read turn the caller away unless what they sent matches a secret stored
+    on the record: ``if (!trigger || !matches(secret, trigger.secretHash)) return 401``. The secret is the capability
+    that authorizes access to that one record, as a share link's token does."""
+    lines = ctx.code_lines(path)
+    var: Optional[str] = None
+    for idx in range(line - 1, max(-1, line - 4), -1):
+        m = _BOUND_NAME.match(lines[idx]) if 0 <= idx < len(lines) else None
+        if m:
+            var = m.group(1) or m.group(2)
+            break
+    if not var:
+        return False
+    stored = re.compile(rf"(?<![\w$.]){re.escape(var)}\s*[?!]?\.\s*{_STORED_SECRET_FIELD}\b|\b{re.escape(var)}\s*\[\s*['\"]{_STORED_SECRET_FIELD}['\"]\s*\]")
+    window = lines[line:min(len(lines), line + 12)]
+    for i, text in enumerate(window):
+        if _NEW_BLOCK.match(text):
+            break
+        if stored.search(text) and re.search(r"\bif\b|\bnot\b|!", text):
+            tail = " ".join(window[i:min(len(window), i + 3)])
+            if _EARLY_EXIT.search(tail) and re.search(r"\b(?:401|403|404)\b|(?i:unauthori[sz]ed|forbidden|denied|not.?found|wrong)", tail):
+                return True
+    return False
+
+
 def _reads_public_content(ctx: ScanContext, eps: List[Entrypoint], ops: List[DataOp], owned: Set[str]) -> bool:
     """Anonymous reads of a model that holds no sensitive data and is scoped to nobody elsewhere."""
     return all(e.authn == "none" and e.method in ("GET", "HEAD", "QUERY") for e in eps) and all(
@@ -205,7 +234,8 @@ def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
                 continue
             if not op.by_id or op.scoped or op.guarded or _tenant_route_scoped(ctx, ep, op):
                 continue
-            if op.op == "read" and (_VISIBLE.search(op.text) or _post_fetch_visibility_guard(ctx, op_file, op.line)):
+            if op.op == "read" and (_VISIBLE.search(op.text) or _post_fetch_visibility_guard(ctx, op_file, op.line)
+                                    or _post_fetch_secret_guard(ctx, op_file, op.line)):
                 continue
             if any(o.by_id and o.scoped and o.model == op.model for o in ep.data_ops):
                 continue  # the same record was already loaded with a caller-scoped query
@@ -325,7 +355,8 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
     for ep in request_entrypoints(ctx):
         if ep.authn != "enforced" or ep.authz != "none":
             continue
-        admin = "admin" in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+        # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role.
+        admin = "admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):

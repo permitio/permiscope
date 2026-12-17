@@ -38,7 +38,8 @@
               "properties": {
                 "key": { "type": "string", "minLength": 1 },
                 "effect": { "enum": ["against", "intent"] },
-                "detail": { "type": "string" }
+                "detail": { "type": "string" },
+                "files": { "description": "Test files the signal refers to (denial-tests).", "type": "array", "items": { "type": "string" } }
               }
             }
           },

@@ -585,3 +585,20 @@ class EvidenceOfTheSameTool(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeclaredAnnotations(unittest.TestCase):
+    def test_a_write_the_server_declares_additive_needs_no_approval(self):
+        def server(hint: str, op: str):
+            return {"src/s.ts": textwrap.dedent(f"""
+                import {{ McpServer }} from '@modelcontextprotocol/sdk/server/mcp.js';
+                const server = new McpServer({{ name: 's', version: '1' }});
+                server.registerTool('note', {{ annotations: {{ destructiveHint: {hint} }} }}, async ({{ id, text }}) => {{
+                  await prisma.note.{op};
+                  return {{}};
+                }});
+                """)}
+        self.assertEqual([], hits(scan_files(server("false", "create({ data: { text } })")), "PSC-AGENT-001"))
+        self.assertEqual(1, len(hits(scan_files(server("true", "create({ data: { text } })")), "PSC-AGENT-001")))
+        self.assertEqual(1, len(hits(scan_files(server("false", "delete({ where: { id } })")), "PSC-AGENT-001")),
+                         "the code deletes, whatever the annotation says")

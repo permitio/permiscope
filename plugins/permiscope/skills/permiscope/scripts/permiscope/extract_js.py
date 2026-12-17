@@ -1556,6 +1556,9 @@ class _Project:
         """Credit the checks that other functions make and the function acts on, or that throw. Middleware also returns
         early for other reasons, so there only a 401 or 403 makes a call that cannot be read a possible check."""
         for use in _guard_uses(f, fn):
+            gate = _role_gate(use)
+            if gate is not None:
+                body.roles.append(gate)
             refusal = self._refusal(f, use.callee, throws=not use.leaves)
             if refusal.verdict == "enforced" or refusal.identifies and use.denies:
                 body.authn.append(Hit(use.line, use.text))
@@ -1580,6 +1583,13 @@ class _Project:
         return self._refusals[key]
 
     def _read_refusal(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
+        refusal = self._read_checks(fn, throws, depth)
+        gates = [hit for hit in map(_role_gate, _guard_uses(self.files[fn.file], fn)) if hit is not None]
+        if gates and refusal.verdict != "none":
+            return replace(refusal, roles=refusal.roles + gates)
+        return refusal
+
+    def _read_checks(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
         g = self.files[fn.file]
         sub = analyze_body(g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
                            line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws)
@@ -2180,7 +2190,22 @@ _ASKS_A_SERVICE = re.compile(r"(?<![\w$.])(?:fetch|axios|got|ky|superagent)\s*[.
 _READS_STATUS = re.compile(r"\.\s*(?:ok|status|statusCode)\b(?!\s*\()")
 _STATUS_TEST = re.compile(r"\.\s*status(?:Code)?\s*[=!<>]")  # what another service answered
 _CALL_INSIDE = re.compile(r"(?<![\w$.])" + _CALLEE_NAME + r"\(")
-_LEAVING = re.compile(r"\{?\s*(?:[^;{}]{0,200};\s*)?(?:return|throw)\b\s*(?:await\s+)?([A-Za-z_$][\w$]*)?")
+_LEAVING = re.compile(r"\{?\s*(?:[^;{}]{0,200};\s*)?(?:(?:return|throw)\b\s*(?:await\s+)?([A-Za-z_$][\w$]*)?|" + r"(?=(?:notFound|forbidden|unauthorized|redirect|permanentRedirect)\s*\())")
+# Next.js's navigation functions throw, so a bare call ends the request: `if (!admin) notFound();`.
+_NAVIGATION_REFUSAL = re.compile(r"\{?\s*(?:[^;{}]{0,200};\s*)?(?:notFound|forbidden|unauthorized)\s*\(")
+# A gate named for a role or for administrators: `platformAdminRefusal(ctx)`, `isStaff(user)`, `requireAdmin()`.
+# Credited as a role check only when the function acts on its result by leaving.
+_ROLE_GATE_WORDS = {"admin", "admins", "superuser", "superadmin", "staff", "role", "roles"}
+_NOT_A_GATE = {"get", "load", "find", "fetch", "list", "create", "update", "delete", "remove", "set", "save", "send", "log", "format",
+               "render", "parse", "to", "add", "invite", "count", "with"}
+
+
+def _role_gate(use: "_GuardUse") -> Optional[Hit]:
+    """A call named for a role or for administrators whose result the function leaves on: a role check, wherever it is made."""
+    words = name_words(use.callee.rpartition(".")[2])
+    if not (use.leaves and words and set(words) & _ROLE_GATE_WORDS) or words[0] in _NOT_A_GATE:
+        return None
+    return Hit(use.line, use.text)
 # Data access, parsing, and building a response, by the last part of the name.
 _NOT_A_CHECK = re.compile(
     r"(?i)^(?:json|send|status|text|html|redirect|fetch|parse|safeParse\w*|validate|find\w*|get|select|query|load\w*|list\w*|create|update|delete|insert|"
@@ -2277,7 +2302,8 @@ def _guard_uses(f: JsFile, fn: Func) -> List[_GuardUse]:
             if tokens is None or a < close or not tokens.search(f.skel, a, b):
                 continue
             own, denies = root in names, bool(_DENIAL.search(f.code, then, stop))
-            if own or denies or re.match(r"\s*!", f.skel[a:b]) or re.match(r"\{?\s*throw\b", f.skel[then:stop]):
+            if own or denies or re.match(r"\s*!", f.skel[a:b]) or re.match(r"\{?\s*throw\b", f.skel[then:stop]) or (
+                    _NAVIGATION_REFUSAL.match(f.skel, then, stop)):
                 use.leaves, use.own, use.denies = True, use.own or own, use.denies or denies
         uses.append(use)
         if len(uses) >= 2 * _MAX_GUARDS:
@@ -2292,6 +2318,32 @@ def _returned_calls(f: JsFile, fn: Func) -> Set[str]:
         m = _OPENING_CALL.match(f.skel, fn.body_start, fn.body_end)
         calls |= {re.sub(r"\s+", "", m.group(1))} if m else set()
     return calls - _NOT_CALLEES
+
+
+_CURRIED_RETURN = re.compile(r"\breturn\s+(?:await\s+)?" + _CALLEE_NAME + r"\(")
+_RETURNS_FUNCTION = re.compile(r"\breturn\s+(?=(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=;{}]{0,200})?=>|[A-Za-z_$][\w$]*\s*=>))")
+
+
+def _curried_returns(f: JsFile, fn: Func) -> Iterator[Tuple[str, str]]:
+    """``return makeHandler(deps)(request)``: (the factory, what the function it makes is given)."""
+    for m in _CURRIED_RETURN.finditer(f.skel, fn.body_start, fn.body_end):
+        close = lexer.find_matching(f.skel, m.end() - 1)
+        k = close + 1
+        while 0 < k < fn.body_end and f.skel[k].isspace():
+            k += 1
+        if close > 0 and f.skel[k: k + 1] == "(":
+            end = lexer.find_matching(f.skel, k)
+            if end > 0:
+                yield re.sub(r"\s+", "", m.group(1)), f.code[k + 1: end]
+
+
+def _made_function(f: JsFile, fn: Func) -> Optional[Func]:
+    """The function a factory returns: ``function route(deps) { return async (request) => { ... }; }``."""
+    for m in _RETURNS_FUNCTION.finditer(f.skel, fn.body_start, fn.body_end):
+        made = _inline_func(f, (m.end(), fn.body_end), f"{fn.name}<made>")
+        if made is not None and made.body_end <= fn.body_end:
+            return made
+    return None
 
 
 def _denial(f: JsFile, fn: Func, throws: bool) -> str:
@@ -2366,6 +2418,26 @@ class _Builder:
         body.changes_nothing = _returns_a_constant(f, fn)
         self.p.credit_guards(f, fn, body)
         returned = _returned_calls(f, fn)
+        for factory, args in _curried_returns(f, fn) if depth < _MAX_DELEGATION else ():
+            # The handler hands the request to a function that another one makes: read the function that is made.
+            target = self.p.resolve_func(f, factory)
+            if target is None:
+                continue
+            made = _made_function(self.p.files[target.file], target)
+            if made is None:
+                continue
+            arg_list = [a.strip() for a in _split_top(args)]
+            id_like, ident_like = _map_call_args(made, arg_list, body, request_like)
+            given = {"req", "request", "ctx", "event", *fn.params[:1]}
+            req_like = [made.params[i] for i, a in enumerate(arg_list) if a in given and i < len(made.params)]
+            sub, sub_evidence, sub_unresolved = self.analyze_handler(
+                made, id_params=[x for x in id_like if x not in req_like], identity_vars=ident_like, depth=depth + 1)
+            evidence += sub_evidence + [f"via {factory}(…) ({target.file}:{target.line})"]
+            unresolved = unresolved or sub_unresolved
+            for op in sub.data_ops:
+                op.file = op.file or target.file
+            body.merge(sub)
+            returned.discard(factory)
         for name, line, args in body.calls:
             if followed >= 6:
                 break
@@ -2451,6 +2523,11 @@ class _Builder:
             tags.append("state-changing")
         if body.exec_from_input:
             tags.append("input-reaches-execution")
+        if (authn == "enforced" and mw_authn == "none" and body.checks_credentials and body.credentials
+                and not body.identity_refs and not body.identity_names):
+            # Only a secret from the server's configuration lets the caller in (`Bearer $CRON_SECRET`): the caller is
+            # a service holding that secret, not a signed-in user, so there is no user role to check.
+            tags.append("service-credential")
         sensitive = any(op.model and SENSITIVE.search(op.model) for op in body.data_ops) or bool(SENSITIVE.search(path))
         if sensitive and body.data_ops:
             tags.append("sensitive")

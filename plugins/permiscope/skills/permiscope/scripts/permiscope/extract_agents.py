@@ -96,9 +96,11 @@ _FETCH_CALL = re.compile(
     r"(?<![\w$.])fetch\s*\(|\baxios\s*(?:\.\s*(?:get|post|request)\s*)?\(|\b(?:requests|httpx|client|session)\s*\.\s*(?:get|post|request)\s*\("
     r"|\burlopen\s*\(|\bpage\s*\.\s*goto\s*\("
 )
+# In a tool's description, "inbox" alone can be a state of the app's own records ("Inbox tasks become 'todo'"): it
+# counts only as someone's mailbox (`reads the user's inbox`).
 _UNTRUSTED_SOURCE = re.compile(
-    r"(?i)\b(?:browse|scrape|crawl|read_?emails?|readInbox|inbox|search_?web|web_?search|tavily|serpapi|similarity_?search|"
-    r"similaritySearch|load_?url|playwright|puppeteer)\b"
+    r"(?i)\b(?:browse|scrape|crawl|read_?emails?|readInbox|(?:the|your|my|their|his|her|a|an|user'?s?|person'?s?)\s+(?:e-?mail\s+)?inbox|"
+    r"search_?web|web_?search|tavily|serpapi|similarity_?search|similaritySearch|load_?url|playwright|puppeteer)\b"
 )
 _NAME_CAPS = {
     "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
@@ -247,6 +249,16 @@ def _tags(body: BodyAnalysis, name: str, code: str, caps: Sequence[str]) -> List
     if TOKEN_PASSTHROUGH.search(code):
         tags.add("token-passthrough")
     return sorted(tags)
+
+
+_TABLE_ENTRY_NAME = re.compile(r"([A-Za-z_$][\w$]*)\s*\.\s*name$")
+_TABLE_HANDLER_KEYS = ("handler", "execute", "run", "callback", "cb", "fn", "service")
+_NOT_DESTRUCTIVE = re.compile(r"\bdestructive_?[Hh]int['\"]?\s*[:=]\s*(?:false|False)\b")
+
+
+def _annotation_tags(config_text: str) -> List[str]:
+    """What an MCP tool's annotations declare about it: ``destructiveHint: false`` means its writes only add."""
+    return ["declared-additive"] if _NOT_DESTRUCTIVE.search(config_text) else []
 
 
 def _cred_vars_from(code: str, assign: re.Pattern) -> Dict[str, str]:
@@ -501,6 +513,8 @@ class _Js:
                 continue
             name = _text_of(self.p, f, spans[0])
             fn = self._handler(f, spans[-1])
+            if not name and self._table_tools(f, m, spans, cred_vars):
+                continue
             if not name or "\0" in name or fn is None:
                 if m.group(2) == "registerTool" or (name and "\0" not in name):
                     self.unread.append(f"{f.path}:{f.line(m.start())}")
@@ -516,6 +530,74 @@ class _Js:
                 self.unread.append(f"{f.path}:{f.line(m.start())}")
             else:
                 self._mcp_tool(f, fn, "tools/call", m.start(), "", fn.params[:1], cred_vars, "")
+
+    # -- tool tables: `for (const tool of TOOLS) server.registerTool(tool.name, ..., (args) => tool.run(args))` --------
+    def _table_tools(self, f: JsFile, reg: "re.Match[str]", spans: Sequence[Tuple[int, int]], cred_vars: Dict[str, str]) -> bool:
+        """Emit the tools of a table that one registration call registers in a loop. True when the table was read."""
+        named = _TABLE_ENTRY_NAME.match(f.skel[spans[0][0]: spans[0][1]].strip())
+        table = self._table(f, named.group(1), reg.start()) if named else None
+        if table is None:
+            return False
+        g, open_idx, close = table
+        recv = re.sub(r"\s+", "", reg.group(1)).replace("this.", "")
+        srv = self._server_for(f, recv, reg.start())
+        emitted = 0
+        for a, b in lexer.split_args(g.skel, open_idx, close):
+            brace = g.skel.find("{", a, b)
+            if brace < 0 or not re.match(r"\s*(?:\{|[A-Za-z_$][\w$.]*\s*\(\s*\{)", g.skel[a:b]):
+                continue
+            obj_end = lexer.find_matching(g.skel, brace)
+            obj_text = g.code[brace: obj_end + 1]
+            name = self._prop_string(obj_text, ("name", "id"))
+            fn = self._prop_func(g, (brace, obj_end + 1), _TABLE_HANDLER_KEYS)
+            if not name:
+                continue
+            if srv is not None and name not in srv.tools:
+                srv.tools.append(name)
+            h = self.p.files[fn.file] if fn is not None else g
+            params = _top_params(h, fn) if fn is not None else []
+            # `run: (ctx, input) => ...` takes the caller's context first; `handler: (input) => ...` only the input.
+            ctx_params, inputs = (params[:1], self._inputs(h, None, obj_text) + params[1:2]) if len(params) > 1 else (
+                [], self._inputs(h, fn, obj_text))
+            self._emit(h, fn, kind="mcp-tool", framework=(srv.sdk if srv else "mcp-typescript"), name=name, line=g.line(a),
+                       inputs=inputs, ctx_params=ctx_params, cred_vars=cred_vars,
+                       config_text=obj_text, server=srv, group=(srv.name or f"{srv.file}:{srv.line}") if srv else None,
+                       file_approval=False, at=g)
+            emitted += 1
+        return emitted > 0
+
+    def _table(self, f: JsFile, var: str, off: int, depth: int = 0) -> Optional[Tuple[JsFile, int, int]]:
+        """(file, ``[``, ``]``) of the array a loop variable walks, here or in the caller that hands it over."""
+        loops = [m for m in re.finditer(rf"\bfor\s*\(\s*(?:const|let|var)\s+{re.escape(var)}\s+of\s+([A-Za-z_$][\w$]*)\s*\)", f.skel)
+                 if m.start() < off]
+        if loops:
+            return self._array(f, loops[-1].group(1))
+        holder = min((fn for fn in f.funcs.values() if fn.body_start < off < fn.body_end and var in fn.params),
+                     key=lambda fn: fn.body_end - fn.body_start, default=None)
+        if holder is None or depth > 2:
+            return None
+        at = holder.params.index(var)
+        local = holder.name.rpartition(".")[2]
+        for call in re.finditer(rf"(?<![\w$.]){re.escape(local)}\s*\(", f.skel):
+            if holder.body_start <= call.start() < holder.body_end:
+                continue
+            close = lexer.find_matching(f.skel, call.end() - 1)
+            args = lexer.split_args(f.skel, call.end() - 1, close) if close > 0 else []
+            given = f.skel[args[at][0]: args[at][1]].strip() if at < len(args) else ""
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", given):
+                found = self._table(f, given, call.start(), depth + 1)
+                if found:
+                    return found
+        return None
+
+    def _array(self, f: JsFile, name: str) -> Optional[Tuple[JsFile, int, int]]:
+        found = self.p.imported(f, name)
+        g, local = found if found else (f, name)
+        m = re.search(rf"\b(?:const|let|var)\s+{re.escape(local)}\s*(?::[^=;]{{0,200}})?=\s*\[", g.skel)
+        if m is None:
+            return None
+        close = lexer.find_matching(g.skel, m.end() - 1)
+        return (g, m.end() - 1, close) if close > 0 else None
 
     def _handler(self, f: JsFile, span: Tuple[int, int]) -> Optional[Func]:
         bound = _JS_BOUND.match(f.skel, span[0], span[1])
@@ -757,7 +839,7 @@ class _Js:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=path, line=line,
             end_line=fn.end_line if fn and fn.file == path and fn.end_line >= line else line, handler=fn.name if fn else None, authn=authn,
             authn_evidence=authn_ev, authz=authz, authz_evidence=_dedupe(authz_ev), id_params=ids,
-            data_ops=body.data_ops, tags=_tags(body, name, code, caps), capabilities=caps,
+            data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text), capabilities=caps,
             approval=body.approval or _approval_in_config(config_text) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))
@@ -1385,7 +1467,7 @@ class _Py:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=at.path,
             line=anchor.lineno, end_line=(getattr(fn, "end_lineno", None) if at is mod else None) or anchor.lineno,
             handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
-            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps),
+            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src),
             capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))

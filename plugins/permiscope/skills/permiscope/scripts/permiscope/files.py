@@ -121,6 +121,8 @@ _TEST_RE = re.compile(
     r"|(^|/)test_[^/]*\.py$|_test\.py$|_tests\.py$|(^|/)tests?\.py$"
     r"|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)conftest\.py$"
     r"|(^|/)(?i:(?:vitest|jest)[._-]?setup[\w.-]*|setup-?tests?)\.[cm]?[jt]sx?$"
+    # A test runner's own configuration: `playwright.config.ts` sets the throwaway secrets its test server runs with.
+    r"|(^|/)(?:playwright|cypress|vitest|jest|wdio|karma|ava|mocha)(?:\.[\w-]+)?\.config(?:\.[\w-]+)?\.[cm]?[jt]s$"
 )
 _NEXT_ROUTE_FILE = re.compile(r"(?:^|/)app/(?:.*/)?route\.[cm]?[jt]sx?$")
 # Code that ships with a repository but does not run in its production deployment.

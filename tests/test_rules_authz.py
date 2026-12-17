@@ -1515,3 +1515,77 @@ class JavaScriptHelperAnswers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordsOpenedByAStoredSecret(unittest.TestCase):
+    """A pipeline's webhook: the caller sends the secret whose hash the pipeline row stores, and nothing else."""
+
+    @staticmethod
+    def files(check: str):
+        return {
+            "package.json": '{"dependencies":{"next":"15.0.0","drizzle-orm":"0.30.0"}}',
+            "src/app/api/pipelines/[id]/trigger/route.ts": textwrap.dedent("""
+                import { pipelineTrigger } from "../../../../../server/entry";
+                export async function POST(request: Request, context) {
+                  const { id } = await context.params;
+                  return pipelineTrigger(request, id);
+                }
+                """),
+            "src/server/entry.ts": (
+                'import { handleTrigger } from "./trigger";\n'
+                "export const pipelineTrigger = (request: Request, pipelineId: string): Promise<Response> =>"
+                " handleTrigger(request, { db: getDb(), pipelineId });\n"),
+            "src/server/trigger.ts": textwrap.dedent(f"""
+                import {{ createHash, timingSafeEqual }} from "node:crypto";
+                import {{ and, eq }} from "drizzle-orm";
+                function secretOf(request: Request): string | null {{
+                  const bearer = /^Bearer\\s+(\\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+                  return bearer ?? request.headers.get("phean-pipeline-secret");
+                }}
+                function matches(secret: string, storedHash: string): boolean {{
+                  const given = createHash("sha256").update(secret).digest();
+                  const stored = Buffer.from(storedHash, "hex");
+                  return given.length === stored.length && timingSafeEqual(given, stored);
+                }}
+                export async function handleTrigger(request: Request, {{ db, pipelineId }}: {{ db: Db; pipelineId: string }}): Promise<Response> {{
+                  const secret = secretOf(request);
+                  const [trigger] = secret
+                    ? await db
+                        .select({{ secretHash: pipelineTriggers.secretHash, tenantId: pipelineTriggers.tenantId }})
+                        .from(pipelineTriggers)
+                        .innerJoin(organization, eq(organization.id, pipelineTriggers.tenantId))
+                        .where(and(eq(pipelineTriggers.pipelineId, pipelineId), eq(pipelineTriggers.kind, "webhook")))
+                    : [];
+                  {check}
+                  const run = await beginRun(trigger.tenantId, pipelineId);
+                  return Response.json({{ runId: run.id }}, {{ status: 202 }});
+                }}
+                """),
+        }
+
+    def test_a_secret_checked_against_the_record_authorizes_it(self):
+        check = ('if (!trigger?.secretHash || !matches(secret, trigger.secretHash)) '
+                 'return Response.json({ error: "Unknown pipeline, or a wrong secret." }, { status: 401 });')
+        self.assertEqual([], hits(scan_files(self.files(check)), "PSC-AUTHZ-001"))
+
+    def test_a_secret_shared_by_every_record_is_still_flagged(self):
+        check = ('if (!trigger || !matches(secret, process.env.TRIGGER_SECRET_HASH)) '
+                 'return Response.json({ error: "Unknown pipeline, or a wrong secret." }, { status: 401 });')
+        self.assertEqual(1, len(hits(scan_files(self.files(check)), "PSC-AUTHZ-001")))
+
+
+class ServiceRoutesUnderAdmin(unittest.TestCase):
+    def test_a_cron_route_under_admin_has_no_user_role_to_check(self):
+        def route(extra: str):
+            return {"src/app/api/admin/rollup/route.ts": textwrap.dedent(f"""
+                export async function GET(request: Request): Promise<Response> {{
+                  const secret = process.env.CRON_SECRET;
+                  const authorized = secret ? request.headers.get("authorization") === `Bearer ${{secret}}` : false;
+                  if (!authorized) return new Response("Unauthorized", {{ status: 401 }});
+                  {extra}
+                  return Response.json(await rollUp());
+                }}
+                """), "package.json": '{"dependencies":{"next":"15.0.0"}}'}
+        self.assertEqual([], hits(scan_files(route("")), "PSC-AUTHZ-003"))
+        user = "const session = await getSession(); if (!session) return new Response('no', { status: 401 });"
+        self.assertEqual(1, len(hits(scan_files(route(user)), "PSC-AUTHZ-003")), "a signed-in user still needs a role")
