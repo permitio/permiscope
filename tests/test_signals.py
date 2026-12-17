@@ -115,6 +115,33 @@ class DataOps(unittest.TestCase):
         self.assertIn(("delete", "invoices", True), ops)
         self.assertEqual(4, len(ops))
 
+    def test_drizzle_multiline_select_tracks_fetched_and_scopes_followup(self):
+        b = js(
+            """
+            const user = await db
+              .select()
+              .from(users)
+              .where(eq(users.id, Number(userId)))
+              .limit(1);
+            const userTeam = await db
+              .select({
+                teamId: teamMembers.teamId,
+              })
+              .from(teamMembers)
+              .where(eq(teamMembers.userId, user[0].id))
+              .limit(1);
+            const items = await db
+              .select()
+              .from(invoices)
+              .where(inArray(invoices.teamId, userTeam.map(t => t.teamId)));
+            """
+        )
+        self.assertIn("user", b.fetched_names)
+        self.assertIn("userTeam", b.fetched_names)
+        by_model = {o.model: o for o in b.data_ops}
+        self.assertTrue(by_model["teamMembers"].scoped)
+        self.assertTrue(by_model["invoices"].scoped)
+
     def test_supabase_chain(self):
         b = js("const { data } = await supabase.from('notes').select('*').eq('id', params.id).single();")
         op = b.data_ops[0]
