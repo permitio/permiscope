@@ -7,6 +7,11 @@ description: "Release notes for Permiscope by Permit.io."
 
 ## Unreleased
 
+### Install
+
+- Permiscope is on PyPI as `permit-permiscope` (the command is still `permiscope`). The docs, the install tabs, and the CI examples install it from there, and `make version` moves the `permit-permiscope==X.Y.Z` pins
+- The installation page lists where Permiscope is published, and what to use where it isn't listed yet
+
 ### Scan fixes from dogfooding a Next.js and MCP app
 
 Scan verdicts change in both directions: tools that were skipped are now assessed and can raise new findings, and fewer findings are raised where the check lives outside the handler. Regenerate baselines after upgrading.

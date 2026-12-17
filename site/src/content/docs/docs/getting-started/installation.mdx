@@ -78,12 +78,14 @@ Copy `plugins/permiscope/skills/permiscope/` into your project's or user's skill
 
 ## CLI
 
-### pipx
+### pipx or pip
 
 ```bash
-pipx install git+https://github.com/permitio/permiscope
+pipx install permit-permiscope
 permiscope --version
 ```
+
+The package on PyPI is [`permit-permiscope`](https://pypi.org/project/permit-permiscope/) because an unrelated project already uses the name `permiscope` there. The command it installs is `permiscope`. `pip install permit-permiscope` and `uv tool install permit-permiscope` work too. To run an unreleased commit, install from GitHub: `pipx install git+https://github.com/permitio/permiscope`.
 
 ### From a clone
 
@@ -98,6 +100,20 @@ python3 permiscope/plugins/permiscope/skills/permiscope/scripts/permiscope.py sc
 
 - **GitHub Action:** `uses: permitio/permiscope@v0.5.0`, or a commit SHA. See [CI/CD and GitHub Action](/docs/guides/ci-cd/).
 - **pre-commit:** the repository publishes a hook with id `permiscope`. See [pre-commit](/docs/guides/ci-cd/#pre-commit).
+
+## Where Permiscope is published
+
+| Channel | Status | How to get it |
+|---|---|---|
+| [PyPI](https://pypi.org/project/permit-permiscope/) | Live | `pipx install permit-permiscope` |
+| [GitHub releases](https://github.com/permitio/permiscope/releases) | Live | The wheel, the plugin archives, and `permiscope-skill.zip` for the Claude apps, with checksums and build provenance |
+| Claude Code, Codex, Cursor, and VS Code plugin marketplaces | Live | This repository is the marketplace: add `permitio/permiscope` as shown above |
+| Gemini CLI extensions | Live | `gemini extensions install` with the repository URL |
+| [skills.sh](https://skills.sh) and other Agent Skills installers | Live | `npx skills add permitio/permiscope` |
+| GitHub Action and pre-commit | Live | `permitio/permiscope@v0.5.0` and hook id `permiscope` |
+| Anthropic's plugin directory (claude.ai, Claude Desktop, Cowork) | Not yet | Anthropic lists plugins that ship scripts only from a verified organization. Until Permiscope is listed, upload `permiscope-skill.zip` as described under [Claude apps](#claude-apps-claudeai-claude-desktop-cowork) |
+| OpenAI's plugin directory | Not yet | Listing needs a verified OpenAI Platform organization. Until then, add the repository as a Codex marketplace |
+| Cursor Marketplace | Coming soon | Until it is listed, add the repository from **Settings → Plugins** |
 
 <Aside type="note" title="What the install touches">
 Installing the plugin or skill adds instructions, references, and the engine script to your assistant. Nothing runs until you ask for a review, and the scanner itself never makes network calls. See [Privacy and safe operation](/docs/project/privacy/).
