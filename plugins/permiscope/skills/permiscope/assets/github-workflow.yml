@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Permiscope
-        run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
+        run: pipx install "permit-permiscope==0.5.0"
 
       - name: New findings in this pull request
         env:

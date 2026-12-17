@@ -65,7 +65,7 @@ The repository was recreated on 2026-12-14, which reset its settings. Apply thes
    | Codex | `codex plugin marketplace add permitio/permiscope`, then `codex plugin add permiscope@permiscope` |
    | Gemini CLI | `gemini extensions install https://github.com/permitio/permiscope`, after a release that carries the plugin archives |
    | Agent Skills | `npx skills add permitio/permiscope` |
-   | CLI | `pipx install git+https://github.com/permitio/permiscope@vX.Y.Z`, then `permiscope scan` on an example |
+   | CLI | `pipx install permit-permiscope==X.Y.Z`, then `permiscope scan` on an example |
    | Action | A workflow in a scratch repository that uses `permitio/permiscope@vX.Y.Z` |
    | pre-commit | `rev: vX.Y.Z`, `id: permiscope` in a scratch repository |
 

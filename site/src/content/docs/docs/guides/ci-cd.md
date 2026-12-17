@@ -86,7 +86,7 @@ permissions:
 steps:
   - uses: actions/checkout@v7
     with: { persist-credentials: false }
-  - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
+  - run: pipx install "permit-permiscope==0.5.0"
   - run: permiscope scan . --format json -o permiscope.json
   - run: permiscope report permiscope.json --format sarif -o permiscope.sarif
   - run: permiscope report permiscope.json --format md >> "$GITHUB_STEP_SUMMARY"
@@ -107,7 +107,7 @@ diff:
   steps:
     - uses: actions/checkout@v7
       with: { fetch-depth: 0, persist-credentials: false } # diff reads the base from git history
-    - run: pipx install "git+https://github.com/permitio/permiscope@v0.5.0"
+    - run: pipx install "permit-permiscope==0.5.0"
     - name: permiscope diff
       env:
         BASE_REF: ${{ github.base_ref }} # pass through env, never inline
@@ -184,7 +184,7 @@ permiscope:
   image: python:3.12
   variables: { GIT_DEPTH: '0' }
   script:
-    - pip install "git+https://github.com/permitio/permiscope@v0.5.0"
+    - pip install "permit-permiscope==0.5.0"
     - permiscope scan . --format json -o permiscope.json
     - permiscope report permiscope.json --format md -o permiscope.md
     - permiscope report permiscope.json --fail-on high --min-confidence high

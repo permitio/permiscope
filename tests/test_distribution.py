@@ -170,8 +170,9 @@ class Distribution(unittest.TestCase):
         self.assertTrue(any("does not match" in p for p in set_version.check("v0.0.1")))
         self.assertIn("Goldfish", set_version.notes("0.2.0"))
         self.assertIsNone(set_version.notes("0.0.0"))
-        self.assertEqual(["0.3.0", "1.12.3"], set_version.pins(
-            "uses: permitio/permiscope@v0.3.0\n    rev: v1.12.3\nrev: 0.4.0 permitio/permiscope@main\n"))
+        self.assertEqual(["0.3.0", "1.12.3", "0.3.1"], set_version.pins(
+            "uses: permitio/permiscope@v0.3.0\n    rev: v1.12.3\nrev: 0.4.0 permitio/permiscope@main\n"
+            'pipx install "permit-permiscope==0.3.1"\npip install permiscope==9.9.9\n'))
 
     def test_readme_commands_exist(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
