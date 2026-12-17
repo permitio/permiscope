@@ -253,8 +253,11 @@ class Finding(_Dict):
             _one_of(f"Finding.{name}", getattr(finding, name), allowed)
         _share("Finding.probability", finding.probability)
         for signal in finding.screening:
-            if not all(isinstance(v, str) for v in signal.values()):
-                raise TypeError("the values in Finding.screening must be strings")
+            # `files` (screening.py's denial-tests signal) lists the test files it saw; every other value is a string.
+            files = signal.get("files", [])
+            if not (all(isinstance(v, str) for k, v in signal.items() if k != "files")
+                    and isinstance(files, list) and all(isinstance(v, str) for v in files)):
+                raise TypeError("the values in Finding.screening must be strings, and its files a list of strings")
         if finding.review is not None:
             review = finding.review
             _one_of("Finding.review.verdict", review.get("verdict"), VERDICTS)

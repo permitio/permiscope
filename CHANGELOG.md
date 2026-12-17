@@ -7,6 +7,22 @@
 - Permiscope is on PyPI as `permit-permiscope` (the command is still `permiscope`). The docs, the install tabs, and the CI examples install it from there, and `make version` moves the `permit-permiscope==X.Y.Z` pins
 - The installation page lists where Permiscope is published, and what to use where it isn't listed yet
 
+### Scan fixes from dogfooding a Next.js and MCP app
+
+Scan verdicts change in both directions: tools that were skipped are now assessed and can raise new findings, and fewer findings are raised where the check lives outside the handler. Regenerate baselines after upgrading.
+
+- `permiscope report` reads a scan JSON whose findings carry a `denial-tests` signal; it refused them with "the values in Finding.screening must be strings". The scan result schema now lists the signal's `files`
+- MCP tools registered in a loop over a table of definitions (`for (const tool of TOOLS) server.registerTool(tool.name, ...)`) are each extracted and assessed, by the `name` and the `run`, `handler`, `execute`, or `service` function in each entry, also when the loop is in a function that the registering one calls
+- A Next.js handler that returns the function a factory makes (`return makeRoute(deps)(request)`) is read through the made function
+- A call named for administrators or roles whose result ends the request is a role check, in the handler or in a helper it calls: `if (refusal === "not_admin") notFound()`. Next.js `notFound()`, `forbidden()`, `unauthorized()`, and `redirect()` end a request like `return` or `throw`
+- A route that only a secret from the server's configuration opens is tagged `service-credential`, and PSC-AUTHZ-003 no longer asks it for a user role
+- PSC-AUTHZ-001 accepts a record read by ID when the code that follows turns the caller away unless what they sent matches a secret stored on that record, as a webhook's per-pipeline secret does
+- PSC-AUTHN-015 reports a credential compared with `===` against a template that splices in a secret: `` header === `Bearer ${secret}` ``
+- Better Auth's server API calls that require a session (`auth.api.setPassword`, `changePassword`, `updateUser`, `deleteUser`, and others) count as authentication
+- A test runner's configuration (`playwright.config.ts`, `vitest.config.mts`, `cypress.config.js`, and the like) is test code, so the throwaway secrets it starts its test server with are not reported
+- PSC-AGENT-001 skips an MCP tool whose annotations declare `destructiveHint: false` when its code only adds records
+- In a tool's description, "inbox" makes it a source of untrusted content only as someone's mailbox ("reads your inbox"), not as the name of a state ("Inbox tasks become todo")
+
 ### Security of the scanner
 
 - A crafted version number or a long run of escapes in a scanned file no longer makes a scan hang

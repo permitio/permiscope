@@ -62,6 +62,8 @@ def _agent_001(ctx: ScanContext) -> Iterator[Finding]:
         impact = [cap for cap in ("payments", "destructive", "writes-data") if cap in _caps(t)]
         if not impact or t.approval:
             continue
+        if impact == ["writes-data"] and "declared-additive" in t.tags:
+            continue  # the server declares `destructiveHint: false` and the code neither deletes nor moves money
         what = " and ".join(_IMPACT_WORDS[cap] for cap in impact[:2])
         assumptions = []
         if t.kind == "mcp-tool":

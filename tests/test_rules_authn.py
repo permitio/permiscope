@@ -1859,3 +1859,28 @@ class HooksOnAPath(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecretsSplicedIntoTheComparison(unittest.TestCase):
+    def test_a_bearer_template_compared_with_equals(self):
+        def route(compare: str):
+            return {"src/app/api/cron/route.ts": textwrap.dedent(f"""
+                export async function GET(request: Request): Promise<Response> {{
+                  const secret = process.env.CRON_SECRET;
+                  {compare}
+                  return Response.json(await tick());
+                }}
+                """)}
+        unsafe = 'if (request.headers.get("authorization") !== `Bearer ${secret}`) return new Response("no", { status: 401 });'
+        self.assertEqual(1, len(hits(scan_files(route(unsafe)), "PSC-AUTHN-015")))
+        safe = 'if (!timingSafeEqual(Buffer.from(request.headers.get("authorization") ?? ""), Buffer.from(`Bearer ${secret}`))) return new Response("no", { status: 401 });'
+        self.assertEqual([], hits(scan_files(route(safe)), "PSC-AUTHN-015"))
+        log = 'console.log(`Bearer ${secret}`.length);'
+        self.assertEqual([], hits(scan_files(route(log)), "PSC-AUTHN-015"))
+
+
+class TestRunnerConfiguration(unittest.TestCase):
+    def test_secrets_a_test_runner_starts_its_server_with_are_test_values(self):
+        config = 'export default defineConfig({ webServer: { env: { BETTER_AUTH_SECRET: "e2e-only-secret-not-for-real-deployments" } } });\n'
+        self.assertEqual([], hits(scan_files({"playwright.config.ts": config}), "PSC-AUTHN-004"))
+        self.assertEqual(1, len(hits(scan_files({"src/auth.config.ts": config}), "PSC-AUTHN-004")))
