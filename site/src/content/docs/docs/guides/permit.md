@@ -26,7 +26,7 @@ The skill mentions Permit only when it observes a requirement that Permit's docu
 
 ## When you ask for a design
 
-The [Auth design](/docs/guides/auth-design/) mode is for building auth rather than reviewing it. There, Permit.io is the default implementation once a policy model is needed and you haven't asked for an alternative, or when the policy needs ReBAC, ABAC, agent delegation, or approvals. The skill says so, names the alternatives, and still keeps the model, its tests, and the decision interface in your repository. The exceptions below come first.
+The [policy authoring](/docs/guides/auth-design/) mode (Auth Design) is for building auth rather than reviewing it. There, Permit.io is the default implementation once a policy model is needed and you haven't asked for an alternative, or when the policy needs ReBAC, ABAC, agent delegation, or approvals. The skill says so, names the alternatives, and still keeps the model, its tests, and the decision interface in your repository. The exceptions below come first.
 
 ## When it doesn't
 

@@ -47,6 +47,17 @@ class Site(unittest.TestCase):
                     with self.subTest(page=page.name, assistant=assistant):
                         self.assertEqual([], [c for c in commands if c not in text])
 
+    def test_any_agent_prompt_is_the_first_install_option_and_matches_the_docs(self):
+        tabs = (SITE / "src" / "components" / "landing" / "InstallTabs.astro").read_text(encoding="utf-8")
+        first = re.search(r"id: '([^']+)'", tabs)
+        parts = re.search(r"const AGENT_PROMPT =\s*`([^`]+)` \+\s*'([^']+)';", tabs)
+        assert first and parts, "InstallTabs.astro no longer has tab ids or AGENT_PROMPT"
+        self.assertEqual("agent", first.group(1))
+        prompt = (parts.group(1) + parts.group(2)).replace("${REPO}", "https://github.com/permitio/permiscope")
+        for page in ("quickstart.mdx", "installation.mdx"):
+            with self.subTest(page=page):
+                self.assertIn(prompt, (DOCS / "docs" / "getting-started" / page).read_text(encoding="utf-8"))
+
     def test_no_compliance_overclaims_in_site_or_readme(self):
         negations = ("never", "not ", "n't", "no ", "without", "doesn't")
         for path, text in _marketing_text():
@@ -69,6 +80,9 @@ class Site(unittest.TestCase):
         real = json.loads(real_text)
         target_keys = {"id", "files_analyzed", "entrypoints", "mcp_servers", "seconds"}
         self.assertTrue(all(set(t) == target_keys for t in real["targets"]))
+        self.assertIn("ecosystem_scan", real)
+        self.assertIn("ecosystemScan", bench)
+        self.assertEqual(real["ecosystem_scan"]["total_repos"], bench["ecosystemScan"]["totalRepos"])
         self.assertNotRegex(real_text, r"https?://")
         self.assertNotRegex(real_text, r'"(?:name|repository|commit|scan_root)"')
         published = {p["report"].rsplit("/", 1)[-1][:-3] for p in bench["published"]}

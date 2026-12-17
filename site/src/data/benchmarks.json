@@ -129,6 +129,238 @@
     "inconclusive": 42,
     "targets": 12
   },
+  "ecosystemScan": {
+    "version": "0.4.2",
+    "generated": "2026-12-14",
+    "cutoff": 0.39,
+    "totalRepos": 5500,
+    "completed": 4407,
+    "scanTimeouts": 1082,
+    "cloneErrors": 11,
+    "ruleErrors": 0,
+    "files": 1189512,
+    "entrypoints": 53969,
+    "mcpServers": 2294,
+    "openFindings": 22453,
+    "aboveCutoff": 4870,
+    "criticalHighAbove": 1421,
+    "reposWithAbove": 1847,
+    "reposWithHiCritAbove": 816,
+    "slices": [
+      {
+        "slice": "ts-web",
+        "label": "TypeScript web",
+        "total": 2112,
+        "completed": 1760,
+        "files": 634845,
+        "entrypoints": 13598,
+        "mcpServers": 125,
+        "openFindings": 6555,
+        "aboveCutoff": 1314,
+        "criticalHighAbove": 233,
+        "reposWithAbove": 513,
+        "reposWithHiCritAbove": 145
+      },
+      {
+        "slice": "ai-agent",
+        "label": "AI agents",
+        "total": 1698,
+        "completed": 1222,
+        "files": 284290,
+        "entrypoints": 16846,
+        "mcpServers": 199,
+        "openFindings": 7776,
+        "aboveCutoff": 1518,
+        "criticalHighAbove": 392,
+        "reposWithAbove": 600,
+        "reposWithHiCritAbove": 241
+      },
+      {
+        "slice": "mcp",
+        "label": "MCP servers",
+        "total": 1510,
+        "completed": 1245,
+        "files": 242214,
+        "entrypoints": 20199,
+        "mcpServers": 1970,
+        "openFindings": 6886,
+        "aboveCutoff": 1721,
+        "criticalHighAbove": 690,
+        "reposWithAbove": 633,
+        "reposWithHiCritAbove": 372
+      },
+      {
+        "slice": "py-web",
+        "label": "Python web",
+        "total": 100,
+        "completed": 100,
+        "files": 21684,
+        "entrypoints": 2150,
+        "mcpServers": 0,
+        "openFindings": 907,
+        "aboveCutoff": 172,
+        "criticalHighAbove": 57,
+        "reposWithAbove": 60,
+        "reposWithHiCritAbove": 34
+      },
+      {
+        "slice": "js-api",
+        "label": "JavaScript API",
+        "total": 80,
+        "completed": 80,
+        "files": 6479,
+        "entrypoints": 1176,
+        "mcpServers": 0,
+        "openFindings": 329,
+        "aboveCutoff": 145,
+        "criticalHighAbove": 49,
+        "reposWithAbove": 41,
+        "reposWithHiCritAbove": 24
+      }
+    ],
+    "starTiers": [
+      {
+        "tier": "10k+ stars",
+        "completed": 411,
+        "reposWithHiCritAbove": 30,
+        "criticalHighAbove": 52,
+        "aboveCutoff": 358
+      },
+      {
+        "tier": "5k–10k stars",
+        "completed": 87,
+        "reposWithHiCritAbove": 19,
+        "criticalHighAbove": 39,
+        "aboveCutoff": 114
+      },
+      {
+        "tier": "2k–5k stars",
+        "completed": 853,
+        "reposWithHiCritAbove": 107,
+        "criticalHighAbove": 177,
+        "aboveCutoff": 874
+      },
+      {
+        "tier": "1k–2k stars",
+        "completed": 902,
+        "reposWithHiCritAbove": 111,
+        "criticalHighAbove": 179,
+        "aboveCutoff": 773
+      },
+      {
+        "tier": "500–1k stars",
+        "completed": 455,
+        "reposWithHiCritAbove": 103,
+        "criticalHighAbove": 156,
+        "aboveCutoff": 510
+      },
+      {
+        "tier": "<500 stars",
+        "completed": 1699,
+        "reposWithHiCritAbove": 446,
+        "criticalHighAbove": 818,
+        "aboveCutoff": 2241
+      }
+    ],
+    "topRules": [
+      {
+        "ruleId": "PSC-LIFE-003",
+        "title": "No audit trail for security-relevant actions",
+        "href": "/docs/reference/rules/lifecycle/#psc-life-003-no-audit-trail-for-security-relevant-actions",
+        "aboveCutoff": 722,
+        "repos": 722,
+        "openTotal": 722
+      },
+      {
+        "ruleId": "PSC-AUTHN-015",
+        "title": "Timing-unsafe secret comparison",
+        "href": "/docs/reference/rules/authentication/#psc-authn-015-timing-unsafe-secret-comparison",
+        "aboveCutoff": 400,
+        "repos": 308,
+        "openTotal": 1540
+      },
+      {
+        "ruleId": "PSC-AGENT-001",
+        "title": "High-impact agent tool without human approval",
+        "href": "/docs/reference/rules/agentic/#psc-agent-001-high-impact-agent-tool-without-human-approval",
+        "aboveCutoff": 310,
+        "repos": 165,
+        "openTotal": 1181
+      },
+      {
+        "ruleId": "PSC-AUTHN-014",
+        "title": "TLS certificate verification disabled",
+        "href": "/docs/reference/rules/authentication/#psc-authn-014-tls-certificate-verification-disabled",
+        "aboveCutoff": 227,
+        "repos": 133,
+        "openTotal": 431
+      },
+      {
+        "ruleId": "PSC-AUTHN-008",
+        "title": "Auth token stored in Web Storage",
+        "href": "/docs/reference/rules/authentication/#psc-authn-008-auth-token-stored-in-web-storage",
+        "aboveCutoff": 221,
+        "repos": 132,
+        "openTotal": 230
+      },
+      {
+        "ruleId": "PSC-AUTHN-004",
+        "title": "Hardcoded or fallback signing/session secret",
+        "href": "/docs/reference/rules/authentication/#psc-authn-004-hardcoded-or-fallback-signingsession-secret",
+        "aboveCutoff": 204,
+        "repos": 170,
+        "openTotal": 1750
+      },
+      {
+        "ruleId": "PSC-TOKEN-009",
+        "title": "Broad OAuth scopes requested",
+        "href": "/docs/reference/rules/tokens/#psc-token-009-broad-oauth-scopes-requested",
+        "aboveCutoff": 191,
+        "repos": 79,
+        "openTotal": 633
+      },
+      {
+        "ruleId": "PSC-AUTHZ-007",
+        "title": "Hardcoded role checks scattered across the codebase",
+        "href": "/docs/reference/rules/authorization/#psc-authz-007-hardcoded-role-checks-scattered-across-the-codebase",
+        "aboveCutoff": 177,
+        "repos": 177,
+        "openTotal": 177
+      },
+      {
+        "ruleId": "PSC-MCP-001",
+        "title": "Remote MCP server without authentication",
+        "href": "/docs/reference/rules/mcp/#psc-mcp-001-remote-mcp-server-without-authentication",
+        "aboveCutoff": 153,
+        "repos": 146,
+        "openTotal": 295
+      },
+      {
+        "ruleId": "PSC-AGENT-006",
+        "title": "Agent permission checks bypassed or auto-approved",
+        "href": "/docs/reference/rules/agentic/#psc-agent-006-agent-permission-checks-bypassed-or-auto-approved",
+        "aboveCutoff": 151,
+        "repos": 87,
+        "openTotal": 295
+      },
+      {
+        "ruleId": "PSC-MCP-004",
+        "title": "MCP tool without per-tool authorization",
+        "href": "/docs/reference/rules/mcp/#psc-mcp-004-mcp-tool-without-per-tool-authorization",
+        "aboveCutoff": 145,
+        "repos": 87,
+        "openTotal": 728
+      },
+      {
+        "ruleId": "PSC-AUTHN-005",
+        "title": "Credential committed to source",
+        "href": "/docs/reference/rules/authentication/#psc-authn-005-credential-committed-to-source",
+        "aboveCutoff": 133,
+        "repos": 85,
+        "openTotal": 521
+      }
+    ]
+  },
   "fixtures": [
     {
       "app": "vulnerable-django-drf",
