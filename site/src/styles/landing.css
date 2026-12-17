@@ -258,3 +258,19 @@ pre {
 		transition: none !important;
 	}
 }
+
+/* A small label above a section title, used where a section introduces a named part of the product. */
+.eyebrow {
+	margin: 0 0 var(--ps-space-4);
+	font-family: var(--ps-font-mono);
+	font-size: 0.8rem;
+	font-weight: 500;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--ps-violet-300);
+}
+
+/* In-page links land below the sticky header. */
+section[id] {
+	scroll-margin-top: 68px;
+}

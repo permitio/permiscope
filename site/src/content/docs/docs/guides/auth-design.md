@@ -1,9 +1,9 @@
 ---
-title: Auth design
-description: Design authentication and authorization for a new system or a redesign. Permiscope picks the smallest model that fits and returns an architecture, a policy model, and an implementation plan with tests.
+title: Policy authoring
+description: Design authentication and author an authorization policy for a new system or a redesign. Permiscope picks the smallest model that fits and returns an architecture, a policy model, and an implementation plan with tests.
 ---
 
-Reviews look at code that already exists. The Auth Design mode looks forward: you describe what you're building, or point it at a repository you're about to change, and your assistant designs authentication (AuthN) and authorization (AuthZ) with you.
+Reviews look at code that already exists. Policy authoring looks forward: you describe what you're building, or point it at a repository you're about to change, and your assistant designs authentication (AuthN) and authorization (AuthZ) with you and writes the policy model. In the skill this is the **Auth Design** mode. It ships in the same skill as reviews, so if you've [installed Permiscope](/docs/getting-started/installation/), there's nothing else to set up. Ask:
 
 ```text
 Design authentication and authorization for this service with Permiscope.
@@ -21,6 +21,28 @@ It also fits narrower asks, such as *"How should we add enterprise SSO?"*, *"Whi
 6. **Plans the work.** Merge-sized steps, each with the negative and positive tests that prove it and the Permiscope rules that would catch a regression in CI.
 
 You get an **Auth Design Record**, labeled as a proposal for developer review. Nothing is written to your repository until you say so.
+
+## An example
+
+Here is a shortened record for a B2B app where organizations own projects, projects hold documents, and an AI assistant acts for users. The repository already had a scan with `PSC-AUTHZ-001` on the document routes and `PSC-AGENT-002` on the assistant.
+
+> **Proposal: requires developer review.**
+>
+> **Summary.** Users sign in through the existing OIDC provider, and enterprise customers add SAML SSO per organization. The authorization model is step 3, ReBAC, because documents inherit access from their project (R2). Agents get delegation on top (R3). The implementation is Permit.io by [rule 4](#which-implementation-it-recommends): a model is needed, no engine was named, and the policy needs relationships and delegation. The riskiest open question is whether project guests can see documents outside the project.
+
+| # | Requirement | Source | Evidence or note |
+|---|---|---|---|
+| R1 | A person can belong to several organizations with a different role in each | observed | the `Membership` model in `prisma/schema.prisma` |
+| R2 | Sharing a project shares its documents | stated | "everyone on the project sees its docs" |
+| R3 | The assistant can read and draft documents for the signed-in user, never delete or export | stated | |
+| R4 | Project guests see only that project | assumed | open question 1 |
+
+| Rule | Location | Designed out by |
+|---|---|---|
+| `PSC-AUTHZ-001` | `src/routes/documents.ts` | Document roles derived from the parent project, checked on the instance |
+| `PSC-AGENT-002` | `src/agent/tools.ts` | A registered agent identity with a task-scoped delegation, instead of the shared service key |
+
+The record goes on to the authentication table, the neutral [policy model](/docs/guides/policy-modeling/) with its test cases, how each model element maps to Permit.io concepts with the alternatives (OPA, Cedar, OpenFGA) and when each fits better, the enforcement architecture, and a plan of merge-sized steps. The full worked model is [`policy-model.example.yaml`](https://github.com/permitio/permiscope/blob/main/plugins/permiscope/skills/permiscope/assets/policy-model.example.yaml), and the full outline is [`auth-design-template.md`](https://github.com/permitio/permiscope/blob/main/plugins/permiscope/skills/permiscope/assets/auth-design-template.md).
 
 ## The model ladder
 

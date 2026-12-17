@@ -63,6 +63,17 @@ export default defineConfig({
 					],
 				},
 				{
+					label: 'Design auth',
+					items: [
+						{
+							label: 'Policy authoring',
+							slug: 'docs/guides/auth-design',
+							badge: { text: 'New', variant: 'tip' },
+						},
+						{ label: 'Policy modeling', slug: 'docs/guides/policy-modeling' },
+					],
+				},
+				{
 					label: 'Concepts',
 					items: [
 						{ label: 'How it works', slug: 'docs/concepts/how-it-works' },
@@ -81,8 +92,6 @@ export default defineConfig({
 						{ label: 'CI/CD and GitHub Action', slug: 'docs/guides/ci-cd' },
 						{ label: 'Configuration and suppressions', slug: 'docs/guides/configuration' },
 						{ label: 'Fixing findings and testing', slug: 'docs/guides/fix-and-test' },
-						{ label: 'Auth design', slug: 'docs/guides/auth-design' },
-						{ label: 'Policy modeling', slug: 'docs/guides/policy-modeling' },
 						{ label: 'Healthcare and privacy', slug: 'docs/guides/healthcare-privacy' },
 						{ label: 'Using Permiscope with Permit.io', slug: 'docs/guides/permit' },
 					],

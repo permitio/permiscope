@@ -7,6 +7,7 @@ import keys from '../assets/art/keys.jpg';
 import InstallTabs from '../components/landing/InstallTabs.astro';
 import ProductTour from '../components/landing/ProductTour.astro';
 import toolsSource from '../../../examples/vulnerable-express-api/src/agent/tools.ts?raw';
+import policyModelSource from '../../../plugins/permiscope/skills/permiscope/assets/policy-model.example.yaml?raw';
 import rules from '../data/rules.json';
 import samples from '../data/samples.json';
 import benchmarks from '../data/benchmarks.json';
@@ -81,6 +82,45 @@ const checks = [
 	{ area: 'Lifecycle', slug: 'lifecycle', count: n('lifecycle'), items: ['Negative authorization tests', 'Policy-as-code tests', 'Authorization audit trails'] },
 ];
 
+// The design section shows the document resource from the skill's worked policy model, read at build time.
+const modelLines = policyModelSource.split('\n');
+const MODEL_FIRST = modelLines.indexOf('  document:') + 1;
+const MODEL_ROLES = modelLines.indexOf('    roles:', MODEL_FIRST - 1) + 1;
+const MODEL_LAST = modelLines.indexOf('', MODEL_ROLES - 1);
+type YamlTok = { t: string; c?: 'k' | 'f' };
+function yamlLine(line: string): YamlTok[] {
+	const key = /^(\s*(?:- )?)([a-z_]+)(:)(.*)$/.exec(line);
+	const rest = key ? key[4] : line;
+	const out: YamlTok[] = key ? [{ t: key[1] }, { t: key[2] + key[3], c: 'k' }] : [];
+	let last = 0;
+	for (const m of rest.matchAll(/(?:provenance: proposed|finding: PSC-[A-Z]+-\d+)/g)) {
+		if (m.index! > last) out.push({ t: rest.slice(last, m.index) });
+		out.push({ t: m[0], c: 'f' });
+		last = m.index! + m[0].length;
+	}
+	if (last < rest.length) out.push({ t: rest.slice(last) });
+	return out;
+}
+const modelExcerpt = [
+	{ n: MODEL_FIRST, text: modelLines[MODEL_FIRST - 1] },
+	...(MODEL_ROLES > MODEL_FIRST + 1 ? [{ n: 0, text: '', skip: true }] : []),
+	...modelLines.slice(MODEL_ROLES - 1, MODEL_LAST).map((text, i) => ({ n: MODEL_ROLES + i, text })),
+].map((l: { n: number; text: string; skip?: boolean }) => ({
+	...l,
+	indent: l.text.length - l.text.trimStart().length,
+	toks: yamlLine(l.text.trimStart()),
+	proposed: l.text.includes('provenance: proposed'),
+}));
+
+const ladder = [
+	{ step: '1', model: 'Roles', when: 'A few roles for the whole app' },
+	{ step: '2', model: 'Tenant-scoped RBAC', when: 'Different roles in different organizations' },
+	{ step: '3', model: 'ReBAC', when: 'Ownership, sharing, and inherited access', chosen: true },
+	{ step: '4', model: 'ABAC', when: 'Classification, status, region, or risk' },
+	{ step: '+', model: 'Delegation', when: 'Agents act for users' },
+];
+const engines = ['Permit.io', 'OPA', 'Cedar', 'OpenFGA', 'plain code'];
+
 const delta = ['Authentication', 'Credentials', 'Approvals', 'Tool exposure']
 	.map((c) => samples.agenticDelta.find((row) => row.control === c))
 	.filter((row): row is (typeof samples.agenticDelta)[number] => Boolean(row));
@@ -121,6 +161,11 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	<section class="hero">
 		<div class="container hero__layout">
 			<div class="hero__copy">
+				<a class="hero__new" href="#design">
+					<span class="hero__new-tag">New</span>
+					<span>Policy authoring: design your authorization model before the code</span>
+					<span class="hero__new-arrow" aria-hidden="true">→</span>
+				</a>
 				<h1>Find the permission check that <em>isn't there.</em></h1>
 				<p class="hero__lede">
 					Permiscope reviews authentication, authorization, and AI agent access in your code, cited to the line.
@@ -283,8 +328,73 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		</div>
 	</section>
 
+	<!-- Auth design: the skill authors the model, not only reviews the code. -->
+	<section class="section section--raised" id="design" aria-labelledby="design-title">
+		<div class="container design">
+			<div class="design__copy" data-reveal>
+				<p class="eyebrow">Policy authoring skill</p>
+				<h2 class="section-title" id="design-title">Building auth? Design the policy before the code.</h2>
+				<p class="section-lede">
+					Ask how to build authentication and authorization, and the skill designs it with you. It reads your
+					scan, asks only what the code can't tell it, and climbs the model ladder only as far as your
+					requirements force it.
+				</p>
+				<ol class="ladder" aria-label="The authorization model ladder">
+					{
+						ladder.map((r, i) => (
+							<li class:list={['ladder__rung', { 'ladder__rung--chosen': r.chosen }]} style={`--i:${ladder.length - 1 - i}`}>
+								<span class="ladder__step" aria-hidden="true">{r.step}</span>
+								<span class="ladder__model">{r.model}</span>
+								<span class="ladder__when">{r.when}</span>
+								{r.chosen && <span class="ladder__pick">Picked: documents inherit access from projects</span>}
+							</li>
+						))
+					}
+				</ol>
+				<a class="btn btn--ghost" href={href('/docs/guides/auth-design/')}>Read the policy authoring guide</a>
+			</div>
+			<div class="design__out" data-reveal style="--i:2">
+				<p class="design__ask">
+					<span class="design__you">You</span>
+					Design authentication and authorization for this service with Permiscope.
+				</p>
+				<figure class="code model" aria-labelledby="model-cap">
+					<figcaption>policy-model.yaml</figcaption>
+					<pre tabindex="0" aria-label="Excerpt of the worked policy model: the document resource's roles and derivations"><code>{
+						modelExcerpt.map((l) => (
+							<span class:list={['ml', { 'ml--proposed': l.proposed }]} aria-hidden={l.skip ? 'true' : undefined}><span class="ml__n" aria-hidden="true">{l.skip ? '⋮' : l.n}</span><span class="ml__t" style={`--ind:${l.indent}ch`}>{l.toks.map((tok) => (tok.c ? <span class={tok.c}>{tok.t}</span> : tok.t))}</span>{'\n'}</span>
+						))
+					}</code></pre>
+				</figure>
+				<p id="model-cap" class="design__cap">
+					A vendor-neutral model with test cases, where every element is <code>observed</code> in your code,{' '}
+					<code>inferred</code>, or <code>proposed</code> to design out a finding. From the skill's{' '}
+					<a href={`${REPO}/blob/main/plugins/permiscope/skills/permiscope/assets/policy-model.example.yaml`}>worked example</a>.
+				</p>
+				<dl class="design__facts">
+					<div>
+						<dt>Then it translates</dt>
+						<dd>
+							{engines.map((e, i) => (
+								<span class:list={['engine', { 'engine--default': i === 0 }]}>{e}</span>
+							))}
+						</dd>
+					</div>
+					<div>
+						<dt>You also get</dt>
+						<dd>An authentication plan per principal and client, and merge-sized steps with negative tests.</dd>
+					</div>
+				</dl>
+				<p class="design__note">
+					When a policy model is needed and you haven't named an engine, it defaults to Permit.io, says so, and
+					names the alternatives. Nothing is written to your repository until you say so.
+				</p>
+			</div>
+		</div>
+	</section>
+
 	<!-- Goldfish -->
-	<section class="section section--raised" id="goldfish" aria-labelledby="goldfish-title">
+	<section class="section" id="goldfish" aria-labelledby="goldfish-title">
 		<div class="container goldfish">
 			<div data-reveal>
 				<div class="goldfish__art" aria-hidden="true">
@@ -330,7 +440,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	</section>
 
 	<!-- Product tour -->
-	<section class="section" id="tour" aria-labelledby="tour-title">
+	<section class="section section--raised" id="tour" aria-labelledby="tour-title">
 		<div class="container">
 			<h2 class="section-title" id="tour-title" data-reveal>A report you can hand to someone who wasn't there.</h2>
 			<p class="section-lede">
@@ -345,7 +455,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	</section>
 
 	<!-- Where it runs -->
-	<section class="section section--raised" id="workflow" aria-labelledby="workflow-title">
+	<section class="section" id="workflow" aria-labelledby="workflow-title">
 		<div class="container workflow">
 			<div data-reveal>
 				<h2 class="section-title" id="workflow-title">Runs where you already review code.</h2>
@@ -449,7 +559,7 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 				<h2 class="section-title" id="final-title">Run your first review in a minute.</h2>
 				<p class="section-lede">
 					Install the skill, open your repository, and ask your assistant to review authentication and
-					authorization with Permiscope.
+					authorization with Permiscope. Starting something new? Ask it to design them instead.
 				</p>
 				<div class="final__cta">
 					<a class="btn btn--primary" href={href('/docs/getting-started/quickstart/')}>Read the quickstart</a>
@@ -518,6 +628,48 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 		color: var(--ps-text-muted);
 		margin: 0 0 var(--ps-space-6);
 		max-width: 40ch;
+	}
+	/* The second door: the policy authoring skill, for code that doesn't exist yet. */
+	.hero__new {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		max-width: 100%;
+		margin: 0 0 var(--ps-space-5);
+		padding: 0.3rem 0.85rem 0.3rem 0.3rem;
+		border: 1px solid var(--ps-ink-600);
+		border-radius: 999px;
+		background: rgb(135 92 255 / 0.08);
+		color: var(--ps-text);
+		font-size: 0.9rem;
+		font-weight: 600;
+		line-height: 1.3;
+		transition:
+			border-color 0.15s var(--ps-ease-out),
+			background 0.15s var(--ps-ease-out);
+	}
+	.hero__new:hover {
+		color: #fff;
+		border-color: var(--ps-violet-400);
+		background: rgb(135 92 255 / 0.16);
+	}
+	.hero__new-tag {
+		flex: none;
+		padding: 0.15rem 0.55rem;
+		border-radius: 999px;
+		background: var(--ps-violet-500);
+		color: #fff;
+		font-size: 0.75rem;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+	}
+	.hero__new-arrow {
+		flex: none;
+		color: var(--ps-violet-300);
+		transition: translate 0.15s var(--ps-ease-out);
+	}
+	.hero__new:hover .hero__new-arrow {
+		translate: 3px 0;
 	}
 	.hero__facts {
 		margin: var(--ps-space-4) 0 0;
@@ -697,6 +849,9 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	}
 	:global(.motion) .hero__copy > :nth-child(4) {
 		animation-delay: 0.36s;
+	}
+	:global(.motion) .hero__copy > :nth-child(5) {
+		animation-delay: 0.48s;
 	}
 	@keyframes ps-rise-up {
 		from {
@@ -1188,6 +1343,206 @@ const controls = compliance.frameworks.reduce((s, f) => s + f.controls, 0);
 	@media (max-width: 900px) {
 		.goldfish {
 			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+
+	/* Auth design */
+	.design {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+		gap: var(--ps-space-8);
+		align-items: start;
+	}
+	.ladder {
+		list-style: none;
+		margin: var(--ps-space-7) 0 var(--ps-space-6);
+		padding: 0;
+		display: flex;
+		flex-direction: column-reverse;
+		border-left: 1px solid var(--ps-ink-500);
+	}
+	.ladder__rung {
+		display: grid;
+		grid-template-columns: 2.25rem minmax(0, 1fr);
+		column-gap: var(--ps-space-3);
+		padding: var(--ps-space-3) 0 var(--ps-space-3) var(--ps-space-4);
+		border-bottom: 1px solid var(--ps-ink-700);
+		position: relative;
+	}
+	.ladder__rung:last-child {
+		border-top: 1px solid var(--ps-ink-700);
+	}
+	.ladder__step {
+		grid-row: span 2;
+		font-family: var(--ps-font-mono);
+		font-size: 0.85rem;
+		color: var(--ps-text-dim);
+		padding-top: 0.2rem;
+	}
+	.ladder__model {
+		font-family: var(--ps-font-display);
+		font-size: 1.2rem;
+		font-weight: 700;
+		line-height: 1.25;
+		color: var(--ps-text-muted);
+	}
+	.ladder__when {
+		font-size: 0.93rem;
+		color: var(--ps-text-dim);
+	}
+	.ladder__pick {
+		grid-column: 2;
+		margin-top: var(--ps-space-2);
+		font-family: var(--ps-font-mono);
+		font-size: 0.8rem;
+		color: var(--ps-violet-300);
+	}
+	/* The step the requirements forced is the one the design stops on: a violet bar on the ladder's rail. */
+	.ladder__rung--chosen {
+		background: linear-gradient(to right, rgb(135 92 255 / 0.14), transparent 75%);
+	}
+	.ladder__rung--chosen::before {
+		content: '';
+		position: absolute;
+		left: -2px;
+		top: -1px;
+		bottom: -1px;
+		width: 3px;
+		background: var(--ps-violet-500);
+	}
+	.ladder__rung--chosen .ladder__model {
+		color: var(--ps-text);
+	}
+	.ladder__rung--chosen .ladder__step {
+		color: var(--ps-violet-300);
+	}
+	/* With motion, the rungs come in from the bottom up, and the chosen one lights last. */
+	:global(.motion) .design__copy .ladder__rung {
+		opacity: 0;
+		translate: 0 10px;
+		transition:
+			opacity 0.6s var(--ps-ease-out),
+			translate 0.6s var(--ps-ease-out);
+		transition-delay: calc(0.25s + var(--i, 0) * 120ms);
+	}
+	:global(.motion) .design__copy.in .ladder__rung {
+		opacity: 1;
+		translate: 0 0;
+	}
+	:global(.motion) .design__copy .ladder__rung--chosen::before {
+		scale: 1 0;
+		transition: scale 0.7s var(--ps-ease-out) 1.1s;
+	}
+	:global(.motion) .design__copy.in .ladder__rung--chosen::before {
+		scale: 1 1;
+	}
+	.design__ask {
+		margin: 0 0 var(--ps-space-4);
+		padding: var(--ps-space-4) var(--ps-space-5);
+		border: 1px solid var(--ps-ink-600);
+		border-radius: var(--ps-radius);
+		background: var(--ps-ink-800);
+		font-size: 1.02rem;
+		color: var(--ps-text);
+	}
+	.design__you {
+		display: block;
+		margin-bottom: var(--ps-space-1);
+		font-family: var(--ps-font-mono);
+		font-size: 0.75rem;
+		color: var(--ps-text-dim);
+	}
+	.model pre {
+		padding-inline: 0;
+		font-size: 0.8rem;
+		line-height: 1.65;
+	}
+	.ml {
+		display: block;
+		white-space: pre;
+	}
+	.ml__n {
+		display: inline-block;
+		vertical-align: top;
+		width: 3.1rem;
+		padding-right: var(--ps-space-4);
+		text-align: right;
+		color: var(--ps-ink-500);
+		user-select: none;
+	}
+	.ml__t {
+		display: inline-block;
+		vertical-align: top;
+		width: calc(100% - 3.1rem);
+		white-space: pre-wrap;
+		/* Wrapped YAML keeps its indentation, plus a hanging indent for the continuation. */
+		padding-left: calc(var(--ind, 0ch) + 4ch);
+		text-indent: -4ch;
+		padding-right: 1.1rem;
+		overflow-wrap: anywhere;
+	}
+	.model .k {
+		color: var(--ps-violet-300);
+	}
+	/* Proposed lines exist to design out a finding, so they carry the finding's orange. */
+	.ml--proposed {
+		background: var(--ps-orange-soft);
+		box-shadow: inset 2px 0 var(--ps-orange-500);
+	}
+	.model .f {
+		color: var(--ps-orange-400);
+	}
+	.design__cap {
+		margin: var(--ps-space-3) 0 var(--ps-space-6);
+		font-size: 0.9rem;
+		color: var(--ps-text-dim);
+	}
+	.design__facts {
+		margin: 0;
+		border-top: 1px solid var(--ps-ink-600);
+	}
+	.design__facts > div {
+		display: grid;
+		grid-template-columns: 10.5rem minmax(0, 1fr);
+		gap: var(--ps-space-4);
+		padding: var(--ps-space-3) 0;
+		border-bottom: 1px solid var(--ps-ink-600);
+	}
+	.design__facts dt {
+		font-weight: 700;
+		font-size: 0.95rem;
+	}
+	.design__facts dd {
+		margin: 0;
+		color: var(--ps-text-muted);
+		font-size: 0.95rem;
+	}
+	.engine {
+		display: inline-block;
+		margin: 0 0.4rem 0.4rem 0;
+		padding: 0.1rem 0.55rem;
+		border: 1px solid var(--ps-ink-500);
+		border-radius: 999px;
+		font-size: 0.85rem;
+		color: var(--ps-text-muted);
+	}
+	.engine--default {
+		border-color: var(--ps-violet-500);
+		color: var(--ps-violet-200);
+	}
+	.design__note {
+		margin: var(--ps-space-4) 0 0;
+		font-size: 0.92rem;
+		color: var(--ps-text-dim);
+		max-width: 60ch;
+	}
+	@media (max-width: 900px) {
+		.design {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.design__facts > div {
+			grid-template-columns: minmax(0, 1fr);
+			gap: var(--ps-space-1);
 		}
 	}
 
