@@ -104,12 +104,11 @@ def _agent_002(ctx: ScanContext) -> Iterator[Finding]:
         creds = [c for c in t.credentials if PRIVILEGED_CREDENTIAL.search(c)]
         if not creds:
             continue
-        evidence = [f"credential: {c}" for c in creds]
         if t.authz == "resource":
-            confidence = "low"
-            evidence.append("the tool also runs an instance-level permission check: " + "; ".join(t.authz_evidence[:1]))
-        else:
-            confidence = "high" if t.authz in ("none", "unknown") else "medium"
+            # The remediation for an unavoidable service credential: the acting user's access to the record is checked.
+            continue
+        evidence = [f"credential: {c}" for c in creds]
+        confidence = "high" if t.authz in ("none", "unknown") else "medium"
         yield ctx.finding(
             M002, t.file, t.line,
             f"Tool {_tool(t)} calls downstream services with the shared credential {', '.join(creds)} rather than a "

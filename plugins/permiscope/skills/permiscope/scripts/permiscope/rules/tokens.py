@@ -1230,7 +1230,8 @@ _LABEL = {"access": "Access tokens", "id": "ID tokens", "session": "Session toke
 
 
 def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl: Optional[float], never: bool,
-                      how: str, source: str, rechecked: bool, status_checked: bool = False) -> Optional[Finding]:
+                      how: str, source: str, rechecked: bool, status_checked: bool = False,
+                      revocable: bool = False) -> Optional[Finding]:
     notice, warn = _LIMITS.get(purpose, (_HOUR, _DAY))
     if not never and (ttl is None or ttl <= notice):
         return None
@@ -1238,6 +1239,9 @@ def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl:
     message = f"{_LABEL.get(purpose, 'Tokens')} issued here {life}{source}."
     if purpose == "refresh":
         message += f" A stolen refresh token can mint new access tokens {'indefinitely' if never else 'for that long'}."
+    elif revocable:
+        message += (" The code can revoke a token before then (a deny-list, a token version, or a session check), so a "
+                    "logout or a reported leak ends it, but a stolen token that nobody revokes keeps working for that long.")
     elif status_checked:
         message += (" Requests re-check account status on each call, which ends tokens for deactivated accounts, "
                     "but a leaked token or a logged-out session keeps working for that long.")
@@ -1250,7 +1254,7 @@ def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl:
     framework_default = how == "default" and bool(source)
     return ctx.finding(
         M002, path, line, message,
-        confidence="low" if framework_default else "medium" if how in ("default", "config") else "high",
+        confidence="low" if framework_default or revocable else "medium" if how in ("default", "config") else "high",
         severity="medium" if not framework_default and (never or (ttl is not None and ttl > warn)) else None,
         evidence=[f"lifetime: {'never' if never else _human(ttl)}"],
         assumptions=["Assumes this value is not overridden by deployment configuration."] if how in ("default", "config") else [],
@@ -1261,16 +1265,17 @@ def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl:
 def _token_002(ctx: ScanContext) -> Iterator[Finding]:
     issues, settings = _issues(ctx)
     prof = _auth_profile(ctx)
+    revocable = _revocable(ctx)
     for issue in issues:
         if issue.purpose == "other" or issue.no_exp:
             continue
         found = _lifetime_finding(ctx, issue.path, issue.line, issue.purpose, issue.ttl, issue.never, issue.ttl_how,
-                                  f" ({issue.note})" if issue.note else "", prof["lookup"], prof["status"])
+                                  f" ({issue.note})" if issue.note else "", prof["lookup"], prof["status"], revocable)
         if found:
             yield found
     for s in settings:
         found = _lifetime_finding(ctx, s.path, s.line, s.purpose, s.ttl, s.never, "constant", f" (`{s.name}`)",
-                                  prof["lookup"], prof["status"])
+                                  prof["lookup"], prof["status"], revocable)
         if found:
             yield found
 
@@ -1481,7 +1486,17 @@ _TOKEN_REVOCATION = re.compile(
     r"(?i)\brevoke\w*\s*\(|\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
     r"\b(?:deny|block|black)_?list\w*\b(?!['\"]?\s*[:=]\s*(?:False|false|0)\b)|\btoken_blacklist\b|\bOutstandingToken\b|"
     r"\bBlacklistedToken\b|\bjti\b[^\n]*(?:redis|cache|store|exists|find|has|includes|sismember)|"
-    r"(?:refresh_?tokens?|tokens?)\w*\s*\.\s*(?:delete\w*|update\w*|destroy|remove)\s*\(|sessions?\w*\s*\.\s*(?:delete\w*|update\w*)\s*\(")
+    r"(?:refresh_?tokens?|tokens?)\w*\s*\.\s*(?:delete\w*|update\w*|destroy|remove)\s*\(|sessions?\w*\s*\.\s*(?:delete\w*|update\w*)\s*\(|"
+    # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`
+    r"\b(?:is_?)?revoked\w*|\b(?:has|exists|sismember|includes|get|findUnique|findFirst|findOne)\s*\([^\n]*\bjti\b|"
+    # `payload.iat * 1000 < user.passwordChangedAt`: tokens issued before a change are refused
+    r"\biat\b[^\n]*[<>][^\n]*(?:changed|valid|logged_?out|logout|revoked|issued_?after)|"
+    r"(?:changed|valid|logged_?out|logout|revoked|issued_?after)\w*\b[^\n]*[<>][^\n]*\biat\b")
+def _revocable(ctx: ScanContext) -> bool:
+    """Whether any code in the project can revoke a token before it expires."""
+    return any(_TOKEN_REVOCATION.search(ctx.code(path)) for path in ctx.paths(JS | PY))
+
+
 _LOGOUT_PATH = re.compile(r"(?i)log-?_?out|sign-?_?out")
 _LOGOUT_FN = re.compile(r"(?i)^(?:handle_?)?(?:log_?out|sign_?out)(?:_?user|_?view|_?action|_?handler)?$")
 _CLEARS_COOKIE = re.compile(r"\bclearCookie\s*\(|\bdelete_cookie\s*\(|\bcookies\s*\(\s*\)\s*\.\s*delete\s*\(|\bcookies\s*\.\s*delete\s*\(|"
@@ -1489,7 +1504,9 @@ _CLEARS_COOKIE = re.compile(r"\bclearCookie\s*\(|\bdelete_cookie\s*\(|\bcookies\
 _SERVER_LOGOUT = re.compile(
     r"(?i)session\w*\s*\.\s*(?:destroy|invalidate|flush|delete|regenerate|clear|pop)\s*\(|\b(?:req|request)\s*\.\s*(?:logout|logOut)\s*\("
     r"|\blogout_user\s*\(|\blogout\s*\(\s*request\b|\brevoke\w*\s*\(|blacklist|deny_?list|block_?list|token_?version|tokenVersion|"
-    r"(?:token|session|refresh)\w*\s*\.\s*(?:delete\w*|destroy|remove|update\w*)\s*\(|\bredis\w*\s*\.\s*(?:del|set)\s*\(")
+    r"(?:token|session|refresh)\w*\s*\.\s*(?:delete\w*|destroy|remove|update\w*)\s*\(|\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\("
+    r"|revoked|(?:revoked|jti)\w*\s*\.\s*(?:create|insert\w*|add|save|put)\s*\(|\.\s*(?:add|sadd|push)\s*\([^)\n]*\bjti\b"
+    r"|password_?changed_?at|tokens?_?valid_?(?:after|since)|sessions?_?valid_?(?:after|since)|logged_?out_?at")
 
 
 def _logouts(ctx: ScanContext) -> List[Tuple[str, int, str]]:
@@ -1530,9 +1547,8 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
         return
     if ttl is not None and ttl <= 15 * 60 and not never:
         return
-    for path in ctx.paths(JS | PY):
-        if _TOKEN_REVOCATION.search(ctx.code(path)):
-            return
+    if _revocable(ctx):
+        return
     first = bearer[0]
     others = f" (and at {len(bearer) - 1} other site(s))" if len(bearer) > 1 else ""
     evidence = [f"{len(bearer)} token issuance site(s); no revocation logic found"]

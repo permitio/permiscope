@@ -939,7 +939,7 @@ class _PyBuilder:
             toks = set(re.findall(r"[A-Za-z_]\w*", args))
             if toks & req_like or "request" in toks:
                 given_request.append((name, line, args, True))
-            elif toks & body.fetched_names:
+            elif toks & body.fetched_names or about_caller(args):  # `ensure_owner(order, user)`, `require_admin(user)`
                 given_record.append((name, line, args, False))
         given_record.sort(key=lambda call: not about_caller(call[2]))  # `ensure_owner(order, user)` before `serialize(order)`
         followed = {True: 0, False: 0}
