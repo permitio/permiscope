@@ -168,6 +168,8 @@ _JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _CALLER = (r"_?(?:(?:current|auth|authenticated|logged_?in|session)_?)?(?:user|caller|principal|actor|member|customer|owner|viewer|org|"
            r"organi[sz]ation|tenant|workspace|team|company|account)(?:_?(?:id|uuid))?")
 _CALLER_NAME = re.compile(rf"(?i)^{_CALLER}$")
+# A parameter of the function that makes the tools, such as ``createTools(session)`` or ``buildTools(ctx)``, holds the caller.
+_FACTORY_CALLER = re.compile(rf"(?i)^(?:{_CALLER}|session|auth|identity|claims|ctx|context|me)$")
 _CALLER_FIELD = re.compile(rf"(?i)\b(?:self|this)\s*\.\s*({_CALLER})\b(?!\s*(?:\(|=(?!=)))")
 # ``user = await get_user()``: nothing the client chose goes in, so what comes back is the caller.
 _CALLER_LOOKUP = re.compile(
@@ -749,10 +751,11 @@ class _Js:
                 a, b = inner.body_start - outer.body_start, inner.body_end - outer.body_start
                 if 0 < a < b <= len(own):
                     own = own[:a] + re.sub(r"[^\n]", " ", own[a:b]) + own[b:]
-            from_client = bool(_REQUEST_PARAMS & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
+            # `ctx` is a request only in a handler, which the route and export checks find; a tool factory's `ctx` is the caller.
+            from_client = bool((_REQUEST_PARAMS - {"ctx"}) & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
                                or _JS_ROUTE_CALL.search(f.skel[max(0, outer.start - 300): outer.start])
                                or _JS_SERVER_ACTION.match(f.code) or _JS_SERVER_ACTION.match(own))
-            callers = [] if from_client else [n for n in outer.params if _CALLER_NAME.match(n)]
+            callers = [] if from_client else [n for n in outer.params if _FACTORY_CALLER.match(n)]
             body = analyze_body(own, "javascript", id_params=[n for n in outer.params if n not in callers], identity_vars=callers,
                                 line_offset=0, config=self.config)
             looked_up = {n for m in _CALLER_LOOKUP.finditer(own) for n in _JS_NAME.findall(m.group(1)) if _CALLER_NAME.match(n)}
@@ -1366,7 +1369,7 @@ class _Py:
                 names = {a.arg for a, _ in params}
                 from_client = bool(_REQUEST_PARAMS & names) or any(
                     "." in _call_name(d) and _call_name(d).split(".")[-1] in _PY_ROUTE_DECORATORS for d in outer.decorator_list)
-                callers = [a.arg for a, default in params if _CALLER_NAME.match(a.arg)
+                callers = [a.arg for a, default in params if _FACTORY_CALLER.match(a.arg)
                            and (not from_client or _declared_deps(self.p, mod, a, default))]
                 own = _own_code(mod, outer)
                 body = analyze_body(own, "python", id_params=sorted(names - set(callers)), identity_vars=callers, line_offset=0,

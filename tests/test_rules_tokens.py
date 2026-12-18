@@ -769,3 +769,86 @@ class ScopeTests(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RevocationShapes(unittest.TestCase):
+    """Revocation written as a deny-list lookup, a cut-off time, or a revoked session counts."""
+
+    ISSUE = """
+import jwt from "jsonwebtoken";
+import express from "express";
+import { db } from "./db";
+const app = express();
+export function issue(user) {
+  return jwt.sign({ sub: user.id, jti: crypto.randomUUID() }, process.env.JWT_SECRET, { expiresIn: "7d" });
+}
+"""
+    SHAPES = {
+        "deny-list set": """
+const revoked = new Set();
+export function verify(token) {
+  const payload = jwt.verify(token, process.env.JWT_SECRET);
+  if (revoked.has(payload.jti)) throw new Error("revoked");
+  return payload;
+}
+app.post("/logout", (req, res) => { revoked.add(req.auth.jti); res.clearCookie("token"); res.status(204).end(); });
+""",
+        "deny-list table": """
+export async function verify(token) {
+  const payload = jwt.verify(token, process.env.JWT_SECRET);
+  if (await db.revokedToken.findUnique({ where: { jti: payload.jti } })) throw new Error("revoked");
+  return payload;
+}
+app.post("/logout", async (req, res) => {
+  await db.revokedToken.create({ data: { jti: req.auth.jti } });
+  res.clearCookie("token");
+  res.status(204).end();
+});
+""",
+        "cut-off time": """
+export async function verify(token) {
+  const payload = jwt.verify(token, process.env.JWT_SECRET);
+  const user = await db.user.findUnique({ where: { id: payload.sub } });
+  if (!user || payload.iat * 1000 < user.passwordChangedAt.getTime()) throw new Error("expired");
+  return payload;
+}
+app.post("/logout", async (req, res) => {
+  await db.user.update({ where: { id: req.auth.sub }, data: { passwordChangedAt: new Date() } });
+  res.clearCookie("token");
+  res.status(204).end();
+});
+""",
+        "redis key": """
+export async function verify(token) {
+  const payload = jwt.verify(token, process.env.JWT_SECRET);
+  if (await redis.exists(`revoked:${payload.jti}`)) throw new Error("revoked");
+  return payload;
+}
+app.post("/logout", async (req, res) => {
+  await redis.setex(`revoked:${req.auth.jti}`, 604800, "1");
+  res.clearCookie("token");
+  res.status(204).end();
+});
+""",
+    }
+
+    def scan(self, code):
+        result = scan_files({"src/auth.ts": self.ISSUE + code, "package.json": '{"dependencies": {"jsonwebtoken": "9.0.2"}}'})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        return result
+
+    def test_revocation_is_found(self):
+        for shape, code in self.SHAPES.items():
+            with self.subTest(shape=shape):
+                result = self.scan(code)
+                self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+                lifetime = hits(result, "PSC-TOKEN-002")
+                self.assertEqual(1, len(lifetime))
+                self.assertIn("can revoke a token", lifetime[0].message)
+                self.assertNotIn("cannot be withdrawn", lifetime[0].message)
+
+    def test_logout_that_only_clears_the_cookie(self):
+        code = ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.status(204).end(); });\n')
+        result = self.scan(code)
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
+        self.assertIn("cannot be withdrawn", hits(result, "PSC-TOKEN-002")[0].message)

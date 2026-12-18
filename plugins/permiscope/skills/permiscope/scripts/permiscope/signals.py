@@ -1709,6 +1709,11 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
 
     def decides(then: int, then_end: int) -> bool:
         outcome = code[then:then_end]
+        if helper and result_unread:
+            # The caller drops the helper's answer, so only a branch that ends the request itself refuses anything.
+            else_span = _else_span(skel, then_end)
+            return any(_ENDS_REQUEST.search(text) or re.search(r"\braise\b", text)
+                       for text in (outcome, code[else_span[0]:else_span[1]] if else_span else ""))
         if _REJECT.search(outcome):
             return True
         if re.search(r"\breturn\b", outcome):

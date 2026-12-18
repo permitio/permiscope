@@ -1589,3 +1589,93 @@ class ServiceRoutesUnderAdmin(unittest.TestCase):
         self.assertEqual([], hits(scan_files(route("")), "PSC-AUTHZ-003"))
         user = "const session = await getSession(); if (!session) return new Response('no', { status: 401 });"
         self.assertEqual(1, len(hits(scan_files(route(user)), "PSC-AUTHZ-003")), "a signed-in user still needs a role")
+
+
+class GateAnswersThatAreDropped(unittest.TestCase):
+    """An admin gate that returns its refusal is no check when the handler drops the answer."""
+
+    GUARDS = """
+import { NextResponse } from "next/server";
+export async function adminGate(session) {
+  if (session.user.role !== "admin") {
+    return { ok: false, response: NextResponse.json({ error: "forbidden" }, { status: 403 }) };
+  }
+  return { ok: true };
+}
+export async function requireAdmin(session) {
+  if (session.user.role !== "admin") throw new Error("forbidden");
+}
+"""
+
+    def payouts(self, gate):
+        route = ('import { auth } from "@/auth";\nimport { adminGate, requireAdmin } from "@/lib/guards";\nimport { db } from "@/db";\n'
+                 "export async function POST(req: Request) {\n  const session = await auth();\n"
+                 '  if (!session) return new Response(null, { status: 401 });\n' + gate +
+                 "\n  const body = await req.json();\n  return Response.json(await db.payout.create({ data: { amount: body.amount } }));\n}\n")
+        return hits(scan_files({"lib/guards.ts": self.GUARDS, "app/api/admin/payouts/route.ts": route,
+                                "package.json": '{"dependencies": {"next": "15.2.4"}}'}), "PSC-AUTHZ-003")
+
+    def test_the_answer_is_dropped(self):
+        for gate in ("  const gate = await adminGate(session);", "  await adminGate(session);"):
+            with self.subTest(gate=gate):
+                self.assertEqual(1, len(self.payouts(gate)))
+
+    def test_the_answer_is_used_or_the_gate_throws(self):
+        for gate in ("  const gate = await adminGate(session);\n  if (!gate.ok) return gate.response;",
+                     "  await requireAdmin(session);"):
+            with self.subTest(gate=gate):
+                self.assertEqual([], self.payouts(gate))
+
+    PY = """
+from fastapi import FastAPI, Depends, HTTPException
+from .auth import get_current_user
+app = FastAPI()
+
+def admin_gate(user):
+    if user.role != "admin":
+        return {"ok": False, "status": 403}
+    return {"ok": True}
+
+def require_admin(user):
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+@app.post("/admin/payouts")
+def payouts(body: dict, user=Depends(get_current_user)):
+{gate}
+    return db.payouts.insert(amount=body["amount"])
+"""
+
+    def test_python_gates_given_the_caller(self):
+        for gate, expected in (("    gate = admin_gate(user)", 1), ("    require_admin(user)", 0),
+                               ("    gate = admin_gate(user)\n    if not gate[\"ok\"]:\n        raise HTTPException(status_code=403)", 0)):
+            with self.subTest(gate=gate):
+                result = scan_files({"app/main.py": self.PY.replace("{gate}", gate), "requirements.txt": "fastapi\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
+
+
+class RoleChecksInNextMiddleware(unittest.TestCase):
+    """A role check in Next.js middleware counts, optimistically, for the paths it refuses."""
+
+    def settlements(self, prefix):
+        middleware = f"""
+import {{ NextResponse }} from "next/server";
+import {{ auth }} from "@/auth";
+export default auth((req) => {{
+  if (!req.auth) return NextResponse.redirect(new URL("/login", req.url));
+  if (req.nextUrl.pathname.startsWith("{prefix}") && req.auth.user.role !== "admin") {{
+    return NextResponse.json({{ error: "forbidden" }}, {{ status: 403 }});
+  }}
+}});
+export const config = {{ matcher: ["/api/:path*"] }};
+"""
+        route = ('import { db } from "@/db";\nexport async function POST(req: Request) {\n  const body = await req.json();\n'
+                 "  return Response.json(await db.settlement.create({ data: { batchId: body.batchId } }));\n}\n")
+        return hits(scan_files({"middleware.ts": middleware, "app/api/admin/settlements/route.ts": route,
+                                "package.json": '{"dependencies": {"next": "15.2.4"}}'}), "PSC-AUTHZ-003")
+
+    def test_the_role_check_covers_the_route(self):
+        self.assertEqual([], self.settlements("/api/admin"))
+
+    def test_the_role_check_is_for_other_paths(self):
+        self.assertEqual(1, len(self.settlements("/api/billing")))

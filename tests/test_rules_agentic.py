@@ -602,3 +602,46 @@ class DeclaredAnnotations(unittest.TestCase):
         self.assertEqual(1, len(hits(scan_files(server("true", "create({ data: { text } })")), "PSC-AGENT-001")))
         self.assertEqual(1, len(hits(scan_files(server("false", "delete({ where: { id } })")), "PSC-AGENT-001")),
                          "the code deletes, whatever the annotation says")
+
+
+class ToolsMadeForTheCaller(_Base):
+    """A factory that takes the caller (`createTools(session)`) and tools that check the record against it."""
+
+    TOOLS = """
+import { tool } from "ai";
+import { z } from "zod";
+import Stripe from "stripe";
+import { prisma } from "./db";
+import { requireApproval } from "./approval";
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+export const createTools = (CALLER: { userId: string; orgId: string }) => ({
+  refundCharge: tool({
+    description: "Refund a charge",
+    parameters: z.object({ chargeId: z.string(), amount: z.number() }),
+    execute: async ({ chargeId, amount }) => {
+      const charge = await prisma.charge.findUnique({ where: { id: chargeId } });
+      CHECK
+      await requireApproval(CALLER.userId, "refund", { chargeId, amount });
+      const refund = await stripe.refunds.create({ charge: charge.stripeId, amount });
+      return refund.id;
+    },
+  }),
+});
+"""
+
+    def found(self, caller, check="if (!charge || charge.orgId !== CALLER.orgId) throw new Error(\"not found\");"):
+        code = self.TOOLS.replace("CHECK", check).replace("CALLER", caller)
+        result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        return {rule: len(hits(result, rule)) for rule in ("PSC-AGENT-002", "PSC-AGENT-004")}
+
+    def test_the_record_is_checked_against_the_caller(self):
+        for caller in ("session", "ctx", "auth", "user"):
+            with self.subTest(caller=caller):
+                self.assertEqual({"PSC-AGENT-002": 0, "PSC-AGENT-004": 0}, self.found(caller))
+
+    def test_nothing_checks_the_record(self):
+        for caller in ("session", "ctx"):
+            with self.subTest(caller=caller):
+                self.assertEqual({"PSC-AGENT-002": 1, "PSC-AGENT-004": 1}, self.found(caller, check=""))

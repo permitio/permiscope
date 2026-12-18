@@ -28,6 +28,15 @@ Scan verdicts change in both directions: tools that were skipped are now assesse
 - PSC-AGENT-001 skips an MCP tool whose annotations declare `destructiveHint: false` when its code only adds records
 - In a tool's description, "inbox" makes it a source of untrusted content only as someone's mailbox ("reads your inbox"), not as the name of a state ("Inbox tasks become todo")
 
+### Scan fixes from a planted-holes test app
+
+- An admin or role helper that returns its refusal instead of throwing is no check when the handler drops its answer: `const gate = await adminGate(session)` with no `if` after it. Before, its own `return 403` was taken for a refusal, so PSC-AUTHZ-003 missed the route. A helper that throws or ends the request still counts
+- Python handlers follow helpers given only the caller, such as `require_admin(user)`, so a role check there is credited, and one whose answer is ignored is not
+- A role check in Next.js middleware counts for the routes it refuses, by its matcher and any `pathname.startsWith(...)` condition, so PSC-AUTHZ-003 no longer reports those routes. PSC-AUTHZ-012 still notes that middleware is the only check
+- Agent tools made by a function that takes the caller as `session`, `ctx`, `auth`, `identity`, or `claims` (`createTools(session)`) see that parameter as the caller, so a record checked against it (`charge.orgId !== session.orgId`) is authorized and PSC-AGENT-004 no longer fires
+- PSC-AGENT-002 skips a tool that checks the acting user's access to the exact record before it uses a shared service credential, which is the rule's own remediation when a per-user credential is not available
+- Token revocation is found when it is written as `revokedTokens.has(payload.jti)`, a `revokedToken` table, a `revoked:${jti}` Redis key, a `revokedAt` session column, or an `iat` cut-off such as `passwordChangedAt`. PSC-TOKEN-005 no longer fires on those projects, and PSC-TOKEN-002 says the token can be revoked instead of claiming it cannot
+
 ### Security of the scanner
 
 - A crafted version number or a long run of escapes in a scanned file no longer makes a scan hang
