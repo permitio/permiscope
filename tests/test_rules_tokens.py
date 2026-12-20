@@ -830,6 +830,13 @@ app.post("/logout", async (req, res) => {
   res.status(204).end();
 });
 """,
+        "session repository": """
+app.post("/logout", async (req, res) => {
+  await sessionRepository.delete(req.auth.sid);
+  res.clearCookie("token");
+  res.status(204).end();
+});
+""",
     }
 
     def scan(self, code):

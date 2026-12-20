@@ -1494,6 +1494,9 @@ _TOKEN_REVOCATION = re.compile(
     # `Token.deleteOne({ accessToken })`, `refreshTokens.destroy(...)`, `prisma.session.deleteMany({ ... })`
     r"\b\w*tokens?\s*\.\s*(?:delete\w*|destroy|remove)\s*\(|\b\w*tokens?\s*\.\s*update\w*\s*\(\s*\{|"
     r"\b\w*sessions?\s*\.\s*(?:delete\w*|update\w*|destroy)\s*\(\s*\{|"
+    # `sessionRepository.delete(id)`, `userSessionModel.deleteOne(...)`, `tokenStore.revoke(...)`
+    r"\b\w*(?:tokens?|sessions?)_?(?:repository|repo|model|store|table|service|dao|collection)s?\s*\.\s*"
+    r"(?:delete\w*|destroy|remove|revoke\w*|invalidate\w*)\s*\(|"
     r"(?-i:\bSession\.objects\b[^\n]*\.delete\s*\(|\bdelete\s*\(\s*\w*Session\b)|"
     # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`
     r"\brevoked_?(?:tokens?|jtis?|sessions?|refresh\w*)\b|"
