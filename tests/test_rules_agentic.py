@@ -742,6 +742,36 @@ export const chat = async (ctx) => ({
                 self.assertEqual(expected, len(found))
                 self.assertTrue(all(f.confidence == "low" for f in found))
 
+    def test_a_helper_that_gets_the_credential_elsewhere(self):
+        """A helper uses the shared client of another file, or the one that its object keeps."""
+        made = "new Stripe(process.env.STRIPE_SECRET_KEY)"
+        client = {"src/stripe.ts": f'import Stripe from "stripe";\nconst stripe = {made};\nexport {{ stripe }};\nexport default stripe;\n'}
+        purge = "export const billing = { purge: async (id) => stripe.customers.del(id) };\n"
+        service = ('import Stripe from "stripe";\nexport class Billing {\n  FIELD\n  async purge(id) {\n    return this.stripe.customers.del(id);\n  }\n}\n'
+                   "export const billing = new Billing();\n")
+        audit = 'export const billing = { purge: async (id) => prisma.audit.create({ data: { id } }) };\n'
+        database = {"src/db.ts": "export const prisma = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });\n"}
+        cases = {
+            "a client of another file": ({**client, "src/billing.ts": 'import { stripe } from "./stripe";\n' + purge}, 1),
+            "its default export": ({**client, "src/billing.ts": 'import stripe from "./stripe";\n' + purge}, 1),
+            "a field": ({"src/billing.ts": service.replace("FIELD", f"private readonly stripe = {made};")}, 1),
+            "a field set by the constructor": ({"src/billing.ts": service.replace("FIELD", f"constructor() {{\n    this.stripe = {made};\n  }}")}, 1),
+            "the app's database": ({**database, "src/billing.ts": 'import { prisma } from "./db";\n' + audit}, 0),
+            "a client it does not use": ({**client, "src/billing.ts": 'import { stripe } from "./stripe";\nimport { prisma } from "./db";\n' + audit}, 0),
+        }
+        for call in ("billing.purge(customerId)", "new Billing().purge(customerId)"):
+            for name, (files, expected) in cases.items():
+                if call.startswith("new") and "class" not in files["src/billing.ts"]:
+                    continue
+                with self.subTest(name, call=call):
+                    code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                            .replace("CALLER", "session").replace("chargeId, amount }) =>", "chargeId, customerId, amount }) =>")
+                            .replace("chargeId: z.string()", "chargeId: z.string(), customerId: z.string()")
+                            .replace("return refund.id", f"return {call}")
+                            .replace("import { requireApproval }", 'import { billing, Billing } from "./billing";\nimport { requireApproval }'))
+                    result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}', **files})
+                    self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
     def test_model_inputs_given_to_the_credential(self):
         """`amount` can come from the model as it is; a name, an address, or a query chooses what the key acts on."""
         for name, expected in (("amount", 0), ("reason", 0), ("customer", 1), ("email", 1), ("url", 1), ("account", 1), ("query", 1)):
@@ -830,6 +860,56 @@ def build_tools(PARAM):
             with self.subTest(call=call):
                 code = head.replace("PARAM", "session").replace("BODY", check + call)
                 result = self.scan({"app/tools.py": code, "requirements.txt": "langchain-core\nsqlalchemy\nstripe\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_python_helpers_that_use_the_credential(self):
+        made = 'client = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])\n'
+        check = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                 "            raise PermissionError()\n        client.refunds.create(charge=invoice.charge_id)\n        ")
+        service = "class Billing:\n    def __init__(self):\n        self." + made + "\n    def purge(self, cid):\n        self.client.customers.delete(cid)\n"
+        billing = {"app/billing.py": "import os\nimport stripe\n\n" + service}
+        shared = {"app/clients.py": "import os\nimport stripe\n" + made}
+        for setup, call, files, expected in (
+                ("    def purge(cid):\n        client.customers.delete(cid)\n", "purge(invoice_id)", {}, 1),
+                ("    def note(cid):\n        print(cid)\n", "note(invoice_id)", {}, 0),
+                ("    from .billing import Billing\n", "Billing().purge(invoice_id)", billing, 1),
+                ("    from .billing import purge\n", "purge(invoice_id)",
+                 {**shared, "app/billing.py": "from .clients import client\ndef purge(cid):\n    client.customers.delete(cid)\n"}, 1),
+                ("    from .billing import purge\n", "purge(invoice_id)",
+                 {**shared, "app/billing.py": "from . import clients\ndef purge(cid):\n    clients.client.customers.delete(cid)\n"}, 1)):
+            with self.subTest(setup=setup, call=call, files=files):
+                head, inner = (setup.lstrip(), "") if "import" in setup else ("", setup)
+                code = ("import os\nimport stripe\n" + head + self.PY_TOOLS.replace("\ndef build_tools(PARAM):\n", f"\n{made}\ndef build_tools(session):\n{inner}")
+                        .replace("BODY", check + call))
+                result = self.scan({"app/__init__.py": "", "app/tools.py": code, "requirements.txt": "langchain-core\nstripe\n", **files})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_a_tool_class_that_uses_the_credential_in_another_method(self):
+        code = """
+import os
+import stripe
+from crewai.tools import BaseTool
+client = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])
+
+class RemoveCustomer(BaseTool):
+    name: str = "remove_customer"
+    description: str = "Remove a customer"
+    org_id: str
+
+    def _purge(self, cid):
+        client.customers.delete(cid)
+
+    def _run(self, charge_id: str, customer_id: str) -> str:
+        charge = db.get(Charge, charge_id)
+        if charge.org_id != self.org_id:
+            raise PermissionError()
+        client.refunds.create(charge=charge.stripe_id)
+        CALL
+        return "ok"
+"""
+        for call, expected in (("self._purge(customer_id)", 1), ("print(customer_id)", 0)):
+            with self.subTest(call=call):
+                result = self.scan({"app/tools.py": code.replace("CALL", call), "requirements.txt": "crewai\nstripe\n"})
                 self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
 
     def test_python_client_arguments_next_to_ctx(self):

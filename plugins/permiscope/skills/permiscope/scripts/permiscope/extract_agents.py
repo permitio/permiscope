@@ -11,6 +11,7 @@ import ast
 import json
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import accumulate
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -190,6 +191,9 @@ _AUTH_MIDDLEWARE_WORDS = {"auth", "authentication", "jwt", "bearer", "oauth", "l
 _PY_ASSIGNMENT = re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M)
 _JS_ASSIGNMENT = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
+# A client that an object keeps: `this.stripe = new Stripe(...)`, `private stripe = new Stripe(...)`, `self.client = ...`.
+_FIELD_ASSIGNMENT = re.compile(
+    r"^[ \t]*(?:(?:this|self)\.|(?:(?:private|protected|public|readonly)[ \t]+)+)([A-Za-z_$][\w$]*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M)
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +261,7 @@ _SAFE_ROOTS = {"JSON", "Math", "String", "Number", "Boolean", "Date", "crypto", 
 # Model inputs that a shared credential can take as they come: they name no record, address, or query.
 _PLAIN_INPUT = re.compile(r"(?i)(?:amount|currency|quantity|reason|notes?|description|comment|memo)(?:_?(?:cents|minor|text))?")
 _CALLED = re.compile(r"(?<![\w$.])(?:(?:this|self)\s*\.\s*)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*\(")
+_CALLED_ON_NEW = re.compile(r"(?<![\w$.])([A-Z][\w$]*)\s*\([^()]*\)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(")  # `new Billing().purge(`, `Billing().purge(`
 _HTTP_CALL = re.compile(r"(?<![\w$.])(?:fetch|(?:axios|got|ky|superagent|requests|httpx)(?:\s*\.\s*[a-z]+)?)\s*\(")
 _CHAIN = r"(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*[?!]?\.\s*[A-Za-z_$][\w$]*)*"
 _COMPARED = re.compile(rf"({_CHAIN})\s*!==?\s*({_CHAIN})")
@@ -303,7 +308,7 @@ def _credential_call_tags(code: str, lang: str, cred_vars: Dict[str, str], ident
     todo, seen = [(at, skel, 0)], {code}
     while todo:
         at, skel, depth = todo.pop()
-        called = {re.sub(r"\s+", "", name) for name in _CALLED.findall(skel)}
+        called = {re.sub(r"\s+", "", name) for name in _CALLED.findall(skel)} | {".".join(names) for names in _CALLED_ON_NEW.findall(skel)}
         if len(called) > _MAX_CREDENTIAL_CALLS:
             return []
         for name in called:
@@ -404,13 +409,28 @@ def _annotation_tags(config_text: str) -> List[str]:
     return ["declared-additive"] if _NOT_DESTRUCTIVE.search(config_text) else []
 
 
+@lru_cache(maxsize=64)
 def _cred_vars_from(code: str, assign: re.Pattern) -> Dict[str, str]:
     out: Dict[str, str] = {}
-    for m in assign.finditer(code):
+    for m in assign.finditer(code) if CREDENTIAL_ENV.search(code) else ():
         names = [next((g for g in mm.groups() if g), "") for mm in CREDENTIAL_ENV.finditer(m.group(2))]
         names = [n for n in names if n and CREDENTIAL_NAME.search(n)]
         if names:
             out[m.group(1)] = next((n for n in names if PRIVILEGED_CREDENTIAL.search(n)), names[0])
+    return out
+
+
+def _helper_credentials(code: str, assign: re.Pattern, imports: Iterable[Tuple[str, str, Optional[str]]]) -> Dict[str, str]:
+    """The credential variables of a helper's file, also those that its objects keep (``this.stripe``) and those that it
+    ``imports``: (name, code of the file it is from, name there, if not the file itself). A database client that it
+    imports is the app's own, not a shared account."""
+    fields = _cred_vars_from(code, _FIELD_ASSIGNMENT)
+    out = {**_cred_vars_from(code, assign), **{f"{this}.{name}": env for name, env in fields.items() for this in ("this", "self")}}
+    for name, origin, there in imports:
+        held = {var: env for var, env in _cred_vars_from(origin, assign).items() if not re.search(r"DATABASE|DB_", env)}
+        env = held.get(there) if there else next((env for env in held.values() if PRIVILEGED_CREDENTIAL.search(env)), None)
+        if env:
+            out.setdefault(name, env)
     return out
 
 
@@ -462,6 +482,7 @@ class _Js:
         self.unread: List[str] = []
         self.functions: Dict[str, List[Func]] = {}  # every function of a file, once a tool in it needs them
         self.tool_classes: Dict[Tuple[str, str], str] = {}  # (file, name) of an imported tool class -> framework
+        self.credentials: Dict[str, Dict[str, str]] = {}  # file of a helper -> its credential variables
         self.b = _Builder(self.p)
         self.config = config
         self.result = result
@@ -626,7 +647,7 @@ class _Js:
                 self._class_tools(f)
 
     def file_tools(self, path: str, f: JsFile) -> None:
-        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT)
         self._mcp_tools(f, cred_vars)
         self._agent_tools(f, cred_vars)
         for m in PERMISSION_MODE.finditer(f.code):
@@ -854,7 +875,7 @@ class _Js:
         return framework, next((fn for fn in methods if fn is not None), inherited)
 
     def _class_tools(self, f: JsFile) -> None:
-        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT)
         for m in _JS_CLASS.finditer(f.skel):
             framework, fn = self._tool_class(f, m.group(2))
             close = lexer.find_matching(f.skel, m.end() - 1) if framework else -1
@@ -972,8 +993,14 @@ class _Js:
 
     def _helper(self, f: JsFile, name: str) -> Optional[Tuple[JsFile, str, Dict[str, str]]]:
         fn = self.p.resolve_func(f, name)
-        g = self.p.files[fn.file] if fn else f
-        return (g, g.code[fn.body_start: fn.body_end], _cred_vars_from(g.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(g.code) else {}) if fn else None
+        if fn is None:
+            return None
+        g = self.p.files[fn.file]
+        if g.path not in self.credentials:
+            found = ((local, self.p.imported(g, local)) for local in g.imports)
+            self.credentials[g.path] = _helper_credentials(
+                g.code, _JS_ASSIGNMENT, ((local, at[0].code, at[1] if at[1] != "*" else None) for local, at in found if at))
+        return g, g.code[fn.body_start: fn.body_end], self.credentials[g.path]
 
     def _emit(self, f: JsFile, fn: Optional[Func], *, kind: str, framework: str, name: str, line: int,
               inputs: Sequence[str], ctx_params: Sequence[str], cred_vars: Dict[str, str], config_text: str,
@@ -1084,6 +1111,8 @@ class _Py:
         self.calls: Dict[Tuple[str, str], Tuple[PyModule, ast.Call]] = {}
         self.unread: List[str] = []
         self.parents: Dict[int, Dict[int, ast.AST]] = {}  # module -> its syntax tree, upwards
+        self.credentials: Dict[str, Dict[str, str]] = {}  # module of a helper -> its credential variables
+        self.functions: Dict[str, Dict[str, List[Tuple[int, int]]]] = {}  # module -> the lines of its functions by name, once a tool calls one
         self.extended: Optional[Set[int]] = None
         self.factories: Dict[Tuple[str, str], str] = {}  # function that makes a server -> key of that server
         self.local: Dict[int, Dict[str, Optional[McpServer]]] = {}  # function -> servers in scope; None for one that is passed in
@@ -1588,9 +1617,30 @@ class _Py:
                             out[elt.id] = label or out.get(elt.id) or mod.path
         return out
 
+    def _inner_code(self, mod: PyModule, name: str) -> str:
+        """The code of every function of that name in a module: closures, and methods of any class."""
+        if mod.path not in self.functions:
+            self.functions[mod.path] = {}
+            for node in ast.walk(mod.tree) if mod.tree else ():
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.functions[mod.path].setdefault(node.name, []).append((node.body[0].lineno - 1, node.end_lineno or node.lineno))
+        bodies = sorted(self.functions[mod.path].get(name, []))
+        lines, out, done = mod.code.split("\n") if bodies else [], [], 0
+        for start, end in bodies:
+            out += lines[max(start, done): end]
+            done = max(done, end)
+        return "\n".join(out)
+
     def _helper(self, mod: PyModule, name: str) -> Optional[Tuple[PyModule, str, Dict[str, str]]]:
-        found, fn = self.p.resolve_func(mod, name)
-        return (found, _body_code(found, fn)[0], _cred_vars_from(found.code, _PY_ASSIGNMENT)) if found and fn else None
+        found, fn = self.p.resolve_callable(mod, name)
+        code = _body_code(found, fn)[0] if found and fn else self._inner_code(mod, name.rpartition(".")[2])
+        if not code:
+            return None
+        found = found or mod
+        if found.path not in self.credentials:
+            at = ((local, *self.p.resolve_symbol(found, local)) for local in found.imports)
+            self.credentials[found.path] = _helper_credentials(found.code, _PY_ASSIGNMENT, ((local, m.code, there) for local, m, there in at if m))
+        return found, code, self.credentials[found.path]
 
     def _emit(self, mod: PyModule, fn: ast.AST, anchor: ast.AST, info: Tuple[str, str, str, Optional[McpServer]],
               cred_vars: Dict[str, str], groups: Dict[str, str], at: Optional[PyModule] = None, description: str = "") -> None:
