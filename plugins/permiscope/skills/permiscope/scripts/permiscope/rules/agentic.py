@@ -106,6 +106,10 @@ def _agent_002(ctx: ScanContext) -> Iterator[Finding]:
             continue
         evidence = [f"credential: {c}" for c in creds]
         if t.authz == "resource":
+            if "credential-call-checked-ids" in t.tags:
+                # The rule's remediation for an unavoidable service credential: the acting user's access to the record
+                # is checked, and the credentialed call only takes values from records, not the model's input as is.
+                continue
             confidence = "low"
             evidence.append("the tool also runs an instance-level permission check: " + "; ".join(t.authz_evidence[:1]))
         else:

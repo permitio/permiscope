@@ -11,7 +11,9 @@ import ast
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from functools import lru_cache
+from itertools import accumulate
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import lexer
 from .config import Config
@@ -52,6 +54,7 @@ from .signals import (
     PRIVILEGED_CREDENTIAL,
     SENSITIVE_MODEL,
     BodyAnalysis,
+    _conditions,
     analyze_body,
     name_words,
     summarize_authz,
@@ -168,14 +171,29 @@ _JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _CALLER = (r"_?(?:(?:current|auth|authenticated|logged_?in|session)_?)?(?:user|caller|principal|actor|member|customer|owner|viewer|org|"
            r"organi[sz]ation|tenant|workspace|team|company|account)(?:_?(?:id|uuid))?")
 _CALLER_NAME = re.compile(rf"(?i)^{_CALLER}$")
+# A parameter of the function that makes the tools, such as ``createTools(session)`` or ``buildTools(ctx)``, may hold the
+# caller, but these names also name a database session or a request. Only their caller fields count: ``session.orgId``,
+# ``ctx.user``, never ``session.get(...)``, ``ctx.request.body`` or ``ctx.query``.
+_HOLDS_A_CALLER = re.compile(r"^(?:session|auth|identity|claims|ctx|context)$")
+_DB_SESSION_TYPE = re.compile(r"\b(?:Session|AsyncSession|ClientSession|Connection|Engine|sessionmaker|PrismaClient)\b")
+
+
+def _caller_fields(name: str, code: str) -> List[str]:
+    """``session.orgId`` and ``ctx.user`` in ``code``: the fields of ``name`` that hold the caller, read but never called."""
+    found = re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*[?!]?\.\s*({_CALLER})\b(?!\s*\()", code, re.I)
+    return sorted({f"{name}.{m.group(1)}" for m in found})
 _CALLER_FIELD = re.compile(rf"(?i)\b(?:self|this)\s*\.\s*({_CALLER})\b(?!\s*(?:\(|=(?!=)))")
 # ``user = await get_user()``: nothing the client chose goes in, so what comes back is the caller.
 _CALLER_LOOKUP = re.compile(
     r"(?im)^[ \t{]*(?:(?:const|let|var)\s+)?(\{[^=;\n]*\}|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:await\s+)?[\w$.]*"
     r"(?:user|session|auth|viewer|caller|principal|tenant|org|account)\w*\s*\(\s*(?:req|request|headers\s*\(\s*\)|cookies\s*\(\s*\))?\s*\)")
 _AUTH_MIDDLEWARE_WORDS = {"auth", "authentication", "jwt", "bearer", "oauth", "login", "token"}
+_PY_ASSIGNMENT = re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M)
 _JS_ASSIGNMENT = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*((?:(?!\b(?:const|let|var)\s)[^;]){1,2000}?)(?:;|\n\S)", re.S)
+# A client that an object keeps: `this.stripe = new Stripe(...)`, `private stripe = new Stripe(...)`, `self.client = ...`.
+_FIELD_ASSIGNMENT = re.compile(
+    r"^[ \t]*(?:(?:this|self)\.|(?:(?:private|protected|public|readonly)[ \t]+)+)([A-Za-z_$][\w$]*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +256,136 @@ def _approval_in_config(text: str) -> bool:
     )
 
 
+_SAFE_ROOTS = {"JSON", "Math", "String", "Number", "Boolean", "Date", "crypto", "uuid", "undefined", "null", "true", "false",
+               "None", "True", "False", "os", "settings", "config", "env", "len", "str", "int", "float", "await", "new"}
+# Model inputs that a shared credential can take as they come: they name no record, address, or query.
+_PLAIN_INPUT = re.compile(r"(?i)(?:amount|currency|quantity|reason|notes?|description|comment|memo)(?:_?(?:cents|minor|text))?")
+_CALLED = re.compile(r"(?<![\w$.])(?:(?:this|self)\s*\.\s*)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*\(")
+_CALLED_ON_NEW = re.compile(r"(?<![\w$.])([A-Z][\w$]*)\s*\([^()]*\)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(")  # `new Billing().purge(`, `Billing().purge(`
+_HTTP_CALL = re.compile(r"(?<![\w$.])(?:fetch|(?:axios|got|ky|superagent|requests|httpx)(?:\s*\.\s*[a-z]+)?)\s*\(")
+_CHAIN = r"(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*[?!]?\.\s*[A-Za-z_$][\w$]*)*"
+_COMPARED = re.compile(rf"({_CHAIN})\s*!==?\s*({_CHAIN})")
+
+
+_MAX_CREDENTIAL_CALLS = 50  # in one tool, and the calls of project functions and the checks of one record; more than that are not read
+_Helper = Callable[[Any, str], Optional[Tuple[Any, str, Dict[str, str]]]]  # (file, name of a call) -> its file, code, and credential variables
+
+
+def _credential_uses(code: str, skel: str, cred_vars: Dict[str, str]) -> List[int]:
+    """Where a privileged shared credential is read, or the client that was made with it is named."""
+    names = [var for var, env in cred_vars.items() if PRIVILEGED_CREDENTIAL.search(env)]
+    uses = [m.start() for var in names for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}(?![\w$])", skel)]
+    return uses + [m.start() for m in CREDENTIAL_ENV.finditer(code) if any(g and PRIVILEGED_CREDENTIAL.search(g) for g in m.groups())]
+
+
+def _credential_call_tags(code: str, lang: str, cred_vars: Dict[str, str], identity: Sequence[str], at: Any, helper: _Helper) -> List[str]:
+    """``credential-call-checked-ids`` when the code uses a shared credential only to call its client or to send an HTTP
+    request, and every value these calls take is one the tool can vouch for: a literal, a plain model input (``amount``),
+    the caller's own field, or a field of a record that the code compared with the caller first (``charge.stripeId``).
+    Nothing when there is any other use or value (``s = stripe``, ``input.customerId``, ``...input``, a template), or when
+    a function of the project that the code calls uses such a credential itself."""
+    is_py = lang == "python"
+    skel = lexer.skeleton_py(code) if is_py else lexer.skeleton_js(code)
+    uses = _credential_uses(code, skel, cred_vars)
+    clients = "|".join(map(re.escape, cred_vars)) or "$^"
+    calls = list(re.finditer(rf"(?<![\w$.])(?:{clients})(?:\s*[?!]?\.\s*[\w$]{{1,60}}){{1,7}}\s*\(", skel)) + list(_HTTP_CALL.finditer(skel))
+    if not uses or len(calls) > _MAX_CREDENTIAL_CALLS or len(uses) > _MAX_CREDENTIAL_CALLS:
+        return []
+    checks = _record_checks(code, skel, is_py, identity)
+    spans = []
+    for m in calls:
+        open_idx, close = m.end() - 1, -1
+        while open_idx >= 0:  # and what is called on its result: `client.from("t").delete().eq("id", id)`
+            close = lexer.find_matching(skel, open_idx)
+            records = _records_taken(code[open_idx + 1: close], skel[open_idx + 1: close], is_py, identity) if close > 0 else None
+            if records is None or not all(_still_checked(skel, is_py, record, checks.get(record, []), m.start()) for record in records):
+                return []
+            following = re.compile(r"\s*[?!]?\.\s*[\w$]+\s*\(").match(skel, close + 1)
+            open_idx = following.end() - 1 if following else -1
+        spans.append((m.start(), close))
+    if not all(any(a <= use < b for a, b in spans) for use in uses):
+        return []
+    todo, seen = [(at, skel, 0)], {code}
+    while todo:
+        at, skel, depth = todo.pop()
+        called = {re.sub(r"\s+", "", name) for name in _CALLED.findall(skel)} | {".".join(names) for names in _CALLED_ON_NEW.findall(skel)}
+        if len(called) > _MAX_CREDENTIAL_CALLS:
+            return []
+        for name in called:
+            found = helper(at, name)
+            if found is None or found[1] in seen:
+                continue
+            seen.add(found[1])
+            inner = lexer.skeleton_py(found[1]) if is_py else lexer.skeleton_js(found[1])
+            if _credential_uses(found[1], inner, found[2]):
+                return []
+            if depth < 2:
+                todo.append((found[0], inner, depth + 1))
+    return ["credential-call-checked-ids"]
+
+
+def _records_taken(code: str, args: str, is_py: bool, identity: Sequence[str]) -> Optional[Set[str]]:
+    """The records that the arguments of a call take fields of, when every other value is a literal, plain, or the
+    caller's; None when one is not."""
+    if re.search(r"\.\.\.|=>|\b(?:function|lambda|if)\b|(?<![?])\?(?![.?])|(?:^|[,(\[{])\s*\*", args) or (
+            re.search(r"(?i)\b(?:f|fr|rf)['\"]", code) if is_py else "${" in code):
+        return None
+    args = re.sub(r"(?<![\w$.])[\w$]+\s*" + (r"=(?!=)" if is_py else r":(?!:)"), " ", args)  # `customer=`, `customer:`
+    records: Set[str] = set()
+    for m in re.finditer(rf"({_CHAIN})(\s*\()?", args):
+        names = re.split(r"\s*[?!]?\.\s*", m.group(1))
+        if names[0] in _SAFE_ROOTS or names[:2] == ["process", "env"]:
+            continue
+        names = names[:-1] if m.group(2) else names  # `charge.stripeId.toString()`
+        if names and (_PLAIN_INPUT.fullmatch(names[-1]) or _is_the_caller(names, identity)):
+            continue
+        if len(names) < 2:
+            return None
+        records.add(names[0])
+    return records
+
+
+def _is_the_caller(names: Sequence[str], identity: Sequence[str]) -> bool:
+    """Whether a chain reads the caller: ``user.id``, ``session.orgId``, never ``ctx.request.body.userId``."""
+    for known in [*(one.split(".") for one in identity), ["self"], ["this"]]:
+        if list(names[: len(known)]) == known and (_CALLER_NAME.match(known[-1]) or _CALLER_NAME.match("".join(names[len(known): len(known) + 1]))):
+            return True
+    return False
+
+
+def _record_checks(code: str, skel: str, is_py: bool, identity: Sequence[str]) -> Dict[str, List[Tuple[int, int]]]:
+    """Where the code leaves, whatever else holds, when a field of a record is not the caller's: record -> (start, end)."""
+    out: Dict[str, List[Tuple[int, int]]] = {}
+    for start, end, then, then_end in _conditions(code, skel, is_py):
+        outcome = skel[then:then_end]
+        if re.search(r"&&|\band\b", skel[start:end]) or not re.search(r"\b(?:throw|raise|return)\b", outcome) or re.search(
+                r"\b(?:if|for|while|switch)\b", outcome) or re.search(r"\belse\s+if\s*\($|\belif$", skel[max(0, start - 40):start]):
+            continue
+        then_end += skel.startswith("}", then_end)
+        for m in _COMPARED.finditer(skel, start, end):
+            a, b = (re.split(r"\s*[?!]?\.\s*", side) for side in m.groups())
+            for record, caller in ((a, b), (b, a)):
+                if len(record) > 1 and _is_the_caller(caller, identity):
+                    out.setdefault(record[0], []).append((start, then_end))
+    return out
+
+
+def _still_checked(skel: str, is_py: bool, record: str, checks: Sequence[Tuple[int, int]], at: int) -> bool:
+    """Whether one of the checks of a record covers the code at ``at``: not in a branch that ended, nor of an older value."""
+    for start, then_end in checks[:_MAX_CREDENTIAL_CALLS]:
+        between = skel[then_end:at]
+        indent = len(re.compile(r"[ \t]*").match(skel, skel.rfind("\n", 0, start) + 1).group())  # type: ignore[union-attr]
+        left = re.search(rf"^[ \t]{{0,{indent - 1}}}\S", between, re.M) if is_py and indent else not is_py and _closes(between)
+        if then_end <= at and not left and not re.search(rf"(?<![\w$.]){re.escape(record)}(?:\s*\.\s*[\w$]+)*\s*=(?![=>])", between):
+            return True
+    return False
+
+
+def _closes(skel: str) -> bool:
+    """Whether a piece of code closes a block that it did not open."""
+    return min(accumulate((1 if ch == "{" else -1 for ch in re.findall(r"[{}]", skel)), initial=0)) < 0
+
+
 def _tags(body: BodyAnalysis, name: str, code: str, caps: Sequence[str]) -> List[str]:
     tags: Set[str] = set()
     if any(op.op in ("create", "update", "delete") for op in body.data_ops) or {"destructive", "payments"} & set(caps):
@@ -261,13 +409,28 @@ def _annotation_tags(config_text: str) -> List[str]:
     return ["declared-additive"] if _NOT_DESTRUCTIVE.search(config_text) else []
 
 
+@lru_cache(maxsize=64)
 def _cred_vars_from(code: str, assign: re.Pattern) -> Dict[str, str]:
     out: Dict[str, str] = {}
-    for m in assign.finditer(code):
+    for m in assign.finditer(code) if CREDENTIAL_ENV.search(code) else ():
         names = [next((g for g in mm.groups() if g), "") for mm in CREDENTIAL_ENV.finditer(m.group(2))]
         names = [n for n in names if n and CREDENTIAL_NAME.search(n)]
         if names:
             out[m.group(1)] = next((n for n in names if PRIVILEGED_CREDENTIAL.search(n)), names[0])
+    return out
+
+
+def _helper_credentials(code: str, assign: re.Pattern, imports: Iterable[Tuple[str, str, Optional[str]]]) -> Dict[str, str]:
+    """The credential variables of a helper's file, also those that its objects keep (``this.stripe``) and those that it
+    ``imports``: (name, code of the file it is from, name there, if not the file itself). A database client that it
+    imports is the app's own, not a shared account."""
+    fields = _cred_vars_from(code, _FIELD_ASSIGNMENT)
+    out = {**_cred_vars_from(code, assign), **{f"{this}.{name}": env for name, env in fields.items() for this in ("this", "self")}}
+    for name, origin, there in imports:
+        held = {var: env for var, env in _cred_vars_from(origin, assign).items() if not re.search(r"DATABASE|DB_", env)}
+        env = held.get(there) if there else next((env for env in held.values() if PRIVILEGED_CREDENTIAL.search(env)), None)
+        if env:
+            out.setdefault(name, env)
     return out
 
 
@@ -319,6 +482,7 @@ class _Js:
         self.unread: List[str] = []
         self.functions: Dict[str, List[Func]] = {}  # every function of a file, once a tool in it needs them
         self.tool_classes: Dict[Tuple[str, str], str] = {}  # (file, name) of an imported tool class -> framework
+        self.credentials: Dict[str, Dict[str, str]] = {}  # file of a helper -> its credential variables
         self.b = _Builder(self.p)
         self.config = config
         self.result = result
@@ -483,7 +647,7 @@ class _Js:
                 self._class_tools(f)
 
     def file_tools(self, path: str, f: JsFile) -> None:
-        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT)
         self._mcp_tools(f, cred_vars)
         self._agent_tools(f, cred_vars)
         for m in PERMISSION_MODE.finditer(f.code):
@@ -711,7 +875,7 @@ class _Js:
         return framework, next((fn for fn in methods if fn is not None), inherited)
 
     def _class_tools(self, f: JsFile) -> None:
-        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT) if CREDENTIAL_ENV.search(f.code) else {}
+        cred_vars = _cred_vars_from(f.code, _JS_ASSIGNMENT)
         for m in _JS_CLASS.finditer(f.skel):
             framework, fn = self._tool_class(f, m.group(2))
             close = lexer.find_matching(f.skel, m.end() - 1) if framework else -1
@@ -749,14 +913,21 @@ class _Js:
                 a, b = inner.body_start - outer.body_start, inner.body_end - outer.body_start
                 if 0 < a < b <= len(own):
                     own = own[:a] + re.sub(r"[^\n]", " ", own[a:b]) + own[b:]
-            from_client = bool(_REQUEST_PARAMS & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
+            # `ctx` is the request in a handler, which the route and export checks find. Either way only its identity
+            # fields (`ctx.user`, `ctx.orgId`) can be the caller, never `ctx.request.body.userId`.
+            from_client = bool((_REQUEST_PARAMS - {"ctx"}) & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
                                or _JS_ROUTE_CALL.search(f.skel[max(0, outer.start - 300): outer.start])
                                or _JS_SERVER_ACTION.match(f.code) or _JS_SERVER_ACTION.match(own))
-            callers = [] if from_client else [n for n in outer.params if _CALLER_NAME.match(n)]
+            # Next to `ctx`, the other parameters are what the client sent (a Convex action's args, a resolver's
+            # arguments); only `ctx`'s own identity fields are the caller.
+            callers = [] if from_client or "ctx" in outer.params else [n for n in outer.params if _CALLER_NAME.match(n)]
+            if not from_client:
+                text = f.code[outer.body_start: outer.body_end]
+                callers += [field for n in outer.params if _HOLDS_A_CALLER.match(n) for field in _caller_fields(n, text)]
             body = analyze_body(own, "javascript", id_params=[n for n in outer.params if n not in callers], identity_vars=callers,
                                 line_offset=0, config=self.config)
             looked_up = {n for m in _CALLER_LOOKUP.finditer(own) for n in _JS_NAME.findall(m.group(1)) if _CALLER_NAME.match(n)}
-            out += sorted((body.identity_names | looked_up) - hidden)
+            out += sorted((body.identity_names | looked_up | {c for c in callers if "." in c}) - hidden)
             hidden |= set(outer.params) | _declared_js(own)
         return out
 
@@ -820,6 +991,17 @@ class _Js:
             return min(enclosing, key=lambda fn: fn.body_end - fn.body_start).name
         return f.path
 
+    def _helper(self, f: JsFile, name: str) -> Optional[Tuple[JsFile, str, Dict[str, str]]]:
+        fn = self.p.resolve_func(f, name)
+        if fn is None:
+            return None
+        g = self.p.files[fn.file]
+        if g.path not in self.credentials:
+            found = ((local, self.p.imported(g, local)) for local in g.imports)
+            self.credentials[g.path] = _helper_credentials(
+                g.code, _JS_ASSIGNMENT, ((local, at[0].code, at[1] if at[1] != "*" else None) for local, at in found if at))
+        return g, g.code[fn.body_start: fn.body_end], self.credentials[g.path]
+
     def _emit(self, f: JsFile, fn: Optional[Func], *, kind: str, framework: str, name: str, line: int,
               inputs: Sequence[str], ctx_params: Sequence[str], cred_vars: Dict[str, str], config_text: str,
               server: Optional[McpServer], group: Optional[str], file_approval: bool, at: Optional[JsFile] = None) -> None:
@@ -839,7 +1021,8 @@ class _Js:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=path, line=line,
             end_line=fn.end_line if fn and fn.file == path and fn.end_line >= line else line, handler=fn.name if fn else None, authn=authn,
             authn_evidence=authn_ev, authz=authz, authz_evidence=_dedupe(authz_ev), id_params=ids,
-            data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text), capabilities=caps,
+            data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text)
+            + _credential_call_tags(code, "javascript", cred_vars, identity, f, self._helper), capabilities=caps,
             approval=body.approval or _approval_in_config(config_text) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))
@@ -928,6 +1111,8 @@ class _Py:
         self.calls: Dict[Tuple[str, str], Tuple[PyModule, ast.Call]] = {}
         self.unread: List[str] = []
         self.parents: Dict[int, Dict[int, ast.AST]] = {}  # module -> its syntax tree, upwards
+        self.credentials: Dict[str, Dict[str, str]] = {}  # module of a helper -> its credential variables
+        self.functions: Dict[str, Dict[str, List[Tuple[int, int]]]] = {}  # module -> the lines of its functions by name, once a tool calls one
         self.extended: Optional[Set[int]] = None
         self.factories: Dict[Tuple[str, str], str] = {}  # function that makes a server -> key of that server
         self.local: Dict[int, Dict[str, Optional[McpServer]]] = {}  # function -> servers in scope; None for one that is passed in
@@ -1280,7 +1465,7 @@ class _Py:
             self.result.permission_modes.append(Location(path=path, line=ln, snippet=mod.line_text(ln).strip()[:200]))
         if mod.tree is None:
             return
-        cred_vars = _cred_vars_from(mod.code, re.compile(r"^([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*(.+)$", re.M))
+        cred_vars = _cred_vars_from(mod.code, _PY_ASSIGNMENT)
         groups = self._groups(mod)
         decorators = {id(d) for n in ast.walk(mod.tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for d in n.decorator_list}
         for node in ast.walk(mod.tree):
@@ -1364,15 +1549,19 @@ class _Py:
             if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 params = _parameters(outer)
                 names = {a.arg for a, _ in params}
-                from_client = bool(_REQUEST_PARAMS & names) or any(
+                from_client = bool((_REQUEST_PARAMS - {"ctx"}) & names) or any(
                     "." in _call_name(d) and _call_name(d).split(".")[-1] in _PY_ROUTE_DECORATORS for d in outer.decorator_list)
                 callers = [a.arg for a, default in params if _CALLER_NAME.match(a.arg)
-                           and (not from_client or _declared_deps(self.p, mod, a, default))]
+                           and (not from_client and "ctx" not in names or _declared_deps(self.p, mod, a, default))]
                 own = _own_code(mod, outer)
+                if not from_client:
+                    text = ast.get_source_segment(mod.code, outer) or own
+                    callers += [field for a, _ in params if _HOLDS_A_CALLER.match(a.arg) and not _DB_SESSION_TYPE.search(
+                        ast.unparse(a.annotation) if a.annotation is not None else "") for field in _caller_fields(a.arg, text)]
                 body = analyze_body(own, "python", id_params=sorted(names - set(callers)), identity_vars=callers, line_offset=0,
                                     config=self.config)
                 looked_up = {m.group(1) for m in _CALLER_LOOKUP.finditer(own) if _CALLER_NAME.match(m.group(1))}
-                out += sorted((body.identity_names | looked_up) - hidden)
+                out += sorted((body.identity_names | looked_up | {c for c in callers if "." in c}) - hidden)
                 hidden |= names | _bound_names(outer)
             outer = parents.get(id(outer))
         return out
@@ -1428,6 +1617,31 @@ class _Py:
                             out[elt.id] = label or out.get(elt.id) or mod.path
         return out
 
+    def _inner_code(self, mod: PyModule, name: str) -> str:
+        """The code of every function of that name in a module: closures, and methods of any class."""
+        if mod.path not in self.functions:
+            self.functions[mod.path] = {}
+            for node in ast.walk(mod.tree) if mod.tree else ():
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.functions[mod.path].setdefault(node.name, []).append((node.body[0].lineno - 1, node.end_lineno or node.lineno))
+        bodies = sorted(self.functions[mod.path].get(name, []))
+        lines, out, done = mod.code.split("\n") if bodies else [], [], 0
+        for start, end in bodies:
+            out += lines[max(start, done): end]
+            done = max(done, end)
+        return "\n".join(out)
+
+    def _helper(self, mod: PyModule, name: str) -> Optional[Tuple[PyModule, str, Dict[str, str]]]:
+        found, fn = self.p.resolve_callable(mod, name)
+        code = _body_code(found, fn)[0] if found and fn else self._inner_code(mod, name.rpartition(".")[2])
+        if not code:
+            return None
+        found = found or mod
+        if found.path not in self.credentials:
+            at = ((local, *self.p.resolve_symbol(found, local)) for local in found.imports)
+            self.credentials[found.path] = _helper_credentials(found.code, _PY_ASSIGNMENT, ((local, m.code, there) for local, m, there in at if m))
+        return found, code, self.credentials[found.path]
+
     def _emit(self, mod: PyModule, fn: ast.AST, anchor: ast.AST, info: Tuple[str, str, str, Optional[McpServer]],
               cred_vars: Dict[str, str], groups: Dict[str, str], at: Optional[PyModule] = None, description: str = "") -> None:
         """Emit a tool. ``mod`` holds its handler; ``at`` is the module of its class, when that is another one."""
@@ -1467,7 +1681,8 @@ class _Py:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=at.path,
             line=anchor.lineno, end_line=(getattr(fn, "end_lineno", None) if at is mod else None) or anchor.lineno,
             handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
-            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src),
+            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src)
+            + _credential_call_tags(code, "python", cred_vars, identity, mod, self._helper),
             capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))

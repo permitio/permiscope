@@ -934,16 +934,21 @@ class _PyBuilder:
         def about_caller(text: str) -> bool:
             return bool(callers & set(re.findall(r"[A-Za-z_]\w*", text)) or IDENTITY_TOKEN.search(text))
 
-        given_request, given_record = [], []
+        given_request, given_record, given_caller = [], [], []
         for name, line, args in body.calls:
             toks = set(re.findall(r"[A-Za-z_]\w*", args))
             if toks & req_like or "request" in toks:
                 given_request.append((name, line, args, True))
             elif toks & body.fetched_names:
                 given_record.append((name, line, args, False))
+            elif about_caller(args) and classify_name(name) != "none":  # `require_admin(user)`: a gate given only the caller
+                given_caller.append((name, line, args, False))
         given_record.sort(key=lambda call: not about_caller(call[2]))  # `ensure_owner(order, user)` before `serialize(order)`
         followed = {True: 0, False: 0}
-        for name, line, args, from_request in given_request + given_record:
+        only_caller = {id(call) for call in given_caller}
+        writes = [op.line for op in body.data_ops if op.op in _WRITES] + _write_calls(fn)  # lines of this function
+        for call in given_request + given_record + given_caller:
+            name, line, args, from_request = call
             if followed[from_request] >= 6:
                 continue
             fmod, target = self.p.resolve_func(mod, name)
@@ -969,14 +974,26 @@ class _PyBuilder:
                 elif atoks & body.fetched_names:
                     records.append(pname)
             scode, soff = _body_code(fmod, target)
+            if id(call) in only_caller and len(scode) > _MAX_GATE:
+                writes.append(line)  # it may write, so no later gate counts
+                continue
             unread = not _result_decides(fn, name, line)
             sub = analyze_body(scode, "python", id_params=sub_ids, identity_vars=sub_ident, line_offset=soff, config=self.config,
                                request_vars=records, helper=True, result_unread=unread)
             if unread and not _ENDS_REQUEST.search(scode):
                 for hit in sub.roles + sub.ownership + sub.permissions:
                     hit.enforced = hit.enforced and not re.match(r"(?:el)?if\b|return\b", hit.text)
+            written = any(op.op in _WRITES for op in sub.data_ops) or bool(_write_calls(target))
             if not from_request:  # the handler loaded the record itself; what the helper does with it is judged there
                 sub.data_ops = []
+            if id(call) in only_caller:
+                # A gate given only the caller can't be about the handler's record, and its roles count only when it
+                # refuses by itself, or the handler refuses on its answer, before anything is written.
+                sub.ownership = []
+                if not _gate_guards(fn, target, name, line, min([*writes, fn.end_lineno])):  # type: ignore[attr-defined]
+                    sub.roles, sub.permissions = [], []
+            if written:
+                writes.append(line)
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles:
                 via.append(f"via {getattr(target, 'name', name)} ({fmod.path}:{target.lineno})")
                 if fmod.path != mod.path:
@@ -1043,8 +1060,127 @@ class _PyBuilder:
         )
 
 
+_MAX_GATE = 10_000  # characters in a helper that is given only the caller; a longer one is not read as a gate
 _ENDS_REQUEST = re.compile(r"\braise\b|\babort\s*\(|\bassert\b")
 _ONLY_SHOWS = re.compile(r"(?i)^(?:print|pprint|str|repr|jsonify|dumps)$|^(?:\w*log\w*|logging|sentry_sdk|metrics|span)\.")
+
+
+def _calls_at(fn: ast.AST, callee: str, line: int) -> List[ast.Call]:
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.lineno == line and _call_name(n) == callee]
+
+
+_ROLE_WORDS = re.compile(r"(?i)\b\w*(?:role|admin|staff|superuser|owner|permission|perm|scope|privilege)\w*\b")
+# What says that someone has a role: `user.is_staff`, `has_role(user, "admin")`. `user.role` alone says only that there is one.
+_HAS_ROLE = re.compile(
+    r"(?i)\b(?:is|has|can|check)_?\w*(?:role|admin|staff|superuser|owner|permission|perm|scope|privilege)\w*|\b(?:admin|superuser|staff)\b")
+_WRITES = ("create", "update", "delete", "raw")
+# Writes that `body.data_ops` doesn't list: `db.payouts.insert(...)`, SQLAlchemy's `db.add(row)`, `db.delete(row)`, `db.commit()`,
+# and a request that sends something: `requests.post(...)`.
+_WRITE_CALL = re.compile(r"\.(?:insert\w*|add(?:_all)?|delete\w*|save|commit|flush|create\w*|bulk_\w+|upsert\w*|post|put|patch)$")
+_ANSWER_CALL = re.compile(r"(?:^|\.)(?:\w*Response\w*|jsonify|make_response|redirect|render\w*|abort|url_for)$")
+
+
+def _write_calls(fn: ast.AST) -> List[int]:
+    """Lines of the calls in the body of a function that write, by their names; its decorator ``@app.post(...)`` does not."""
+    body = ast.Module(body=fn.body, type_ignores=[])  # type: ignore[attr-defined]
+    return [n.lineno for n in ast.walk(body) if isinstance(n, ast.Call) and _WRITE_CALL.search(_call_name(n))]
+
+
+def _refuses(stmts: Sequence[ast.stmt], by_value: bool = False) -> bool:
+    """Whether a branch raises or aborts at its own level or, ``by_value``, returns a constant or a response."""
+    return any(isinstance(b, ast.Raise)
+               or isinstance(b, ast.Expr) and isinstance(b.value, ast.Call) and _call_name(b.value).split(".")[-1] == "abort"
+               or by_value and isinstance(b, ast.Return) and all(
+                   _ANSWER_CALL.search(_call_name(n)) for n in ast.walk(b) if isinstance(n, ast.Call)) for b in stmts)
+
+
+def _without_role(test: ast.AST, outcome: bool) -> bool:
+    """Whether a test comes to ``outcome`` for everyone who lacks a role: True for ``user.role != "admin"`` and
+    ``not user.is_staff``, False for ``user.role == "admin"``. A test for no role at all, for a role that is kept out
+    (``user.role == "banned"``), or for something else as well (``STRICT and ...``) is neither, and so is one that is
+    nested too deep to read."""
+    while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        test, outcome = test.operand, not outcome
+    if isinstance(test, ast.BoolOp):
+        return (any if isinstance(test.op, ast.Or) == outcome else all)(_without_role(v, outcome) for v in test.values)
+    try:
+        text = ast.unparse(test)
+    except RecursionError:
+        return False
+    if isinstance(test, ast.Compare):
+        return (len(test.ops) == 1 and isinstance(test.ops[0], (ast.NotEq, ast.NotIn) if outcome else (ast.Eq, ast.In))
+                and bool(_ROLE_WORDS.search(text)) and not re.search(r"\b(?:None|True|False)\b|''", text))
+    return not outcome and bool(_HAS_ROLE.search(text))
+
+
+def _refuses_on_role(target: ast.AST) -> bool:
+    """Whether a helper raises for everyone who lacks a role, whatever else holds: ``if user.role != "admin": raise ...``
+    or ``assert user.is_staff`` among its own statements, with nothing before it that returns, except to who has a role."""
+    for n in target.body:  # type: ignore[attr-defined]
+        while isinstance(n, ast.If):
+            if _without_role(n.test, True) and _refuses(n.body) or _without_role(n.test, False) and _refuses(n.orelse):
+                return True
+            if not (_refuses(n.body) and len(n.orelse) == 1):
+                break
+            n = n.orelse[0]  # `if not user: raise ... elif user.role != "admin": raise ...`
+        if isinstance(n, ast.Assert) and _without_role(n.test, False):
+            return True
+        if any(isinstance(inner, ast.Return) for inner in ast.walk(n)) and not (isinstance(n, ast.If) and _without_role(n.test, False)):
+            return False
+    return False
+
+
+def _gate_guards(fn: ast.AST, target: ast.AST, callee: str, line: int, first_write: int) -> bool:
+    """Whether a helper that is given only the caller stops the handler before it writes: it raises for whoever lacks a
+    role, or the handler refuses on its answer (``if not is_admin(user): raise ...``, or ``assert`` on it), while
+    ``if is_admin(user): return ...`` sends the others on to the work. The call, and the test of its answer, have to run
+    whatever the request says."""
+    parents = {id(child): node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+    calls = _calls_at(fn, callee, line)
+    ids = {id(call) for call in calls}
+    names = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and (
+             id(n.value) in ids or isinstance(n.value, ast.Await) and id(n.value.value) in ids) for t in n.targets if isinstance(t, ast.Name)}
+
+    def about(test: ast.AST) -> bool:
+        return any(id(n) in ids or isinstance(n, ast.Name) and n.id in names for n in ast.walk(test))
+
+    def negated(test: ast.AST) -> bool:
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return about(test.operand) and not isinstance(test.operand, ast.BoolOp)
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and about(test):
+            other = test.comparators[0]
+            false = isinstance(other, ast.Constant) and other.value in (False, None)
+            return isinstance(test.ops[0], (ast.Is, ast.Eq)) and false or isinstance(test.ops[0], (ast.IsNot, ast.NotEq)) and not false
+        return isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and any(negated(v) for v in test.values)
+
+    def always_runs(child: ast.AST) -> bool:
+        if child.lineno > first_write:  # type: ignore[attr-defined]
+            return False
+        while child is not fn:
+            node = parents[id(child)]
+            if isinstance(node, (ast.If, ast.Assert)):
+                runs = child is node.test
+            elif isinstance(node, ast.BoolOp):
+                runs = child is node.values[0]
+            elif isinstance(node, ast.Try):
+                runs = child in node.body and all(_refuses(h.body, by_value=True) for h in node.handlers)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                runs = not any(isinstance(item.context_expr, ast.Call) and _call_name(item.context_expr).split(".")[-1] == "suppress"
+                               for item in node.items)
+            else:
+                runs = node is fn or isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Await, ast.UnaryOp,
+                                                       ast.Compare, ast.Subscript, ast.Attribute))
+            if not runs:
+                return False
+            child = node
+        return True
+
+    if not calls or not all(always_runs(call) and (
+            not isinstance(target, ast.AsyncFunctionDef) or isinstance(parents.get(id(call)), ast.Await)) for call in calls):
+        return False
+    return _refuses_on_role(target) or any(
+        (isinstance(n, ast.Assert) and negated(ast.UnaryOp(ast.Not(), n.test))
+         or isinstance(n, ast.If) and negated(n.test) and _refuses(n.body, by_value=True)) and always_runs(n) for n in ast.walk(fn))
 
 
 def _result_decides(fn: ast.AST, callee: str, line: int) -> bool:

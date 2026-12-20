@@ -21,6 +21,19 @@ from .common import (
 
 _SKIP_TAGS = {"webhook", "public-intent", "auth-flow"}
 _FUNCTION_LEVEL = ("role", "permission")
+_IN_MIDDLEWARE = "in middleware (optimistic"
+
+
+def _role_in_middleware_only(ep: Entrypoint) -> List[str]:
+    """The middleware role checks, when they are the only role evidence. One middleware line covers a whole tree of
+    routes, so it is no reason to trust an object-level route, and the handler never sees it."""
+    own = [e for e in ep.authz_evidence if not e.startswith("via ")]
+    found = [e for e in own if _IN_MIDDLEWARE in e]
+    return found if ep.authz == "role" and found and len(found) == len(own) else []
+
+
+def _function_level(ep: Entrypoint) -> bool:
+    return ep.authz in _FUNCTION_LEVEL and not _role_in_middleware_only(ep)
 
 
 def _meta(n: int, title: str, kind: str, severity: str, topics: str, standards: str, summary: str,
@@ -226,7 +239,7 @@ def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
     groups: Dict[Tuple[str, int], List[Tuple[Entrypoint, DataOp]]] = {}
     for ep in request_entrypoints(ctx):
         tags = set(ep.tags)
-        if tags & _SKIP_TAGS or ("admin" in tags and ep.authz in _FUNCTION_LEVEL):
+        if tags & _SKIP_TAGS or ("admin" in tags and _function_level(ep)):
             continue
         for op in ep.data_ops:
             op_file = op.file or ep.file
@@ -247,7 +260,7 @@ def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
         authz = {e.authz for e in eps}
         evidence = [_op_evidence(ops[0])]
         assumptions = []
-        if authz & set(_FUNCTION_LEVEL):
+        if any(_function_level(e) for e in eps):
             confidence = "low"
             evidence.append("function-level check present, not instance-level: " + "; ".join(ep.authz_evidence[:2]))
         elif "unknown" in authz:
@@ -300,7 +313,7 @@ def _authz_002(ctx: ScanContext) -> Iterator[Finding]:
         tags = set(ep.tags)
         if ep.method not in ("GET", "ANY", "QUERY") and ep.kind != "server-action":
             continue
-        if tags & _SKIP_TAGS or ep.authz in ("resource", "scoped-query") or ("admin" in tags and ep.authz in _FUNCTION_LEVEL):
+        if tags & _SKIP_TAGS or ep.authz in ("resource", "scoped-query") or ("admin" in tags and _function_level(ep)):
             continue
         for op in ep.data_ops:
             if (op.op != "list" or op.scoped or op.guarded or op.tenant_from_request
@@ -317,7 +330,7 @@ def _authz_002(ctx: ScanContext) -> Iterator[Finding]:
                 M002, op.file or ep.file, op.line,
                 f"`{ep.id}` lists `{op.model}` records without filtering by the caller's tenant or ownership, so every "
                 "caller sees every record across all tenants.",
-                confidence="low" if rls else ("high" if ep.authz == "none" else "low" if ep.authz in _FUNCTION_LEVEL else "medium"),
+                confidence="low" if rls else ("high" if ep.authz == "none" else "low" if _function_level(ep) else "medium"),
                 evidence=[_op_evidence(op)], assumptions=assumptions, entrypoint=ep.id,
             )
 
@@ -1477,7 +1490,20 @@ def _authz_012(ctx: ScanContext) -> Iterator[Finding]:
     for ep in request_entrypoints(ctx):
         if "next-middleware (optimistic)" not in ep.authn_evidence or set(ep.tags) & _SKIP_TAGS:
             continue
-        if _HANDLER_SESSION.search(ctx.entrypoint_code(ep)) or is_stub_handler(ctx, ep):
+        if is_stub_handler(ctx, ep):
+            continue
+        if _HANDLER_SESSION.search(ctx.entrypoint_code(ep)):
+            role_in_middleware = _role_in_middleware_only(ep)
+            if role_in_middleware:
+                where = re.match(r"([^\s:]+):\d+:", role_in_middleware[0])
+                yield ctx.finding(
+                    M012, ep.file, ep.line,
+                    f"`{ep.id}` checks the session in the handler, but the role it needs is checked only in "
+                    f"`{where.group(1) if where else 'middleware'}`. Middleware is an optimistic check that has been bypassed "
+                    "before (CVE-2025-29927) and is easy to misconfigure with matchers, so check the role in the handler too.",
+                    confidence="medium", evidence=role_in_middleware[:1], entrypoint=ep.id,
+                    assumptions=["Assumes the middleware's conditions were read correctly for this path."],
+                )
             continue
         yield ctx.finding(
             M012, ep.file, ep.line,

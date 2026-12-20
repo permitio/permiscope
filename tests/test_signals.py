@@ -940,5 +940,63 @@ class OtherTokens(unittest.TestCase):
                 self.assertEqual("enforced", classify_names([name], Config())[0])
 
 
+
+
+class ChatRolesAreNotRoleChecks(unittest.TestCase):
+    """A chat message's `role` is not who the caller is."""
+
+    def test_chat_role(self):
+        body = py('''
+            def still_asking(user, last_msg, reply_id):
+                if last_msg.role != "assistant" or last_msg.id != reply_id:
+                    raise HTTPException(status_code=409)
+        ''')
+        self.assertEqual([], body.roles)
+
+    def test_user_role(self):
+        body = py('''
+            def admin_only(user):
+                if user.role != "admin":
+                    raise HTTPException(status_code=403)
+        ''')
+        self.assertEqual(1, len(body.roles))
+
+    def test_user_roles_named_like_chat_roles(self):
+        """`developer` and `system` are also user roles: a test on the caller still counts."""
+        cases = [
+            (js, 'async function GET() { const session = await auth(); '
+                 'if (session.user.role !== "developer") return new Response(null, { status: 403 }); }', 1),
+            (js, 'async function GET() { const session = await auth(); '
+                 'if (session.user.role !== "admin" && session.user.role !== "system") return new Response(null, { status: 403 }); }', 2),
+            (py, 'def f(user):\n    if user.role != "developer":\n        raise HTTPException(status_code=403)\n', 1),
+            (py, 'def f(user):\n    if user.role != "admin" and user.role != "system":\n        raise HTTPException(status_code=403)\n', 2),
+        ]
+        for parse, code, count in cases:
+            with self.subTest(code=code):
+                self.assertEqual(count, len(parse(code).roles))
+
+    def test_users_under_other_names(self):
+        """"system" and "developer" are chat roles only on something that looks like a message."""
+        for parse, code, count in (
+                (js, 'async function GET() { const dbUser = await prisma.user.findUnique({ where: { id: session.user.id } }); '
+                     'if (dbUser.role !== "developer") return new Response("no", { status: 403 }); }', 1),
+                (py, 'def f(db_user):\n    if db_user.role != "system":\n        raise HTTPException(status_code=403)\n', 1),
+                (js, 'function f(lastMessage) { if (lastMessage.role === "developer") return 1; }', 0),
+                (js, 'function f(employee) { if (employee.role === "assistant") return 1; }', 0)):
+            with self.subTest(code=code):
+                self.assertEqual(count, len(parse(code).roles))
+
+    def test_only_the_matched_comparison_counts(self):
+        """A chat role later on the line does not hide a check on the caller before it."""
+        body = py('''
+            def f(user, last_msg):
+                if user.role != "admin" or last_msg.role == "tool":
+                    raise HTTPException(status_code=403)
+        ''')
+        self.assertEqual(1, len(body.roles))
+        body = js("function f(messages) { for (const m of messages) { if (m.role === 'system' || 'assistant' === m.role) continue; } }")
+        self.assertEqual([], body.roles)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import pathlib
 import shutil
+import sys
 import textwrap
 import unittest
 
@@ -1513,10 +1514,6 @@ class JavaScriptHelperAnswers(unittest.TestCase):
         self.assertEqual(0, self.found("  if (!owns(order, req.user.id)) return res.status(403).end();", block))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RecordsOpenedByAStoredSecret(unittest.TestCase):
     """A pipeline's webhook: the caller sends the secret whose hash the pipeline row stores, and nothing else."""
 
@@ -1589,3 +1586,564 @@ class ServiceRoutesUnderAdmin(unittest.TestCase):
         self.assertEqual([], hits(scan_files(route("")), "PSC-AUTHZ-003"))
         user = "const session = await getSession(); if (!session) return new Response('no', { status: 401 });"
         self.assertEqual(1, len(hits(scan_files(route(user)), "PSC-AUTHZ-003")), "a signed-in user still needs a role")
+
+
+class GateAnswersThatAreDropped(unittest.TestCase):
+    """An admin gate that returns its refusal is no check when the handler drops the answer."""
+
+    GUARDS = """
+import { NextResponse } from "next/server";
+export async function adminGate(session) {
+  if (session.user.role !== "admin") {
+    return { ok: false, response: NextResponse.json({ error: "forbidden" }, { status: 403 }) };
+  }
+  return { ok: true };
+}
+export async function requireAdmin(session) {
+  if (session.user.role !== "admin") throw new Error("forbidden");
+}
+"""
+
+    def payouts(self, gate, guards=None, write="await db.payout.create({ data: { amount: body.amount } })"):
+        route = ('import { auth } from "@/auth";\nimport { adminGate, requireAdmin } from "@/lib/guards";\nimport { db } from "@/db";\n'
+                 "export async function POST(req: Request) {\n  const session = await auth();\n"
+                 '  if (!session) return new Response(null, { status: 401 });\n' + gate +
+                 f"\n  const body = await req.json();\n  return Response.json({write});\n}}\n")
+        return hits(scan_files({"lib/guards.ts": guards or self.GUARDS, "app/api/admin/payouts/route.ts": route,
+                                "package.json": '{"dependencies": {"next": "15.2.4"}}'}), "PSC-AUTHZ-003")
+
+    def test_the_answer_is_dropped(self):
+        for gate in ("  const gate = await adminGate(session);", "  await adminGate(session);"):
+            with self.subTest(gate=gate):
+                self.assertEqual(1, len(self.payouts(gate)))
+
+    def test_the_answer_is_used_or_the_gate_throws(self):
+        for gate in ("  const gate = await adminGate(session);\n  if (!gate.ok) return gate.response;",
+                     "  await requireAdmin(session);"):
+            with self.subTest(gate=gate):
+                self.assertEqual([], self.payouts(gate))
+
+    def test_helpers_that_refuse(self):
+        helper = "export async function adminGate(session) {\n  %s\n}\n"
+        for body in ('if (session.user.role !== "admin") throwForbidden();',
+                     'if (session.user.role !== "admin") handleForbidden();',
+                     'if (session.user.role === "admin") return;\n  throwForbidden();',
+                     'if (session.user.role === "admin") return;\n  return Promise.reject(new Error("x"));',
+                     'if (session.user.role !== "admin") return Promise.reject(new Error("forbidden"));',
+                     'if (session.user.role === "admin") return;\n  console.warn("denied");\n  throw new Error("x");',
+                     'for (const r of session.user.roles) { if (r.role === "admin") return; }\n  throw new Error("x");'):
+            with self.subTest(body=body):
+                self.assertEqual([], self.payouts("  await adminGate(session);", helper % body))
+
+    def test_the_answer_of_a_gate_that_finds_the_caller(self):
+        """Any use of the answer counts: what the handler does with it can't be told."""
+        guards = ('import { auth } from "@/auth";\nexport async function adminGate() {\n  const session = await auth();\n'
+                  '  if (!session) throw new Error("unauthorized");\n'
+                  '  if (session.user.role !== "admin") return { ok: false, status: 403 };\n  return { ok: true };\n}\n')
+        gate = "  const gate = await adminGate();"
+        create = "await db.payout.create({ data: { amount: body.amount } })"
+        for used, write in (("\n  assert(gate.ok);", create), ("\n  enforceGate(gate);", create), ("", f"gate.ok ? {create} : null"),
+                            ("\n  switch (gate.ok) { case false: return new Response(null, { status: 403 }); }", create)):
+            with self.subTest(used=used, write=write):
+                self.assertEqual([], self.payouts(gate + used, guards, write))
+        self.assertEqual(1, len(self.payouts(gate, guards)))
+        self.assertEqual(1, len(self.payouts("  const { ok } = await adminGate();", guards, create + ", { ok: true }")), "a key, not the answer")
+        for work in ("return allow(session);", "await audit(session.user);\n  return { ok: true };"):
+            with self.subTest(work=work):
+                self.assertEqual(1, len(self.payouts(gate, guards.replace("return { ok: true };", work))), "the early exit guards only this work")
+
+    def test_role_checks_that_may_not_run(self):
+        roles = 'import { assertRole } from "./roles";\nexport async function adminGate(session, strict) { if (strict) { assertRole(session.user, "admin"); } }\n'
+        for gate, guards in (('  if (req.headers.get("dry")) { requireRole(session.user, "admin"); }', None),
+                             ('  if (req.headers.get("dry")) { await requireRole(session, "admin"); }', None),
+                             ('  const later = () => { requireRole(session.user, "admin"); };', None),
+                             ("  await adminGate(session, false);", roles)):
+            with self.subTest(gate=gate):
+                self.assertEqual(1, len(self.payouts(gate, guards)))
+
+    PY = """
+from fastapi import FastAPI, Depends, HTTPException
+from .auth import get_current_user
+app = FastAPI()
+
+def admin_gate(user):
+    if user.role != "admin":
+        return {"ok": False, "status": 403}
+    return {"ok": True}
+
+def require_admin(user):
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+@app.post("/admin/payouts")
+def payouts(body: dict, user=Depends(get_current_user)):
+{gate}
+    return db.payouts.insert(amount=body["amount"])
+"""
+
+    def test_python_gates_given_the_caller(self):
+        for gate, expected in (("    gate = admin_gate(user)", 1), ("    require_admin(user)", 0),
+                               ("    gate = admin_gate(user)\n    if not gate[\"ok\"]:\n        raise HTTPException(status_code=403)", 0)):
+            with self.subTest(gate=gate):
+                result = scan_files({"app/main.py": self.PY.replace("{gate}", gate), "requirements.txt": "fastapi\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
+
+    def test_a_python_helper_too_long_for_a_gate(self):
+        for lines, expected in ((10, 0), (1000, 1)):
+            with self.subTest(lines=lines):
+                code = self.PY.replace("{gate}", "    require_admin(user)").replace("def require_admin(user):\n", "def require_admin(user):\n" + "    print(user)\n" * lines)
+                result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
+
+    def test_gates_whose_answer_does_not_decide(self):
+        """A gate that settles the answer and then logs, audits, or checks something else still drops it."""
+        for body in ('if (session.user.role !== "admin") return { ok: false, status: 403 };\n'
+                     'if (!session.user.mfa) return { ok: false, status: 403 };\nreturn { ok: true };',
+                     'if (session.user.role !== "admin") return { ok: false, status: 403 };\nconsole.log("ok");\nreturn { ok: true };',
+                     'if (session.user.role !== "admin") return { ok: false, status: 403 };\nconst result = { ok: true };\nreturn result;',
+                     'if (session.user.role !== "admin") return;\nawait db.audit.create({ data: { who: session.user.id } });'):
+            with self.subTest(body=body):
+                guards = 'import { db } from "@/db";\nexport async function adminGate(session) {\n' + body + "\n}\n"
+                route = ('import { auth } from "@/auth";\nimport { adminGate } from "@/lib/guards";\nimport { db } from "@/db";\n'
+                         "export async function POST(req: Request) {\n  const session = await auth();\n"
+                         "  if (!session) return new Response(null, { status: 401 });\n  const gate = await adminGate(session);\n"
+                         "  const body = await req.json();\n"
+                         "  return Response.json(await db.payout.create({ data: { amount: body.amount } }));\n}\n")
+                result = scan_files({"lib/guards.ts": guards, "app/api/admin/payouts/route.ts": route,
+                                     "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+                self.assertEqual(1, len(hits(result, "PSC-AUTHZ-003")))
+
+    def test_gates_that_still_refuse(self):
+        """A gate that throws through another function or asserts still counts when the handler writes after it."""
+        route = ('import { auth } from "@/auth";\nimport { requireAdmin } from "@/lib/guards";\nimport { prisma } from "@/lib/prisma";\n'
+                 "export async function POST(req: Request) {\n  const session = await auth();\n"
+                 "  if (!session) return new Response(null, { status: 401 });\n  await requireAdmin(session);\n"
+                 "  const body = await req.json();\n  return Response.json(await prisma.payout.create({ data: { amount: body.amount } }));\n}\n")
+        for guards in ('import { assertRole } from "./roles";\nexport async function requireAdmin(session) { assertRole(session.user, "admin"); }\n',
+                       'import invariant from "tiny-invariant";\n'
+                       'export async function requireAdmin(session) { invariant(session.user.role === "admin", "forbidden"); }\n',
+                       'import assert from "assert";\n'
+                       'export async function requireAdmin(session) { assert(session.user.role === "admin", "forbidden"); }\n'):
+            with self.subTest(guards=guards):
+                result = scan_files({"lib/guards.ts": guards, "app/api/admin/payouts/route.ts": route,
+                                     "lib/roles.ts": 'export function assertRole(user, role) { if (user.role !== role) throw new Error("forbidden"); }\n',
+                                     "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+                self.assertEqual([], hits(result, "PSC-AUTHZ-003"))
+
+    def test_more_answers_that_are_dropped(self):
+        throws_first = ('export async function adminGate(session) {\n  if (!session) throw new Error("no session");\n'
+                        '  if (session.user.role !== "admin") return { ok: false, status: 403 };\n  return { ok: true };\n}\n')
+        throws_after = ('export async function adminGate(session) {\n'
+                        '  if (session.user.role !== "admin") return { ok: false, status: 403 };\n'
+                        '  if (!session.user.mfa) throw new Error("mfa");\n  return { ok: true };\n}\n')
+        plain = ('export async function adminGate(session) {\n'
+                 '  if (session.user.role !== "admin") return { ok: false, status: 403 };\n  return { ok: true };\n}\n')
+        service = 'import { db } from "@/db";\nexport async function createPayout(user, body) {\n  return db.payout.create({ data: { amount: body.amount } });\n}\n'
+        cases = [(throws_first, "const gate = await adminGate(session);", "await db.payout.create({ data: { amount: body.amount } })", 1),
+                 (throws_after, "const gate = await adminGate(session);", "await db.payout.create({ data: { amount: body.amount } })", 1),
+                 (plain, "const { ok } = await adminGate(session);", "await db.payout.create({ data: { amount: body.amount } })", 1),
+                 (plain, "const { ok } = await adminGate(session);\n  if (!ok) return new Response(null, { status: 403 });",
+                  "await db.payout.create({ data: { amount: body.amount } })", 0),
+                 (plain, "const gate = await adminGate(session);", "await createPayout(session.user, body)", 1)]
+        for guards, call, write, expected in cases:
+            with self.subTest(guards=guards, call=call, write=write):
+                route = ('import { auth } from "@/auth";\nimport { adminGate } from "@/lib/guards";\n'
+                         'import { createPayout } from "@/lib/payouts";\nimport { db } from "@/db";\n'
+                         "export async function POST(req: Request) {\n  const session = await auth();\n"
+                         "  if (!session) return new Response(null, { status: 401 });\n  " + call +
+                         "\n  const body = await req.json();\n  return Response.json(" + write + ");\n}\n")
+                result = scan_files({"lib/guards.ts": guards, "lib/payouts.ts": service, "app/api/admin/payouts/route.ts": route,
+                                     "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+                self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
+
+    PY_HELPERS = """
+from fastapi import FastAPI, Depends, HTTPException
+from .auth import get_current_user
+app = FastAPI()
+
+def require_admin(user):
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+async def require_admin_async(user):
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+def is_platform_admin(user):
+    return user.role == "admin"
+
+def max_amount(user):
+    return 10000 if user.is_admin else 100
+
+def user_out(user):
+    return dict(is_admin=user.is_admin)
+
+def note(user):
+    print(user)
+
+def is_platform_admin2(user):
+    if not user:
+        raise HTTPException(status_code=401)
+    return user.role == "admin"
+
+def require_workspace_owner(user):
+    workspace = db.workspaces.get(user.workspace_id)
+    if workspace.owner_id != user.id:
+        raise HTTPException(status_code=403)
+
+def ensure_owner(doc, user):
+    if doc.owner_id != user.id:
+        raise HTTPException(status_code=404)
+
+def require_user(user):
+    if user.role == "banned":
+        raise HTTPException(status_code=403)
+
+def require_admin_logged(user):
+    try:
+        if user.role != "admin":
+            raise HTTPException(status_code=403)
+    except HTTPException:
+        print("forbidden")
+
+def require_admin_strict(user):
+    if settings.STRICT and user.role != "admin":
+        raise HTTPException(status_code=403)
+
+def require_admin_inner(user):
+    def check():
+        if user.role != "admin":
+            raise HTTPException(status_code=403)
+    return check
+"""
+
+    def py_payouts(self, gate, define="def", after=""):
+        code = self.PY_HELPERS + (f'\n@app.post("/admin/payouts")\n{define} payouts(body: dict, user=Depends(get_current_user)):\n'
+                                  f'{gate}\n    Payout.objects.create(amount=body["amount"])\n{after}    return {{}}\n'
+                                  '\ndef create_payout(body):\n    Payout.objects.create(amount=body["amount"])\n')
+        result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
+        return len(hits(result, "PSC-AUTHZ-003"))
+
+    def test_python_gates_that_guard(self):
+        for gate in ("    if not is_platform_admin(user):\n        raise HTTPException(status_code=403)", "    require_admin(user)",
+                     "    if is_platform_admin(user) == False:\n        raise HTTPException(status_code=403)"):
+            with self.subTest(gate=gate):
+                self.assertEqual(0, self.py_payouts(gate))
+        self.assertEqual(0, self.py_payouts("    await require_admin_async(user)", "async def"))
+
+    def test_python_gates_that_do_not(self):
+        for gate in ("    is_platform_admin(user)",
+                     "    try:\n        require_admin(user)\n    except HTTPException:\n        pass",
+                     "    Payout.objects.create(amount=1)\n    require_admin(user)",
+                     '    if body.get("dry_run"):\n        require_admin(user)',
+                     '    limit = max_amount(user)\n    body["amount"] = min(body["amount"], limit)',
+                     "    out = user_out(user)\n    print(out)",
+                     "    db.payouts.insert(amount=1)\n    require_admin(user)",
+                     '    requests.post("https://bank.example/pay", json=body)\n    require_admin(user)',
+                     "    target = db.get(Payout, 1)\n    db.delete(target)\n    db.commit()\n    require_admin(user)",
+                     "    with suppress(HTTPException):\n        require_admin(user)",
+                     "    def later():\n        require_admin(user)",
+                     '    by_admin = is_platform_admin2(user)\n    body["by_admin"] = by_admin',
+                     '    if is_platform_admin(user):\n        return {"ok": True}',
+                     "    require_user(user)", "    require_admin_logged(user)", "    require_admin_strict(user)", "    require_admin_inner(user)",
+                     "    create_payout(body)\n    require_admin(user)",
+                     '    ok = is_platform_admin(user)\n    if body.get("dry"):\n        if not ok:\n            raise HTTPException(status_code=403)',
+                     "    try:\n        x = 1\n    except ValueError:\n        require_admin(user)\n        raise",
+                     '    [require_admin(user) for _ in body.get("x", [])]',
+                     "    if not is_platform_admin(user):\n        return create_payout(body)"):
+            with self.subTest(gate=gate):
+                self.assertEqual(1, self.py_payouts(gate))
+        self.assertEqual(1, self.py_payouts("    require_admin_async(user)", "async def"))
+        self.assertEqual(1, self.py_payouts("    asyncio.create_task(require_admin_async(user))", "async def"))
+        self.assertEqual(1, self.py_payouts("    ok = is_platform_admin(user)",
+                                            after="    if not ok:\n        raise HTTPException(status_code=403)\n"), "read after the write")
+
+    def test_a_python_gate_in_one_case(self):
+        """A gate in one `case` leaves the others open. Python 3.9 cannot parse `match`, so the file yields no route there."""
+        expected = 1 if sys.version_info >= (3, 10) else 0
+        self.assertEqual(expected, self.py_payouts('    match body["kind"]:\n        case "big":\n            require_admin(user)'))
+
+    def test_python_owner_of_the_callers_own_record(self):
+        """`require_workspace_owner(user)` checks the caller's workspace, not the document the handler deletes."""
+        code = self.PY_HELPERS + """
+@app.delete("/docs/{doc_id}")
+def delete_doc(doc_id: str, user=Depends(get_current_user)):
+    require_workspace_owner(user)
+    Document.objects.filter(id=doc_id).delete()
+    return {}
+"""
+        result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
+        self.assertEqual(["none"], [ep.authz for ep in result.entrypoints if ep.path == "/docs/{doc_id}"])
+
+    def test_python_helpers_after_many_calls(self):
+        """An ownership check is read however many calls come before it."""
+        code = self.PY_HELPERS + """
+@app.delete("/docs/{doc_id}")
+def delete_doc(doc_id: str, user=Depends(get_current_user)):
+    doc = db.documents.get(doc_id)
+""" + "    note(user)\n" * 7 + """    ensure_owner(doc, user)
+    Document.objects.filter(id=doc_id).delete()
+    return {}
+"""
+        result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
+        self.assertEqual(["resource"], [ep.authz for ep in result.entrypoints if ep.path == "/docs/{doc_id}"])
+
+
+class GatesThatLeaveEarly(unittest.TestCase):
+    """A helper whose answer is dropped still refuses when leaving early skips what it does next."""
+
+    GUARDS = """
+import { db } from "@/db";
+export async function canAdmin(user, space) {
+  const m = await db.member.findFirst({ where: { userId: user.id, spaceId: space } });
+  return m?.role === "admin";
+}
+export async function requireSpaceAdmin(user, space) {
+  if (await canAdmin(user, space)) return;
+  throw new Error("forbidden");
+}
+export async function ring(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) return;
+  await db.call.update({ where: { id }, data: { ringing: true } });
+}
+export async function ownerGate(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) return { ok: false };
+  return { ok: true };
+}
+export async function assertOwner(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) throw new Error("not found");
+}
+"""
+
+    def route(self, call, guards=GUARDS):
+        route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\n'
+                 'import { requireSpaceAdmin, ring, ownerGate, assertOwner } from "@/lib/guards";\n'
+                 "export async function PATCH(req: Request, { params }) {\n  const user = await auth();\n"
+                 "  if (!user) return new Response(null, { status: 401 });\n  const body = await req.json();\n  " + call +
+                 "\n  return new Response(null, { status: 204 });\n}\n")
+        result = scan_files({"lib/guards.ts": guards, "app/api/things/[id]/route.ts": route,
+                             "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        return result
+
+    def test_leaving_before_a_throw_or_the_work(self):
+        for call in ("await requireSpaceAdmin(user, params.id);\n  await db.space.update({ where: { id: params.id }, data: body });",
+                     "await ring(user, params.id);"):
+            with self.subTest(call=call):
+                result = self.route(call)
+                self.assertEqual("resource", result.entrypoints[0].authz)
+                self.assertEqual([], hits(result, "PSC-AUTHZ-001"))
+
+    def test_leaving_before_work_in_another_form(self):
+        update = "await db.call.update({ where: { id }, data: { ringing: true } });"
+        self.assertIn(update, self.GUARDS)
+        for work in ('await db.query("UPDATE calls SET ringing = true WHERE id = $1", [id]);', "await Call.findByIdAndUpdate(id, { ringing: true });",
+                     'await knex("calls").where({ id }).del();', "await db.$executeRaw`DELETE FROM calls WHERE id = ${id}`;", f"if (!call.ringing) {update}",
+                     f"try {{\n    {update}\n  }} catch (e) {{\n    console.error(e);\n  }}", f"await db.$transaction(async (db) => {{\n    {update}\n  }});",
+                     "for (const leg of call.legs) {\n    await db.leg.update({ where: { id: leg.id }, data: { ringing: true } });\n  }",
+                     f"await markRinging(id);\n}}\nasync function markRinging(id) {{\n  {update}", f"return markRinging(id);\n}}\nfunction markRinging(id) {{\n  {update}"):
+            with self.subTest(work=work):
+                self.assertEqual([], hits(self.route("await ring(user, params.id);", self.GUARDS.replace(update, work)), "PSC-AUTHZ-001"))
+
+    UPDATE = "\n  await db.call.update({ where: { id: params.id }, data: body });"
+
+    def test_leaving_with_an_answer_nobody_reads(self):
+        for call in ("ownerGate", "ring"):
+            with self.subTest(call=call):
+                self.assertTrue(hits(self.route(f"await {call}(user, params.id);" + self.UPDATE), "PSC-AUTHZ-001"))
+
+    def test_another_check_covers_the_write(self):
+        own = ("const call = await db.call.findFirst({ where: { id: params.id } });\n"
+               "  if (call.ownerId !== user.id) return new Response(null, { status: 404 });")
+        check, ring = "await assertOwner(user, params.id);", "await ring(user, params.id);"
+        for calls in ((check,), (ring, check), (check, ring), (ring, own)):
+            with self.subTest(calls=calls):
+                self.assertEqual([], hits(self.route("\n  ".join(calls) + self.UPDATE), "PSC-AUTHZ-001"))
+
+
+class RoleChecksInNextMiddleware(unittest.TestCase):
+    """A role check in Next.js middleware counts, optimistically, for the requests its condition refuses."""
+
+    ROUTE = ('import { db } from "@/db";\nexport async function POST(req: Request) {\n  const body = await req.json();\n'
+             "  return Response.json(await db.settlement.create({ data: { batchId: body.batchId } }));\n}\n")
+    FORBID = 'return NextResponse.json({ error: "forbidden" }, { status: 403 });'
+
+    def scan(self, body, extra="", route=None, matcher='["/api/:path*"]', extra_files=None,
+             anonymous='NextResponse.redirect(new URL("/login", req.url))'):
+        middleware = f"""
+import {{ NextResponse }} from "next/server";
+import {{ auth }} from "@/auth";
+{extra}
+export default auth(async (req) => {{
+  const pathname = req.nextUrl.pathname;
+  const role = req.auth?.user.role;
+  if (!req.auth) return {anonymous};
+{body}
+}});
+export const config = {{ matcher: {matcher} }};
+"""
+        result = scan_files({"middleware.ts": middleware, "app/api/admin/settlements/route.ts": route or self.ROUTE,
+                             "package.json": '{"dependencies": {"next": "15.2.4"}}', **(extra_files or {})})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        return result
+
+    def test_conditions_that_cover_the_route(self):
+        forbid = self.FORBID
+        cases = {
+            "prefix": f'  if (pathname.startsWith("/api/admin") && role !== "admin") {forbid}',
+            "every path": f'  if (role !== "admin") {forbid}',
+            "nested prefix": f'  if (pathname.startsWith("/api/admin")) {{ if (role !== "admin") {forbid} }}',
+            "this method": f'  if (req.method === "POST" && role !== "admin") {forbid}',
+            "branch on the next line": f'  if (pathname.startsWith("/api/admin") && role !== "admin")\n    {forbid}',
+            "allow list": f'  if (pathname.startsWith("/api/admin") && !["admin", "owner"].includes(role)) {forbid}',
+            "list of prefixes": (f'  if (ADMIN_PATHS.some((p) => pathname.startsWith(p)) && role !== "admin") {forbid}',
+                                 'const ADMIN_PATHS = ["/api/admin", "/admin"];'),
+            "nested user object": f'  if (pathname.startsWith("/api/admin") && req.auth.user.role !== "admin") {forbid}',
+            "path test in a constant": f'  const isAdminPath = pathname.startsWith("/api/admin");\n  if (isAdminPath && role !== "admin") {forbid}',
+            "earlier exit for other paths": ('  if (pathname.startsWith("/api/public")) return NextResponse.next();\n'
+                                             f'  if (role !== "admin") {forbid}'),
+            "earlier exit for a preflight": f'  if (req.method === "OPTIONS") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "inside a test of this method": f'  if (req.method === "POST") {{ if (role !== "admin") {forbid} }}',
+            "method in a constant": f'  const method = req.method.toLowerCase();\n  if (method !== "get" && role !== "admin") {forbid}',
+            "verified token": ('  const { payload } = await jwtVerify(req.cookies.get("token")?.value, secret);\n'
+                               f'  if (payload.role !== "admin") {forbid}', 'import { jwtVerify } from "jose";'),
+            "verified by a project function": (f'  const claims = await decrypt(req.cookies.get("token")?.value);\n  if (claims.role !== "admin") {forbid}',
+                                               'import { jwtVerify } from "jose";\nasync function decrypt(token) {\n'
+                                               "  const { payload } = await jwtVerify(token, secret);\n  return payload;\n}"),
+            "two refusals": ('  if (role !== "admin") {\n    return pathname.startsWith("/api") ? NextResponse.json({}, { status: 403 }) '
+                             ': NextResponse.redirect(new URL("/", req.url));\n  }'),
+            "project function that refuses": ('  if (role !== "admin") return deny();',
+                                              'const deny = () => NextResponse.json({ error: "forbidden" }, { status: 403 });'),
+        }
+        for name, case in cases.items():
+            body, extra = case if isinstance(case, tuple) else (case, "")
+            with self.subTest(name):
+                self.assertEqual([], hits(self.scan(body, extra), "PSC-AUTHZ-003"))
+
+    def test_conditions_that_do_not(self):
+        forbid = self.FORBID
+        cases = {
+            "other prefix": f'  if (pathname.startsWith("/api/billing") && role !== "admin") {forbid}',
+            "nested, pages only": f'  if (pathname.startsWith("/admin")) {{ if (role !== "admin") {forbid} }}',
+            "path in a constant": f'  const isAdminPage = pathname.startsWith("/admin");\n  if (isAdminPage && role !== "admin") {forbid}',
+            "route matcher": (f'  if (isAdminRoute(req) && role !== "admin") {forbid}',
+                              'import { createRouteMatcher } from "@clerk/nextjs/server";\n'
+                              'const isAdminRoute = createRouteMatcher(["/admin(.*)"]);'),
+            "a flag named like a role": f'  const isAdmin = pathname.startsWith("/admin");\n  if (isAdmin) {forbid}',
+            "function never called": ("", f'function guard(req) {{ if (req.auth.user.role !== "admin") {forbid} }}'),
+            "redirect for admins": '  if (pathname === "/" && role === "admin") return NextResponse.redirect(new URL("/admin", req.url));',
+            "positive role": f'  if (role === "suspended") {forbid}',
+            "negated prefix": f'  if (!pathname.startsWith("/api/admin") && role !== "admin") {forbid}',
+            "exact path": f'  if (pathname === "/api/admin" && role !== "admin") {forbid}',
+            "other method": f'  if (req.method === "DELETE" && role !== "admin") {forbid}',
+            "warns only": '  if (role !== "admin") { console.warn("unauthorized admin access"); }',
+            "path test inside the branch": ('  if (role !== "admin") {\n'
+                                            '    if (pathname.startsWith("/admin")) return NextResponse.redirect(new URL("/", req.url));\n  }'),
+            "method test inside the branch": f'  if (role !== "admin") {{\n    if (req.method === "DELETE") {forbid}\n  }}',
+            "logs and lets through": ('  if (role !== "admin") { console.warn("unauthorized admin access"); '
+                                      "return NextResponse.next(); }"),
+            "refusal caught": '  try {\n    if (role !== "admin") throw new Error("forbidden");\n  } catch (e) { console.error(e); }',
+            "earlier exit for the API": ('  if (pathname.startsWith("/api")) return NextResponse.next();\n'
+                                         '  if (role !== "admin") return NextResponse.redirect(new URL("/", req.url));'),
+            "role from a cookie": f'  const r = req.cookies.get("role")?.value;\n  if (pathname.startsWith("/api/admin") && r !== "admin") {forbid}',
+            "role from a header": f'  if (pathname.startsWith("/api/admin") && req.headers.get("x-user-role") !== "admin") {forbid}',
+            "role users edit": f'  if (pathname.startsWith("/api/admin") && req.auth.user.user_metadata.role !== "admin") {forbid}',
+            "any role at all": f'  if (!["viewer", "member", "admin"].includes(role)) {forbid}',
+            "in a function nobody calls": f'  function check() {{ if (role !== "admin") {forbid} }}',
+            "in a method nobody calls": f'  const guards = {{ admin() {{ if (role !== "admin") {forbid} }} }};',
+            "user object from a cookie": ('  const user = JSON.parse(req.cookies.get("user")?.value ?? "{}");\n'
+                                          f'  if (user.role !== "admin") {forbid}'),
+            "flag of a cookie object": ('  const prefs = JSON.parse(req.cookies.get("prefs")?.value ?? "{}");\n'
+                                        f'  if (!prefs.isAdmin) {forbid}'),
+            "token nobody verified": f'  const payload = decodeJwt(req.cookies.get("token")?.value);\n  if (payload.role !== "admin") {forbid}',
+            "cookie store": f'  const store = await cookies();\n  const userRole = store.get("role")?.value;\n  if (userRole !== "admin") {forbid}',
+            "cookie helper": f'  const userRole = getCookie("role", {{ req }});\n  if (userRole !== "admin") {forbid}',
+            "headers in a constant": f'  const h = req.headers;\n  const userRole = h.get("x-role");\n  if (userRole !== "admin") {forbid}',
+            "role set again from a header": f'  let userRole = null;\n  userRole = req.headers.get("x-role");\n  if (userRole !== "admin") {forbid}',
+            "project function that reads the cookie": (f'  const userRole = getRole(req);\n  if (userRole !== "admin") {forbid}',
+                                                       'function getRole(req) { return req.cookies.get("role")?.value; }'),
+            "metadata users edit": f'  const meta = req.auth.user.user_metadata;\n  if (meta.role !== "admin") {forbid}',
+            "unsafe metadata": f'  if (req.auth.sessionClaims.unsafeMetadata.role !== "admin") {forbid}',
+            "earlier exit for this method": f'  if (req.method !== "GET") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "earlier exit on a header": f'  if (req.headers.get("x-skip") === "1") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "earlier exit by a function": (f'  if (isApi(req)) return NextResponse.next();\n  if (role !== "admin") {forbid}',
+                                           'import { isApi } from "./lib/paths";'),
+            "earlier exit that names a refusal": ('  if (pathname.startsWith("/api")) return NextResponse.next({ headers: { "x-on-fail": "unauthorized" } });\n'
+                                                  f'  if (role !== "admin") {forbid}'),
+            "refusal caught and let through": ('  try {\n    if (role !== "admin") throw new Error("no");\n'
+                                               '  } catch (e) { console.error("forbidden", e); return NextResponse.next(); }'),
+            "response that continues": '  if (role !== "admin") return NextResponse.rewrite(new URL(req.url), { headers: { "x-reason": "forbidden" } });',
+            "response of an unknown function": ('  const res = NextResponse.next();\n  if (role !== "admin") return tag(res, "unauthorized");',
+                                                'import { tag } from "./lib/tag";'),
+        }
+        for name, case in cases.items():
+            body, extra = case if isinstance(case, tuple) else (case, "")
+            with self.subTest(name):
+                self.assertEqual(1, len(hits(self.scan(body, extra), "PSC-AUTHZ-003")))
+
+    def test_anonymous_requests_are_let_through(self):
+        result = self.scan(f'  if (role !== "admin") {self.FORBID}', anonymous="NextResponse.next()")
+        self.assertEqual(1, len(hits(result, "PSC-AUTHZ-003")))
+
+    def test_a_role_variable_set_from_a_cookie(self):
+        middleware = f"""
+import {{ NextResponse }} from "next/server";
+import {{ auth }} from "@/auth";
+export default auth((req) => {{
+  const role = req.cookies.get("role")?.value;
+  if (!req.auth) return NextResponse.redirect(new URL("/login", req.url));
+  if (req.nextUrl.pathname.startsWith("/api/admin") && role !== "admin") {self.FORBID}
+}});
+export const config = {{ matcher: ["/api/:path*"] }};
+"""
+        result = scan_files({"middleware.ts": middleware, "app/api/admin/settlements/route.ts": self.ROUTE,
+                             "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        self.assertEqual(1, len(hits(result, "PSC-AUTHZ-003")))
+
+    def test_routes_outside_the_matcher(self):
+        result = self.scan(f'  if (role !== "admin") {self.FORBID}', matcher='["/dashboard/:path*"]')
+        self.assertEqual(["none"], [ep.authz for ep in result.entrypoints])
+
+    def test_object_routes_keep_their_confidence(self):
+        """A role check in middleware covers a whole tree of routes, so PSC-AUTHZ-001 doesn't lower its confidence for it."""
+        route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\n'
+                 "export async function GET(req: Request, { params }) {\n  const session = await auth();\n"
+                 "  if (!session) return new Response(null, { status: 401 });\n"
+                 "  return Response.json(await db.invoice.findUnique({ where: { id: params.id } }));\n}\n")
+        result = self.scan(f'  if (role !== "admin") {self.FORBID}', extra_files={"app/api/invoices/[id]/route.ts": route})
+        found = [f for f in hits(result, "PSC-AUTHZ-001") if "invoice" in f.message]
+        self.assertEqual(["high"], [f.confidence for f in found])
+
+    def test_the_handler_writes_through_a_service(self):
+        route = ('import { auth } from "@/auth";\nimport { createSettlement } from "@/lib/settlements";\n'
+                 "export async function POST(req: Request) {\n  const session = await auth();\n"
+                 "  if (!session) return new Response(null, { status: 401 });\n  const body = await req.json();\n"
+                 "  return Response.json(await createSettlement(session.user, body));\n}\n")
+        service = ('import { db } from "@/db";\nexport async function createSettlement(user, body) {\n'
+                   "  return db.settlement.create({ data: { batchId: body.batchId, by: user.id } });\n}\n")
+        result = self.scan(f'  if (pathname.startsWith("/api/admin") && role !== "admin") {self.FORBID}', route=route,
+                           extra_files={"lib/settlements.ts": service})
+        found = hits(result, "PSC-AUTHZ-012")
+        self.assertEqual(1, len(found))
+        self.assertIn("`middleware.ts`", found[0].message)
+
+    def test_the_handler_checks_only_the_session(self):
+        """PSC-AUTHZ-012 still reports a handler whose only role check is the middleware's."""
+        route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\nexport async function POST(req: Request) {\n'
+                 "  const session = await auth();\n  if (!session) return new Response(null, { status: 401 });\n"
+                 "  const body = await req.json();\n"
+                 "  return Response.json(await db.settlement.create({ data: { batchId: body.batchId } }));\n}\n")
+        result = self.scan(f'  if (pathname.startsWith("/api/admin") && role !== "admin") {self.FORBID}', route=route)
+        self.assertEqual([], hits(result, "PSC-AUTHZ-003"))
+        found = hits(result, "PSC-AUTHZ-012")
+        self.assertEqual(1, len(found))
+        self.assertIn("middleware.ts", found[0].message)
+        self.assertIn("in middleware (optimistic", " ".join(found[0].evidence))
+
+
+if __name__ == "__main__":
+    unittest.main()

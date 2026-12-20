@@ -583,10 +583,6 @@ class EvidenceOfTheSameTool(_Base):
         self.assertEqual([], hits(self.scan({"src/tools.ts": source.format(approval="true")}), "PSC-AGENT-005"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeclaredAnnotations(unittest.TestCase):
     def test_a_write_the_server_declares_additive_needs_no_approval(self):
         def server(hint: str, op: str):
@@ -602,3 +598,341 @@ class DeclaredAnnotations(unittest.TestCase):
         self.assertEqual(1, len(hits(scan_files(server("true", "create({ data: { text } })")), "PSC-AGENT-001")))
         self.assertEqual(1, len(hits(scan_files(server("false", "delete({ where: { id } })")), "PSC-AGENT-001")),
                          "the code deletes, whatever the annotation says")
+
+
+class ToolsMadeForTheCaller(_Base):
+    """A factory that takes the caller (`createTools(session)`) and tools that check the record against it."""
+
+    TOOLS = """
+import { tool } from "ai";
+import { z } from "zod";
+import Stripe from "stripe";
+import { prisma } from "./db";
+import { requireApproval } from "./approval";
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+export const createTools = (CALLER: { userId: string; orgId: string }) => ({
+  refundCharge: tool({
+    description: "Refund a charge",
+    parameters: z.object({ chargeId: z.string(), amount: z.number() }),
+    execute: async ({ chargeId, amount }) => {
+      const charge = await prisma.charge.findUnique({ where: { id: chargeId } });
+      CHECK
+      await requireApproval(CALLER.userId, "refund", { chargeId, amount });
+      const refund = await stripe.refunds.create({ charge: charge.stripeId, amount });
+      return refund.id;
+    },
+  }),
+});
+"""
+
+    def found(self, caller, check="if (!charge || charge.orgId !== CALLER.orgId) throw new Error(\"not found\");"):
+        code = self.TOOLS.replace("CHECK", check).replace("CALLER", caller)
+        result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        return {rule: len(hits(result, rule)) for rule in ("PSC-AGENT-002", "PSC-AGENT-004")}
+
+    def test_the_record_is_checked_against_the_caller(self):
+        for caller in ("session", "ctx", "auth", "user"):
+            with self.subTest(caller=caller):
+                self.assertEqual({"PSC-AGENT-002": 0, "PSC-AGENT-004": 0}, self.found(caller))
+
+    def test_nothing_checks_the_record(self):
+        for caller in ("session", "ctx"):
+            with self.subTest(caller=caller):
+                self.assertEqual({"PSC-AGENT-002": 1, "PSC-AGENT-004": 1}, self.found(caller, check=""))
+
+    def test_the_record_is_checked_against_the_request(self):
+        """A `ctx` that carries the request is not the caller: its body and config are the client's."""
+        for check in ('if (charge.orgId !== ctx.request.body.orgId) throw new Error("x");',
+                      'if (charge.orgId !== ctx.body.orgId) throw new Error("x");',
+                      'if (charge.orgId !== ctx.config.accountId) throw new Error("x");'):
+            with self.subTest(check=check):
+                self.assertEqual({"PSC-AGENT-002": 1, "PSC-AGENT-004": 1}, self.found("ctx", check=check))
+
+    def test_a_koa_handler_is_not_a_factory(self):
+        code = """
+import { tool } from "ai";
+import { z } from "zod";
+import { prisma } from "./db";
+export const chat = async (ctx) => ({
+  getOrder: tool({
+    description: "Read an order",
+    parameters: z.object({ orderId: z.string() }),
+    execute: async ({ orderId }) => {
+      const order = await prisma.order.findUnique({ where: { id: orderId } });
+      if (order.userId !== ctx.request.body.userId) throw new Error("not found");
+      return order;
+    },
+  }),
+});
+"""
+        result = self.scan({"src/chat.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        self.assertEqual(1, len(hits(result, "PSC-AGENT-004")))
+
+    def test_the_credential_acts_on_another_record(self):
+        """The check covers `chargeId`, but the secret key acts on `customerId`, which the model chose."""
+        code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                .replace("CALLER", "session")
+                .replace("stripe.refunds.create({ charge: charge.stripeId, amount })", "stripe.customers.del(customerId)")
+                .replace("chargeId: z.string(), amount", "chargeId: z.string(), customerId: z.string(), amount")
+                .replace("async ({ chargeId, amount })", "async ({ chargeId, customerId, amount })"))
+        result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        found = hits(result, "PSC-AGENT-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual("low", found[0].confidence)
+
+    def test_the_credential_takes_values_the_check_does_not_cover(self):
+        """PSC-AGENT-002 stays, at low confidence, unless every value the credential's calls take is vouched for."""
+        head = (self.TOOLS.split("export const createTools")[0] + "const remove = (id) => stripe.customers.del(id);\n"
+                + "export const createTools = (session) => ({\n  removeCustomer: tool({\n    description: \"Remove a customer\",\n"
+                  "    parameters: z.object({ chargeId: z.string(), customerId: z.string() }),\n    execute: EXEC,\n  }),\n});\n")
+        check = 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");'
+        load = "const charge = await prisma.charge.findUnique({ where: { id: ID } });"
+        second = "const cust = await prisma.customer.findUnique({ where: { id: input.customerId } });\n "
+        refund = "await stripe.refunds.create({ charge: charge.stripeId });\n "
+        delete = " return stripe.customers.del(cust.stripeId);"
+        key = "{ headers: { Authorization: process.env.STRIPE_SECRET_KEY } }"
+        after_the_check = {
+            "the client given to a helper": refund + "return removeCustomer(stripe, input.customerId);",
+            "a project function that uses the client": refund + "return remove(input.customerId);",
+            "a copy of the client": refund + "const s = stripe;\n return s.customers.del(input.customerId);",
+            "a part of the client": refund + "const { customers } = stripe;\n return customers.del(input.customerId);",
+            "the client by bracket": refund + 'return stripe["customers"].del(input.customerId);',
+            "another request with the key": refund + f'return axios.delete("https://api.stripe.com/v1/customers/" + input.customerId, {key});',
+            "a call on the client's answer": 'return stripe.from("customers").delete().eq("id", input.customerId);',
+            "a record checked for its status": second + 'if (cust.status !== "active") throw new Error("x");\n' + delete,
+            "a record checked against the input": second + 'if (cust.chargeId !== input.chargeId) throw new Error("x");\n' + delete,
+            "a check that only warns": second + 'if (cust.orgId !== session.orgId) { console.warn("other org"); }\n' + delete,
+            "a check in a branch": second + 'if (input.strict) { if (cust.orgId !== session.orgId) throw new Error("x"); }\n' + delete,
+            "a check in an else": (second + 'if (input.force) { console.warn("forced"); } '
+                                   'else if (cust.orgId !== session.orgId) throw new Error("x");\n' + delete),
+            "a check that the input turns off": second + 'if (cust.orgId !== session.orgId && !input.force) throw new Error("x");\n' + delete,
+            "a record loaded again after its check": (second.replace("const cust", "let cust") + 'if (cust.orgId !== session.orgId) throw new Error("x");\n'
+                                                      " cust = await prisma.customer.findFirst({ where: { name: input.name } });\n" + delete),
+            "a field that is set after the check": "charge.stripeId = input.customerId;\n" + refund,
+            "one of two values": "const { customerId } = input;\n return stripe.customers.del(charge.paid ? customerId : charge.customerId);",
+        }
+        cases = {name: (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n {rest}\n}}", 1)
+                 for name, rest in after_the_check.items()}
+        cases.update({
+            "a field of the input": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                                     " return stripe.customers.del(input.customerId);\n}", 1),
+            "a local copy": (f"async ({{ chargeId, customerId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                             " const target = customerId;\n return stripe.customers.del(target);\n}", 1),
+            "the whole input": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                                " return stripe.customers.update({ ...input });\n}", 1),
+            "a record nobody checked": (f"async ({{ chargeId, customerId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                                        " const cust = await prisma.customer.findUnique({ where: { id: customerId } });\n"
+                                        " return stripe.customers.del(cust.stripeId);\n}", 1),
+            "the check after the call": (f"async ({{ chargeId }}) => {{\n {load.replace('ID', 'chargeId')}\n"
+                                         " await stripe.refunds.create({ charge: charge.stripeId });\n " + check + "\n}", 1),
+            "the checked record's field": (f"async ({{ chargeId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                                           " return stripe.refunds.create({ charge: charge.stripeId });\n}", 0),
+            "a second checked record": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n {second}"
+                                        f'if (session.orgId !== cust.orgId) {{ throw new Error("x"); }}\n{delete}\n}}', 0),
+            "a request with the key and the checked record": (
+                f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                ' return fetch("https://api.stripe.com/v1/refunds", { method: "POST", body: JSON.stringify({ charge: charge.stripeId }), '
+                + key.strip("{ ") + ");\n}", 0),
+        })
+        for name, (execute, expected) in cases.items():
+            with self.subTest(name):
+                result = self.scan({"src/tools.ts": head.replace("EXEC", execute), "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                found = hits(result, "PSC-AGENT-002")
+                self.assertEqual(expected, len(found))
+                self.assertTrue(all(f.confidence == "low" for f in found))
+
+    def test_a_helper_that_gets_the_credential_elsewhere(self):
+        """A helper uses the shared client of another file, or the one that its object keeps."""
+        made = "new Stripe(process.env.STRIPE_SECRET_KEY)"
+        client = {"src/stripe.ts": f'import Stripe from "stripe";\nconst stripe = {made};\nexport {{ stripe }};\nexport default stripe;\n'}
+        purge = "export const billing = { purge: async (id) => stripe.customers.del(id) };\n"
+        service = ('import Stripe from "stripe";\nexport class Billing {\n  FIELD\n  async purge(id) {\n    return this.stripe.customers.del(id);\n  }\n}\n'
+                   "export const billing = new Billing();\n")
+        audit = 'export const billing = { purge: async (id) => prisma.audit.create({ data: { id } }) };\n'
+        database = {"src/db.ts": "export const prisma = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });\n"}
+        cases = {
+            "a client of another file": ({**client, "src/billing.ts": 'import { stripe } from "./stripe";\n' + purge}, 1),
+            "its default export": ({**client, "src/billing.ts": 'import stripe from "./stripe";\n' + purge}, 1),
+            "a field": ({"src/billing.ts": service.replace("FIELD", f"private readonly stripe = {made};")}, 1),
+            "a field set by the constructor": ({"src/billing.ts": service.replace("FIELD", f"constructor() {{\n    this.stripe = {made};\n  }}")}, 1),
+            "the app's database": ({**database, "src/billing.ts": 'import { prisma } from "./db";\n' + audit}, 0),
+            "a client it does not use": ({**client, "src/billing.ts": 'import { stripe } from "./stripe";\nimport { prisma } from "./db";\n' + audit}, 0),
+        }
+        for call in ("billing.purge(customerId)", "new Billing().purge(customerId)"):
+            for name, (files, expected) in cases.items():
+                if call.startswith("new") and "class" not in files["src/billing.ts"]:
+                    continue
+                with self.subTest(name, call=call):
+                    code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                            .replace("CALLER", "session").replace("chargeId, amount }) =>", "chargeId, customerId, amount }) =>")
+                            .replace("chargeId: z.string()", "chargeId: z.string(), customerId: z.string()")
+                            .replace("return refund.id", f"return {call}")
+                            .replace("import { requireApproval }", 'import { billing, Billing } from "./billing";\nimport { requireApproval }'))
+                    result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}', **files})
+                    self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_model_inputs_given_to_the_credential(self):
+        """`amount` can come from the model as it is; a name, an address, or a query chooses what the key acts on."""
+        for name, expected in (("amount", 0), ("reason", 0), ("customer", 1), ("email", 1), ("url", 1), ("account", 1), ("query", 1)):
+            with self.subTest(name=name):
+                code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                        .replace("CALLER", "session").replace("amount", name))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_the_credential_takes_values_of_the_request(self):
+        for value in ("ctx.request.body.chargeId", "ctx.args.chargeId"):
+            with self.subTest(value=value):
+                code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== ctx.orgId) throw new Error("not found");')
+                        .replace("CALLER", "ctx").replace("charge: charge.stripeId", f"charge: {value}"))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(1, len(hits(result, "PSC-AGENT-002")))
+
+    def test_the_caller_next_to_a_context(self):
+        for params, caller in (("user, context", "user.orgId"), ("orgId: string, context: ChatContext", "orgId")):
+            with self.subTest(params=params):
+                code = (self.TOOLS.replace("CHECK", f'if (!charge || charge.orgId !== {caller}) throw new Error("not found");')
+                        .replace("(CALLER: { userId: string; orgId: string })", f"({params})").replace("CALLER.userId", '"x"'))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual([], hits(result, "PSC-AGENT-004"))
+
+    def test_client_arguments_next_to_ctx(self):
+        """In a Convex action or a GraphQL resolver, the arguments beside `ctx` are what the client sent."""
+        code = """
+import { action } from "./_generated/server";
+import { v } from "convex/values";
+import { generateText, tool } from "ai";
+import { z } from "zod";
+import { prisma } from "./db";
+export const chat = action({
+  args: { userId: v.string(), prompt: v.string() },
+  handler: async (PARAMS) => generateText({ prompt, tools: { getOrder: tool({
+    description: "Read an order",
+    parameters: z.object({ orderId: z.string() }),
+    execute: async ({ orderId }) => {
+      const order = await prisma.order.findUnique({ where: { id: orderId } });
+      if (!order || order.userId !== userId) throw new Error("not found");
+      return order;
+    } }) } }),
+});
+"""
+        for params in ("ctx, { userId, prompt }", "_, { userId, prompt }, ctx"):
+            with self.subTest(params=params):
+                result = self.scan({"convex/chat.ts": code.replace("PARAMS", params), "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(1, len(hits(result, "PSC-AGENT-004")))
+
+    PY_TOOLS = """
+from langchain_core.tools import tool
+from sqlalchemy.orm import Session
+from .models import Invoice
+
+def build_tools(PARAM):
+    @tool
+    def delete_invoice(invoice_id: str) -> str:
+        \"\"\"Delete an invoice.\"\"\"
+        BODY
+        return "ok"
+    return [delete_invoice]
+"""
+
+    def py_found(self, param, body):
+        code = self.PY_TOOLS.replace("PARAM", param).replace("BODY", body)
+        result = self.scan({"app/tools.py": code, "requirements.txt": "langchain-core\nsqlalchemy\n"})
+        return len(hits(result, "PSC-AGENT-004"))
+
+    def test_python_tools_checked_against_the_caller(self):
+        for param in ("ctx", "session"):
+            with self.subTest(param=param):
+                body = (f"invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != {param}.org_id:\n"
+                        "            raise PermissionError()\n        db.delete(invoice)")
+                self.assertEqual(0, self.py_found(param, body))
+
+    def test_python_credential_calls(self):
+        head = "import os\nimport requests\nimport stripe\n" + self.PY_TOOLS.replace(
+            "\ndef build_tools", '\nclient = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])\n\ndef build_tools')
+        check = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                 "            raise PermissionError()\n        ")
+        key = 'headers={"Authorization": os.environ["STRIPE_SECRET_KEY"]}'
+        for call, expected in (("client.refunds.create(charge=invoice.charge_id)", 0), ("client.customers.delete(invoice_id)", 1),
+                               ('client.raw_request("delete", f"/v1/customers/{invoice_id}")', 1),
+                               (f'client.refunds.create(invoice.charge_id)\n        requests.delete("https://api.stripe.com/v1/" + invoice_id, {key})', 1)):
+            with self.subTest(call=call):
+                code = head.replace("PARAM", "session").replace("BODY", check + call)
+                result = self.scan({"app/tools.py": code, "requirements.txt": "langchain-core\nsqlalchemy\nstripe\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_python_helpers_that_use_the_credential(self):
+        made = 'client = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])\n'
+        check = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                 "            raise PermissionError()\n        client.refunds.create(charge=invoice.charge_id)\n        ")
+        service = "class Billing:\n    def __init__(self):\n        self." + made + "\n    def purge(self, cid):\n        self.client.customers.delete(cid)\n"
+        billing = {"app/billing.py": "import os\nimport stripe\n\n" + service}
+        shared = {"app/clients.py": "import os\nimport stripe\n" + made}
+        for setup, call, files, expected in (
+                ("    def purge(cid):\n        client.customers.delete(cid)\n", "purge(invoice_id)", {}, 1),
+                ("    def note(cid):\n        print(cid)\n", "note(invoice_id)", {}, 0),
+                ("    from .billing import Billing\n", "Billing().purge(invoice_id)", billing, 1),
+                ("    from .billing import purge\n", "purge(invoice_id)",
+                 {**shared, "app/billing.py": "from .clients import client\ndef purge(cid):\n    client.customers.delete(cid)\n"}, 1),
+                ("    from .billing import purge\n", "purge(invoice_id)",
+                 {**shared, "app/billing.py": "from . import clients\ndef purge(cid):\n    clients.client.customers.delete(cid)\n"}, 1)):
+            with self.subTest(setup=setup, call=call, files=files):
+                head, inner = (setup.lstrip(), "") if "import" in setup else ("", setup)
+                code = ("import os\nimport stripe\n" + head + self.PY_TOOLS.replace("\ndef build_tools(PARAM):\n", f"\n{made}\ndef build_tools(session):\n{inner}")
+                        .replace("BODY", check + call))
+                result = self.scan({"app/__init__.py": "", "app/tools.py": code, "requirements.txt": "langchain-core\nstripe\n", **files})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_a_tool_class_that_uses_the_credential_in_another_method(self):
+        code = """
+import os
+import stripe
+from crewai.tools import BaseTool
+client = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])
+
+class RemoveCustomer(BaseTool):
+    name: str = "remove_customer"
+    description: str = "Remove a customer"
+    org_id: str
+
+    def _purge(self, cid):
+        client.customers.delete(cid)
+
+    def _run(self, charge_id: str, customer_id: str) -> str:
+        charge = db.get(Charge, charge_id)
+        if charge.org_id != self.org_id:
+            raise PermissionError()
+        client.refunds.create(charge=charge.stripe_id)
+        CALL
+        return "ok"
+"""
+        for call, expected in (("self._purge(customer_id)", 1), ("print(customer_id)", 0)):
+            with self.subTest(call=call):
+                result = self.scan({"app/tools.py": code.replace("CALL", call), "requirements.txt": "crewai\nstripe\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_python_client_arguments_next_to_ctx(self):
+        body = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != user_id:\n"
+                "            raise PermissionError()\n        db.delete(invoice)")
+        self.assertEqual(1, self.py_found("ctx, user_id", body))
+        self.assertEqual(0, self.py_found("user_id", body))
+
+    def test_a_typed_database_session_with_a_caller_field(self):
+        body = ("invoice = session.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                "            raise PermissionError()\n        session.delete(invoice)")
+        self.assertEqual(1, self.py_found("session: Session", body))
+        self.assertEqual(0, self.py_found("session", body))
+
+    def test_a_database_session_is_not_the_caller(self):
+        for param, body in (("session: Session", "invoice = session.get(Invoice, invoice_id)\n        session.delete(invoice)"),
+                            ("session", "invoice = session.get(Invoice, invoice_id)\n        session.delete(invoice)"),
+                            ("session", "invoice = session.query(Invoice).filter_by(id=invoice_id).first()\n"
+                                        "        session.delete(invoice)")):
+            with self.subTest(param=param, body=body):
+                self.assertEqual(1, self.py_found(param, body))
+
+
+if __name__ == "__main__":
+    unittest.main()
