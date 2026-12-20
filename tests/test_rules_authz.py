@@ -1647,6 +1647,9 @@ export async function requireAdmin(session) {
                 self.assertEqual([], self.payouts(gate + used, guards, write))
         self.assertEqual(1, len(self.payouts(gate, guards)))
         self.assertEqual(1, len(self.payouts("  const { ok } = await adminGate();", guards, create + ", { ok: true }")), "a key, not the answer")
+        for work in ("return allow(session);", "await audit(session.user);\n  return { ok: true };"):
+            with self.subTest(work=work):
+                self.assertEqual(1, len(self.payouts(gate, guards.replace("return { ok: true };", work))), "the early exit guards only this work")
 
     def test_role_checks_that_may_not_run(self):
         roles = 'import { assertRole } from "./roles";\nexport async function adminGate(session, strict) { if (strict) { assertRole(session.user, "admin"); } }\n'

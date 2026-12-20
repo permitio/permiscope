@@ -1599,9 +1599,11 @@ class _Project:
             return _Verdict("public", "none", f"{label} (public / identity optional, {where})")
         return _Verdict(resolved=not body.unread_checks)
 
-    def credit_guards(self, f: JsFile, fn: Func, body: BodyAnalysis, middleware: bool = False) -> None:
-        """Credit the checks that other functions make and the function acts on, or that throw. Middleware also returns
-        early for other reasons, so there only a 401 or 403 makes a call that cannot be read a possible check."""
+    def credit_guards(self, f: JsFile, fn: Func, body: BodyAnalysis, middleware: bool = False) -> List[Tuple[int, BodyAnalysis]]:
+        """Credit the checks that other functions make and the function acts on, or that throw, and return them with the
+        lines of their calls. Middleware also returns early for other reasons, so there only a 401 or 403 makes a call
+        that cannot be read a possible check."""
+        credited: List[Tuple[int, BodyAnalysis]] = []
         for use in _guard_uses(f, fn):
             gate = _role_gate(use)
             if gate is not None:
@@ -1610,12 +1612,16 @@ class _Project:
                                     unread=not use.leaves and _answer_is_unused(f, fn, use.callee, use.line))
             if refusal.verdict == "enforced" or refusal.identifies and use.denies:
                 body.authn.append(Hit(use.line, use.text))
-                body.roles += [hit for hit in refusal.roles if hit.enforced]
-                body.permissions += [hit for hit in refusal.permissions if hit.enforced]
-                body.ownership += [hit for hit in refusal.ownership if hit.enforced]
+                # Copies: the refusal is kept for other callers, and `analyze_handler` may take back what it credits here.
+                roles, permissions, ownership = ([replace(hit) for hit in hits if hit.enforced] for hits in (
+                    refusal.roles, refusal.permissions, refusal.ownership))
+                checks = BodyAnalysis(roles=roles, permissions=permissions, ownership=ownership)
+                body.merge(checks)
+                credited.append((use.line, checks))
             elif refusal.verdict == "unknown" and (use.denies or not middleware and (use.own or refusal.delegated)) or (
                     use.denies and _is_given_the_request(fn, use) and self.resolve_func(f, use.callee) is None):
                 body.unread_checks.append(Hit(use.line, use.text))
+        return credited
 
     def _refusal(self, f: JsFile, callee: str, throws: bool = False, unread: bool = False, depth: int = 0) -> "_Refusal":
         """Whether a function turns a caller away: by throwing, or (unless ``throws``) by what it returns, which is dropped when ``unread``."""
@@ -2470,10 +2476,9 @@ class _Builder:
         unresolved = False
         followed = 0
         request_like = set(id_params) | set(req_vars)
-        helpers: List[Tuple[int, BodyAnalysis]] = []
         called_at: Dict[int, int] = {}
         body.changes_nothing = _returns_a_constant(f, fn)
-        self.p.credit_guards(f, fn, body)
+        helpers = self.p.credit_guards(f, fn, body)
         returned = _returned_calls(f, fn)
         for factory, args in _curried_returns(f, fn) if depth < _MAX_DELEGATION else ():
             # The handler hands the request to a function that another one makes: read the function that is made.
