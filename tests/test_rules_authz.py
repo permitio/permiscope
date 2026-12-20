@@ -1858,9 +1858,10 @@ def require_admin_inner(user):
         self.assertEqual(1, self.py_payouts("    ok = is_platform_admin(user)",
                                             after="    if not ok:\n        raise HTTPException(status_code=403)\n"), "read after the write")
 
-    @unittest.skipIf(sys.version_info < (3, 10), "match needs Python 3.10 to parse")
     def test_a_python_gate_in_one_case(self):
-        self.assertEqual(1, self.py_payouts('    match body["kind"]:\n        case "big":\n            require_admin(user)'))
+        """A gate in one `case` leaves the others open. Python 3.9 cannot parse `match`, so the file yields no route there."""
+        expected = 1 if sys.version_info >= (3, 10) else 0
+        self.assertEqual(expected, self.py_payouts('    match body["kind"]:\n        case "big":\n            require_admin(user)'))
 
     def test_python_owner_of_the_callers_own_record(self):
         """`require_workspace_owner(user)` checks the caller's workspace, not the document the handler deletes."""
