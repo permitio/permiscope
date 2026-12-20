@@ -14,7 +14,7 @@ import re
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import catalog, lexer
 from .config import Config
@@ -1009,6 +1009,7 @@ class _PathChecks:
 
     def __init__(self, p: "_Project", path: str, full: str) -> None:
         self.p, self.path, self.full = p, path, full
+        self.read: Dict[Tuple[str, int], object] = {}  # (file, where an `if` or `switch` starts) -> what its condition comes to
 
     def made(self, fn: Func, depth: int = 0) -> Optional[bool]:
         """True or False, or None when it cannot be known. Middleware without conditions on the path checks every one."""
@@ -1054,29 +1055,25 @@ class _PathChecks:
     @staticmethod
     def _in_a_callback(g: JsFile, fn: Func, at: int) -> bool:
         """Whether a statement belongs to a function inside the middleware that is not middleware itself."""
-        for m in _FUNCTION_BODY.finditer(g.skel, fn.body_start + 1, at):
-            if at < lexer.find_matching(g.skel, m.end() - 1) and not re.search(r"\bnext\b", m.group()) and not re.search(
-                    r"\breturn\s+(?:async\s*)?$", g.skel[max(fn.body_start, m.start() - 20): m.start()]):
-                return True
-        return False
+        callbacks = _layout(g.skel, fn.body_start, fn.body_end).callbacks
+        i = bisect_left(callbacks, (at,)) - 1
+        return i >= 0 and at < callbacks[i][1]
 
     def _reached(self, g: JsFile, fn: Func, at: int) -> object:
         """Whether the conditions around a statement hold."""
         found: List[object] = []
-        for m in re.compile(r"\bif\s*\(").finditer(g.skel, fn.body_start, at):
-            close = lexer.find_matching(g.skel, m.end() - 1)
-            if not 0 < close < at:
-                continue
-            then_end = _statement_end(g.skel, close + 1, fn.body_end)
-            other = re.compile(r"\s*else\b").match(g.skel, then_end, fn.body_end)
-            if at < then_end:
-                found.append(self.holds(g, fn, g.code[m.end(): close], m.start(), {}))
-            elif other and at < _statement_end(g.skel, other.end(), fn.body_end):
-                found.append(_not(self.holds(g, fn, g.code[m.end(): close], m.start(), {})))
-        for m in re.compile(r"\bswitch\s*\(").finditer(g.skel, fn.body_start, at):
-            close = lexer.find_matching(g.skel, m.end() - 1)
-            if 0 < close < at < _statement_end(g.skel, close + 1, fn.body_end):
-                found.append("?" if self._text(g, fn, g.code[m.end(): close], m.start(), {}) is not None else None)
+        branches = _layout(g.skel, fn.body_start, fn.body_end).branches
+        i = bisect_left(branches, (at,)) - 1
+        while i >= 0:
+            start, close, then_end, end, word, around = branches[i]
+            if close < at < end:
+                if (g.path, start) not in self.read:
+                    tested = g.code[g.skel.index("(", start) + 1: close]
+                    self.read[g.path, start] = self.holds(g, fn, tested, start, {}) if word == "if" else (
+                        "?" if self._text(g, fn, tested, start, {}) is not None else None)
+                value = self.read[g.path, start]
+                found.append(value if at < then_end else _not(value))
+            i = around
         return _all_of(found) if found else True
 
     def holds(self, g: JsFile, fn: Optional[Func], expr: str, at: int, env: Dict[str, str], depth: int = 0) -> object:
@@ -1230,21 +1227,71 @@ def _split_operator(text: str, skel: str, operator: str) -> List[str]:
     return [*out, text[start:]]
 
 
-def _statement_end(skel: str, at: int, limit: int) -> int:
-    """End of the statement that starts at ``at``: a block, an ``if`` with its ``else``, or an expression."""
-    while at < limit and skel[at].isspace():
-        at += 1
-    if skel[at: at + 1] == "{":
-        close = lexer.find_matching(skel, at)
-        return close + 1 if close > 0 else limit
-    m = re.compile(r"if\s*\(").match(skel, at)
-    close = lexer.find_matching(skel, m.end() - 1) if m else -1
-    if close < 0:
-        end = _value_end(skel, at, limit)
-        return end + 1 if skel[end: end + 1] == ";" else end
-    end = _statement_end(skel, close + 1, limit)
-    other = re.compile(r"\s*else\b").match(skel, end, limit)
-    return _statement_end(skel, other.end(), limit) if other else end
+def _statement_end(skel: str, at: int, limit: int, known: Optional[Dict[int, int]] = None) -> int:
+    """End of the statement that starts at ``at``: a block, an ``if`` with its ``else``, or an expression. ``known`` has the
+    end of each ``if`` that was read already."""
+    while True:
+        while at < limit and skel[at].isspace():
+            at += 1
+        if known and at in known:
+            return known[at]
+        if skel[at: at + 1] == "{":
+            close = lexer.find_matching(skel, at)
+            return close + 1 if close > 0 else limit
+        m = re.compile(r"if\s*\(").match(skel, at)
+        close = lexer.find_matching(skel, m.end() - 1) if m else -1
+        if close < 0:
+            end = _value_end(skel, at, limit)
+            return end + 1 if skel[end: end + 1] == ";" else end
+        end = _statement_end(skel, close + 1, limit, known)
+        other = _ELSE.match(skel, end, limit)
+        if not other:
+            return end
+        at = other.end()
+
+
+_ELSE = re.compile(r"\s*else\b")
+_HEADER = re.compile(r"(?<![\w$.])(if|for|while|switch|catch|with)\s*(?:await\s*)?\(")
+
+
+class _Layout(NamedTuple):
+    """The statements of a function that decide whether others run, in order."""
+    headers: Dict[int, str]  # closing parenthesis of `if (...)`, `for (...)`, ... -> the word before it
+    branches: List[Tuple[int, int, int, int, str, int]]  # an `if` or `switch`: start, end of its condition, of its branch, and of its `else`, the word, and the index of the one around it
+    callbacks: List[Tuple[int, int]]  # outermost functions in it that are not middleware themselves
+
+
+@lru_cache(maxsize=16)
+def _layout(skel: str, start: int, end: int) -> _Layout:
+    headers: Dict[int, str] = {}
+    known: Dict[int, int] = {}
+    read: List[Tuple[int, int, int, int, str]] = []
+    for m in reversed(list(_HEADER.finditer(skel, start, end))):  # the last one first, so that a chain of `else if` is read once
+        close, word = lexer.find_matching(skel, m.end() - 1), m.group(1)
+        if not 0 < close < end:
+            continue
+        headers[close] = word
+        if word in ("if", "switch"):
+            then_end = _statement_end(skel, close + 1, end, known)
+            other = _ELSE.match(skel, then_end, end) if word == "if" else None
+            whole = _statement_end(skel, other.end(), end, known) if other else then_end
+            read.append((m.start(), close, then_end, whole, word))
+            if word == "if":
+                known[m.start()] = whole
+    branches: List[Tuple[int, int, int, int, str, int]] = []
+    around = -1
+    for one in reversed(read):
+        while around >= 0 and branches[around][3] <= one[0]:
+            around = branches[around][5]
+        branches.append((*one, around))
+        around = len(branches) - 1
+    callbacks: List[Tuple[int, int]] = []
+    for m in _FUNCTION_BODY.finditer(skel, start + 1, end):
+        close = lexer.find_matching(skel, m.end() - 1)
+        if close > (callbacks[-1][1] if callbacks else 0) and not re.search(r"\bnext\b", m.group()) and not re.search(
+                r"\breturn\s+(?:async\s*)?$", skel[max(start, m.start() - 20): m.start()]):
+            callbacks.append((m.end() - 1, close))
+    return _Layout(headers, branches, callbacks)
 
 
 _MAX_REEXPORTS = 8
@@ -3346,7 +3393,7 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
         if any(not v.resolved or v.authn in ("enforced", "unknown") for v in verdicts):
             mw.auth = "unknown"
     if mw.auth == "enforced" and exported is not None:
-        mw.role_check = lambda path, method: _middleware_role(p, exported, path, method)
+        mw.role_check = lambda path, method: _RoleChecks(p, exported, path, method).found()
     return mw
 
 
@@ -3359,121 +3406,217 @@ _NEGATIVE_ROLE = re.compile(
     rf"""|!\s*\[([^\]]*)\]\s*\.\s*includes\s*\(\s*(?:{_CHAIN})?role\s*\)"""
     rf"""|!\s*{_CHAIN}roles?\s*[?!]?\.\s*(?:includes|has|some)\s*\(([^()]*)\)"""
     rf"""|!\s*{_CHAIN}is_?(?:[Aa]dmin|(?:super|Super)_?[Aa]dmin|[Ss]taff)""")
-_METHOD_TEST = re.compile(r"""(?:req|request)\s*\.\s*method\s*(===|!==|==|!=)\s*['"](\w+)['"]|['"](\w+)['"]\s*(===|!==|==|!=)\s*(?:req|request)\s*\.\s*method""")
 # Roles that ordinary users don't have. Middleware that only asks for *some* role lets every user through.
 _PRIVILEGED_ROLE = re.compile(r"(?i)[\w:.-]*(?:admin|owner|staff|superuser|root|operator)[\w:.-]*")
-# Where a role can come from that the client controls: a cookie, a header, the URL, the body, a token decoded without
-# verification, or Supabase's `user_metadata`, which users can edit themselves.
-_CLIENT_ROLE = re.compile(r"(?i)\b(?:cookies?|headers?|searchParams|query|params|body|user_metadata|userMetadata|"
-                          r"localStorage|sessionStorage|jwtDecode|decodeJwt|decode|atob|JSON\s*\.\s*parse)\b")
-_ROLE_NAME = re.compile(r"(?<![\w$.])(role|userRole|user_role)(?![\w$])")
+_NAMES = r"[A-Za-z_$][\w$]*(?:\s*[?!]?\.\s*[A-Za-z_$][\w$]*)*"
+_FIRST_VALUE = re.compile(r"(?<![\w$.])" + _NAMES)
+_REQUEST_METHOD = re.compile(r"(?:[\w$]+\.)?(?:req|request)\??\.method")
+_LOWERED = re.compile(r"\??\.\s*toLowerCase\s*\(\s*\)\s*$")
+# Calls that verify a session or a token, when the project does not define them, and what may follow a call or a name.
+_VERIFIES = re.compile(r"jwtVerify|jwtDecrypt|verify\w*|unseal\w*|getToken|auth|getAuth|currentUser|getCurrentUser|getUser|getClaims|get\w{0,30}Session")
+_VALUE_HEAD = re.compile(r"[\s(]*(?:await\b[\s(]*)?(" + _NAMES + r")\s*(?:" + _GENERICS + r"(\())?")
+_MEMBERS = re.compile(r"(?:\s*(?:\)|!(?!\s*\.)|[?!]?\.\s*[A-Za-z_$][\w$]*))*\s*(?:as\s+[\w$.<>\[\]|,\s]{1,200})?")
+_NO_VALUE = re.compile(r"""(?:null|undefined|false|\{\s*\}|(['"`])([\w:.-]*)\1)?""")
+_USERS_EDIT = re.compile(r"(?i)(?:user|unsafe)_?metadata")  # Supabase's and Clerk's: users can change them themselves
+# A value returned by middleware that ends the request. `NextResponse.next()` and other rewrites let it through.
+_ENDS_IT = re.compile(
+    r"(?:new\s+(?:Next)?Response|(?:Next)?Response\s*\.\s*(?:json|error)|(?:[\w$]+\s*\.\s*){0,4}(?i:redirect|forbid|unauthori[sz]ed|deny|denied|reject|notFound)\w*)"
+    r"\s*" + _GENERICS + r"\("
+    r"|(?:Next)?Response\s*\.\s*rewrite\s*\((?=\s*(?:new\s+URL\s*\(\s*)?['\"`][^'\"`\n]{0,200}(?i:40[134]|unauthori[sz]ed|forbidden|denied|not-?found))")
+_MAX_ROLE_TESTS = 20  # per middleware function
+_MAX_VALUES = 6  # assigned to a name, or returned by a function, that are followed
 
 
-def _middleware_role(p: _Project, fn: Func, route_path: str, method: str) -> Tuple[str, List[str]]:
-    """("role", evidence) when Next.js middleware turns callers without a privileged role away on this route: an ``if``
-    whose condition holds here and tests that the caller, by a role the server set, lacks the role, and whose branch
-    only refuses. Exits that let the request through before it, on this path, void it."""
-    g = p.files[fn.file]
-    path = re.sub(r":\w+\*", "x/y", re.sub(r":\w+(?!\w*\*)", "x", route_path))
-    checks = _PathChecks(p, path, path)
+class _RoleChecks(_PathChecks):
+    """Whether Next.js middleware turns callers without a privileged role away on one path and method.
 
-    def bare(part: str) -> str:
-        part = part.strip()
-        while part[:1] == "(" and lexer.find_matching(lexer.skeleton_js(part), 0) == len(part) - 1:
-            part = part[1:-1].strip()
-        return part
+    It does with an ``if`` whose condition holds there and tests that the caller, by a role the server set, lacks the
+    role, and whose branch only refuses. An exit before it that can let the request through voids it.
+    """
 
-    def part_holds(part: str, at: int) -> bool:
-        part = bare(part)
-        tested = _METHOD_TEST.fullmatch(part)
-        if tested:
-            op, name = (tested.group(1), tested.group(2)) if tested.group(1) else (tested.group(4), tested.group(3))
-            return method.upper() not in ("ANY", "") and (name.upper() == method.upper()) == (op[0] == "=")
-        return checks.holds(g, fn, part, at, {}) is True
+    def __init__(self, p: _Project, fn: Func, route_path: str, method: str) -> None:
+        path = re.sub(r":\w+\*", "x/y", re.sub(r":\w+(?!\w*\*)", "x", route_path))
+        super().__init__(p, path, path)
+        self.fn, self.method = fn, method.upper()
+        self.trusted: Dict[Tuple[str, int, str], bool] = {}  # (file, function, variable) -> whether the server set it
 
-    def trusted_role(part: str, at: int) -> bool:
-        """Whether the role tested is one the server set, and privileged."""
-        m = _NEGATIVE_ROLE.fullmatch(part)
-        if not m or _CLIENT_ROLE.search(part):
-            return False
-        named = [m.group(2) or m.group(4)] if (m.group(2) or m.group(4)) else re.findall(r"""['"]([\w:.-]+)['"]""", m.group(5) or m.group(6) or "")
-        if (m.group(5) is not None or m.group(6) is not None) and not named:
-            return False
-        if named and not all(_PRIVILEGED_ROLE.fullmatch(name) for name in named):
-            return False
-        name = _ROLE_NAME.search(part)
-        if name and not re.search(rf"[\w$]\s*[?!]?\.\s*{name.group(1)}\b", part):
-            # A bare `role`: read where it was set.
-            decl = None
-            declared = re.compile(rf"\b(?:const|let|var)\s+(?:{name.group(1)}|\{{[^}}]*\b{name.group(1)}\b[^}}]*\}})\s*(?::[^=]+)?=\s*")
-            for d in declared.finditer(g.skel, fn.body_start, at):
-                decl = d
-            if decl is None:
-                return False
-            value = g.code[decl.end(): _value_end(g.skel, decl.end(), at)]
-            if _CLIENT_ROLE.search(value):
-                return False
-        return True
-
-    def refuses_only(start: int, end: int) -> bool:
-        """Whether every way out of a branch refuses the request, and nothing in it decides otherwise."""
-        skel = g.skel[start:end]
-        if re.search(r"\b(?:if|switch|for|while)\b|NextResponse\s*\.\s*next\s*\(|\bnext\s*\(|(?<![?.])\?(?![.?])", skel):
-            return False
-        exits = list(re.finditer(r"\b(return|throw)\b", skel))
-        return bool(exits) and all(e.group(1) == "throw" or _MW_REJECT.search(
-            g.code[start + e.start(): _value_end(g.skel, start + e.start(), end)]) for e in exits)
-
-    def caught(at: int) -> bool:
-        """Whether a `try` around the check catches its refusal without refusing in turn."""
-        for t in re.finditer(r"\btry\s*\{", g.skel[:at]):
-            if t.start() < fn.body_start:
+    def found(self) -> Tuple[str, List[str]]:
+        """("role", evidence), or ("none", [])."""
+        fn, g = self.fn, self.p.files[self.fn.file]
+        let_through = None
+        tests = 0
+        for start, close, then_end, _, word, _ in _layout(g.skel, fn.body_start, fn.body_end).branches:
+            condition = g.code[g.skel.index("(", start) + 1: close]
+            if word != "if" or len(condition) > 2000 or not _NEGATIVE_ROLE.search(condition):
                 continue
-            close = lexer.find_matching(g.skel, t.end() - 1)
-            if close > at:
-                handler = re.compile(r"\s*catch\b[^{]*\{").match(g.skel, close + 1)
-                if handler:
-                    h_end = lexer.find_matching(g.skel, handler.end() - 1)
-                    if not re.search(r"\bthrow\b", g.skel[handler.end(): h_end]) and not _MW_REJECT.search(g.code[handler.end(): h_end]):
-                        return True
-        return False
+            tests += 1
+            let_through = self._let_through() if let_through is None else let_through
+            if tests > _MAX_ROLE_TESTS or start > let_through:
+                break
+            if self._lacks_role(g, condition, start) and self._refuses_only(g, close + 1, then_end) and self._always_run(g, start) \
+                    and self._reached(g, fn, start) is True:
+                text = " ".join(condition.split())[:80]
+                return "role", [f"{g.path}:{g.line(start)}: role check `{text}` in middleware (optimistic; its conditions "
+                                "were read as covering this path)"]
+        return "none", []
 
-    def let_through_before(at: int) -> bool:
-        """Whether a `return` before the check can let this request through without it."""
-        for r in re.finditer(r"\breturn\b", g.skel[fn.body_start:at]):
-            pos = fn.body_start + r.start()
-            if checks._in_a_callback(g, fn, pos):
-                continue
-            if _MW_REJECT.search(g.code[pos: _value_end(g.skel, pos, at)]):
-                continue
-            if checks._reached(g, fn, pos) in (True, "?"):
+    def _text(self, g: JsFile, fn: Optional[Func], expr: str, at: int, env: Dict[str, str], depth: int = 0) -> Optional[str]:
+        if _REQUEST_METHOD.fullmatch(re.sub(r"\s", "", expr)):
+            return self.method if self.method != "ANY" else None
+        lowered = _LOWERED.search(expr)
+        if lowered:
+            text = self._text(g, fn, expr[: lowered.start()], at, env, depth)
+            return text and text.lower()
+        return super()._text(g, fn, expr, at, env, depth)
+
+    def _let_through(self) -> int:
+        """Where the first `return` is that can let this request through; the end of the function when there is none."""
+        fn, g = self.fn, self.p.files[self.fn.file]
+        return next((m.start() for m in re.compile(r"\breturn\b").finditer(g.skel, fn.body_start, fn.body_end)
+                     if not self._in_a_callback(g, fn, m.start())
+                     and not self._refuses(g, g.code[m.end(): _value_end(g.skel, m.end(), fn.body_end)])
+                     and self._reached(g, fn, m.start()) is not False), fn.body_end)
+
+    def _lacks_role(self, g: JsFile, condition: str, at: int) -> bool:
+        """Whether a condition holds here for every caller without a privileged role."""
+        for disjunct in _split_operator(condition, lexer.skeleton_js(condition), "||"):
+            parts = [_bare(part) for part in _split_operator(_bare(disjunct), lexer.skeleton_js(_bare(disjunct)), "&&")]
+            roles = [part for part in parts if _NEGATIVE_ROLE.fullmatch(part)]
+            if roles and all(self._privileged(g, part) for part in roles) and all(
+                    part in roles or self.holds(g, self.fn, part, at, {}) is True for part in parts):
                 return True
         return False
 
-    for m in re.compile(r"\bif\s*\(").finditer(g.skel, fn.body_start, fn.body_end):
+    def _privileged(self, g: JsFile, part: str) -> bool:
+        """Whether a role test names only privileged roles, and reads the role from where only the server sets it."""
+        m = _NEGATIVE_ROLE.fullmatch(part)
+        if not m:
+            return False
+        named: Optional[List[str]] = []
+        if m.group(2) or m.group(4):
+            named = [m.group(2) or m.group(4)]
+        elif m.group(5) is not None:
+            named = _string_items(f"[{m.group(5)}]") or None
+        elif m.group(6) is not None:
+            named = re.findall(r"""['"]([\w:.-]+)['"]""", m.group(6)) or None
+        read = _FIRST_VALUE.search(lexer.skeleton_js(part))
+        return named is not None and all(_PRIVILEGED_ROLE.fullmatch(name) for name in named) and self._server_set(
+            g, self.fn, read.group() if read else "")
+
+    def _server_set(self, g: JsFile, fn: Func, expr: str, depth: int = 0) -> bool:
+        """Whether only the server can have set a value: it comes out of a call that verifies a session or a token, or is the
+        `auth` that a wrapper put on the request. A variable counts when everything assigned to it does."""
+        literal = _NO_VALUE.fullmatch(expr.strip())
+        if literal:
+            return not _PRIVILEGED_ROLE.fullmatch(literal.group(2) or "")
+        skel = lexer.skeleton_js(expr)
+        for operator in ("??", "||"):
+            parts = _split_operator(expr, skel, operator)
+            if len(parts) > 1:
+                return all(self._server_set(g, fn, part, depth) for part in parts)
+        m = _VALUE_HEAD.match(skel)
+        if not m or depth > 4 or len(expr) > 2000 or _USERS_EDIT.search(skel):
+            return False
+        names = re.split(r"\s*[?!]?\.\s*", m.group(1))
+        called = lexer.find_matching(skel, m.end() - 1) if m.group(2) else m.end() - 1
+        if called < 0 or not _MEMBERS.fullmatch(skel, called + 1):
+            return False
+        if m.group(2):
+            helper = self.p.resolve_func(g, m.group(1))
+            if helper is None:
+                return bool(_VERIFIES.fullmatch(names[-1]))
+            h = self.p.files[helper.file]
+            values = _returned(h, helper)
+            return 0 < len(values) <= _MAX_VALUES and all(self._server_set(h, helper, value, depth + 1) for value in values)
+        if names[0] in fn.params:
+            return fn is self.fn and names[1:2] in (["auth"], ["nextauth"])
+        key = (g.path, fn.body_start, names[0])
+        if key not in self.trusted:
+            self.trusted[key] = False  # a variable set from itself
+            assigned = _assigned(g, fn, names[0])
+            self.trusted[key] = 0 < len(assigned) <= _MAX_VALUES and all(
+                not _USERS_EDIT.search(pattern) and self._server_set(g, fn, value, depth + 1) for pattern, value in assigned)
+        return self.trusted[key]
+
+    def _refuses_only(self, g: JsFile, start: int, end: int) -> bool:
+        """Whether every way out of a branch refuses the request, and nothing in it decides otherwise."""
+        skel = g.skel[start:end]
+        exits = list(re.finditer(r"\b(?:return|throw)\b", skel))
+        return bool(exits) and not re.search(r"\b(?:if|switch|for|while|try)\b|\bnext\s*\(", skel) and all(
+            e.group() == "throw" or self._refuses(g, g.code[start + e.end(): _value_end(g.skel, start + e.end(), end)]) for e in exits)
+
+    def _refuses(self, g: JsFile, expr: str, depth: int = 0) -> bool:
+        """Whether a value that middleware returns is itself a response that ends the request."""
+        expr = re.sub(r"^\s*(?:await\s+)?", "", expr).rstrip()
+        skel = lexer.skeleton_js(expr)
+        parts = _split_operator(expr, re.sub(r"\?[.?]", "  ", skel), "?")
+        if len(parts) == 2:
+            parts = _split_operator(parts[1], lexer.skeleton_js(parts[1]), ":")
+            return len(parts) == 2 and all(self._refuses(g, part, depth) for part in parts)
+        m = _ENDS_IT.match(expr)
+        called = re.match(r"([A-Za-z_$][\w$]*)\s*\(", skel)
+        helper = self.p.resolve_func(g, called.group(1)) if called else None
+        if called and helper is not None:
+            h = self.p.files[helper.file]
+            values = _returned(h, helper)
+            return depth < 3 and lexer.find_matching(skel, called.end() - 1) == len(skel) - 1 and 0 < len(values) <= _MAX_VALUES and all(
+                self._refuses(h, value, depth + 1) for value in values)
+        return m is not None and lexer.find_matching(skel, m.end() - 1) == len(skel) - 1
+
+    def _always_run(self, g: JsFile, at: int) -> bool:
+        """Whether a statement of the middleware sits only in `if`, `else`, `try`, and bare blocks, and every `catch` around it refuses."""
+        headers = _layout(g.skel, self.fn.body_start, self.fn.body_end).headers
+
+        def before(pos: int) -> Tuple[str, str]:
+            """What a statement follows: its last characters, and the word of the header when it ends in one."""
+            while g.skel[pos - 1].isspace():
+                pos -= 1
+            return g.skel[max(self.fn.body_start, pos - 5): pos], headers.get(pos - 1, "")
+
+        if before(at)[1] not in ("", "if"):
+            return False
+        for m in re.compile(r"[\[({]").finditer(g.skel, self.fn.body_start + 1, at):
+            close = lexer.find_matching(g.skel, m.start())
+            if 0 < close < at:
+                continue
+            text, word = before(m.start())
+            if close < 0 or m.group() != "{" or word != "if" and not re.search(r"(?:\b(?:else|try)|[;{}])$", text):
+                return False
+            handler = re.compile(r"\s*catch\b[^{]{0,300}\{").match(g.skel, close + 1) if text.endswith("try") else None
+            if handler and not self._refuses_only(g, handler.end(), lexer.find_matching(g.skel, handler.end() - 1)):
+                return False
+        return True
+
+
+def _bare(part: str) -> str:
+    part = part.strip()
+    while part[:1] == "(" and lexer.find_matching(lexer.skeleton_js(part), 0) == len(part) - 1:
+        part = part[1:-1].strip()
+    return part
+
+
+def _returned(g: JsFile, fn: Func) -> List[str]:
+    """What a function returns."""
+    body = g.skel[fn.body_start: fn.body_end]
+    if not body.lstrip().startswith("{"):
+        return [g.code[fn.body_start: fn.body_end]]
+    return [g.code[m.end(): _value_end(g.skel, m.end(), fn.body_end)] for m in re.compile(r"\breturn\b").finditer(g.skel, fn.body_start, fn.body_end)
+            if not _PathChecks._in_a_callback(g, fn, m.start())]
+
+
+def _assigned(g: JsFile, fn: Func, name: str) -> List[Tuple[str, str]]:
+    """(pattern, value) of everything that a function assigns to a name or to a property of it."""
+    typed = r"\s*(?::(?:[^=;(){}\n]|\{[^{}=]{0,200}\}){0,200})?"
+    word = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
+    out = []
+    for m in re.compile(word + r"(?:\s*[?!]?\.\s*[\w$]+){0,8}" + typed + r"(?:\?\?|\|\||&&)?=(?![=>])").finditer(g.skel, fn.body_start, fn.body_end):
+        out.append(("", g.code[m.end(): _value_end(g.skel, m.end(), fn.body_end)]))
+    for m in re.compile(r"(?:\b(?:const|let|var)|\()\s*[\[{]").finditer(g.skel, fn.body_start, fn.body_end):
         close = lexer.find_matching(g.skel, m.end() - 1)
-        if not 0 < close < fn.body_end or close - m.end() > 2000 or checks._in_a_callback(g, fn, m.start()):
-            continue
-        condition = g.code[m.end(): close]
-        if not _NEGATIVE_ROLE.search(condition):
-            continue
-        branch_end = _statement_end(g.skel, close + 1, fn.body_end)
-        if not refuses_only(close + 1, branch_end):
-            continue
-        skel = lexer.skeleton_js(condition)
-        found = False
-        for disjunct in _split_operator(condition, skel, "||"):
-            parts = [bare(part) for part in _split_operator(disjunct, lexer.skeleton_js(disjunct), "&&") if part.strip()]
-            roles = [part for part in parts if _NEGATIVE_ROLE.fullmatch(part)]
-            if roles and all(trusted_role(part, m.start()) for part in roles) and all(
-                    part in roles or part_holds(part, m.start()) for part in parts):
-                found = True
-                break
-        if found and checks._reached(g, fn, m.start()) is True and not caught(m.start()) and not let_through_before(m.start()):
-            text = " ".join(condition.split())[:80]
-            return "role", [f"{g.path}:{g.line(m.start())}: role check `{text}` in middleware (optimistic; its conditions "
-                            "were read as covering this path)"]
-    return "none", []
+        equals = re.compile(typed + r"=(?![=>])").match(g.skel, close + 1, fn.body_end) if close > 0 else None
+        if equals and re.search(word, g.skel[m.end(): close]):
+            out.append((g.code[m.end(): close], g.code[equals.end(): _value_end(g.skel, equals.end(), fn.body_end)]))
+    return out
 
 
 def _next_matchers(f: JsFile) -> Tuple[Optional[List[str]], bool]:

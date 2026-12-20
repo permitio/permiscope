@@ -1863,15 +1863,16 @@ class RoleChecksInNextMiddleware(unittest.TestCase):
              "  return Response.json(await db.settlement.create({ data: { batchId: body.batchId } }));\n}\n")
     FORBID = 'return NextResponse.json({ error: "forbidden" }, { status: 403 });'
 
-    def scan(self, body, extra="", route=None, matcher='["/api/:path*"]', extra_files=None):
+    def scan(self, body, extra="", route=None, matcher='["/api/:path*"]', extra_files=None,
+             anonymous='NextResponse.redirect(new URL("/login", req.url))'):
         middleware = f"""
 import {{ NextResponse }} from "next/server";
 import {{ auth }} from "@/auth";
 {extra}
-export default auth((req) => {{
+export default auth(async (req) => {{
   const pathname = req.nextUrl.pathname;
   const role = req.auth?.user.role;
-  if (!req.auth) return NextResponse.redirect(new URL("/login", req.url));
+  if (!req.auth) return {anonymous};
 {body}
 }});
 export const config = {{ matcher: {matcher} }};
@@ -1896,6 +1897,18 @@ export const config = {{ matcher: {matcher} }};
             "path test in a constant": f'  const isAdminPath = pathname.startsWith("/api/admin");\n  if (isAdminPath && role !== "admin") {forbid}',
             "earlier exit for other paths": ('  if (pathname.startsWith("/api/public")) return NextResponse.next();\n'
                                              f'  if (role !== "admin") {forbid}'),
+            "earlier exit for a preflight": f'  if (req.method === "OPTIONS") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "inside a test of this method": f'  if (req.method === "POST") {{ if (role !== "admin") {forbid} }}',
+            "method in a constant": f'  const method = req.method.toLowerCase();\n  if (method !== "get" && role !== "admin") {forbid}',
+            "verified token": ('  const { payload } = await jwtVerify(req.cookies.get("token")?.value, secret);\n'
+                               f'  if (payload.role !== "admin") {forbid}', 'import { jwtVerify } from "jose";'),
+            "verified by a project function": (f'  const claims = await decrypt(req.cookies.get("token")?.value);\n  if (claims.role !== "admin") {forbid}',
+                                               'import { jwtVerify } from "jose";\nasync function decrypt(token) {\n'
+                                               "  const { payload } = await jwtVerify(token, secret);\n  return payload;\n}"),
+            "two refusals": ('  if (role !== "admin") {\n    return pathname.startsWith("/api") ? NextResponse.json({}, { status: 403 }) '
+                             ': NextResponse.redirect(new URL("/", req.url));\n  }'),
+            "project function that refuses": ('  if (role !== "admin") return deny();',
+                                              'const deny = () => NextResponse.json({ error: "forbidden" }, { status: 403 });'),
         }
         for name, case in cases.items():
             body, extra = case if isinstance(case, tuple) else (case, "")
@@ -1932,11 +1945,40 @@ export const config = {{ matcher: {matcher} }};
             "role users edit": f'  if (pathname.startsWith("/api/admin") && req.auth.user.user_metadata.role !== "admin") {forbid}',
             "any role at all": f'  if (!["viewer", "member", "admin"].includes(role)) {forbid}',
             "in a function nobody calls": f'  function check() {{ if (role !== "admin") {forbid} }}',
+            "in a method nobody calls": f'  const guards = {{ admin() {{ if (role !== "admin") {forbid} }} }};',
+            "user object from a cookie": ('  const user = JSON.parse(req.cookies.get("user")?.value ?? "{}");\n'
+                                          f'  if (user.role !== "admin") {forbid}'),
+            "flag of a cookie object": ('  const prefs = JSON.parse(req.cookies.get("prefs")?.value ?? "{}");\n'
+                                        f'  if (!prefs.isAdmin) {forbid}'),
+            "token nobody verified": f'  const payload = decodeJwt(req.cookies.get("token")?.value);\n  if (payload.role !== "admin") {forbid}',
+            "cookie store": f'  const store = await cookies();\n  const userRole = store.get("role")?.value;\n  if (userRole !== "admin") {forbid}',
+            "cookie helper": f'  const userRole = getCookie("role", {{ req }});\n  if (userRole !== "admin") {forbid}',
+            "headers in a constant": f'  const h = req.headers;\n  const userRole = h.get("x-role");\n  if (userRole !== "admin") {forbid}',
+            "role set again from a header": f'  let userRole = null;\n  userRole = req.headers.get("x-role");\n  if (userRole !== "admin") {forbid}',
+            "project function that reads the cookie": (f'  const userRole = getRole(req);\n  if (userRole !== "admin") {forbid}',
+                                                       'function getRole(req) { return req.cookies.get("role")?.value; }'),
+            "metadata users edit": f'  const meta = req.auth.user.user_metadata;\n  if (meta.role !== "admin") {forbid}',
+            "unsafe metadata": f'  if (req.auth.sessionClaims.unsafeMetadata.role !== "admin") {forbid}',
+            "earlier exit for this method": f'  if (req.method !== "GET") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "earlier exit on a header": f'  if (req.headers.get("x-skip") === "1") return NextResponse.next();\n  if (role !== "admin") {forbid}',
+            "earlier exit by a function": (f'  if (isApi(req)) return NextResponse.next();\n  if (role !== "admin") {forbid}',
+                                           'import { isApi } from "./lib/paths";'),
+            "earlier exit that names a refusal": ('  if (pathname.startsWith("/api")) return NextResponse.next({ headers: { "x-on-fail": "unauthorized" } });\n'
+                                                  f'  if (role !== "admin") {forbid}'),
+            "refusal caught and let through": ('  try {\n    if (role !== "admin") throw new Error("no");\n'
+                                               '  } catch (e) { console.error("forbidden", e); return NextResponse.next(); }'),
+            "response that continues": '  if (role !== "admin") return NextResponse.rewrite(new URL(req.url), { headers: { "x-reason": "forbidden" } });',
+            "response of an unknown function": ('  const res = NextResponse.next();\n  if (role !== "admin") return tag(res, "unauthorized");',
+                                                'import { tag } from "./lib/tag";'),
         }
         for name, case in cases.items():
             body, extra = case if isinstance(case, tuple) else (case, "")
             with self.subTest(name):
                 self.assertEqual(1, len(hits(self.scan(body, extra), "PSC-AUTHZ-003")))
+
+    def test_anonymous_requests_are_let_through(self):
+        result = self.scan(f'  if (role !== "admin") {self.FORBID}', anonymous="NextResponse.next()")
+        self.assertEqual(1, len(hits(result, "PSC-AUTHZ-003")))
 
     def test_a_role_variable_set_from_a_cookie(self):
         middleware = f"""
