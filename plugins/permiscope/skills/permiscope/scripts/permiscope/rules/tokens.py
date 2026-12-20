@@ -1482,19 +1482,40 @@ M005 = _meta(
     verify=("Check the gateway or identity provider (token introspection, session management) before dismissing.",),
 )
 
+# Code that can end a token before it expires. Each shape names a token, a session, or a `jti`, so that unrelated
+# words (`URL.revokeObjectURL(`, an ORM `session.delete(row)`, an IP block-list, a share's `revoked_at`) don't count.
 _TOKEN_REVOCATION = re.compile(
-    r"(?i)\brevoke\w*\s*\(|\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
-    r"\b(?:deny|block|black)_?list\w*\b(?!['\"]?\s*[:=]\s*(?:False|false|0)\b)|\btoken_blacklist\b|\bOutstandingToken\b|"
-    r"\bBlacklistedToken\b|\bjti\b[^\n]*(?:redis|cache|store|exists|find|has|includes|sismember)|"
-    r"(?:refresh_?tokens?|tokens?)\w*\s*\.\s*(?:delete\w*|update\w*|destroy|remove)\s*\(|sessions?\w*\s*\.\s*(?:delete\w*|update\w*)\s*\(|"
+    r"(?i)\brevoke\s*\(|\brevoke_?\w*?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|"
+    r"\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
+    r"\b(?:tokens?|jtis?|jwts?|sessions?)_?(?:deny|block|black)_?list\w*|"
+    r"\b(?:deny|block|black)_?list(?:ed)?_?(?:tokens?|jtis?|jwts?|sessions?)\w*|\bOutstandingToken\b|"
+    r"\bjti\b[^\n]*(?:redis|cache|store|exists|find|has|includes|sismember)|"
+    r"\b(?:has|exists|sismember|includes|findUnique|findFirst|findOne)\s*\([^\n]*\bjti\b|"
+    # `Token.deleteOne({ accessToken })`, `refreshTokens.destroy(...)`, `prisma.session.deleteMany({ ... })`
+    r"\b\w*tokens?\s*\.\s*(?:delete\w*|destroy|remove)\s*\(|\b\w*tokens?\s*\.\s*update\w*\s*\(\s*\{|"
+    r"\b\w*sessions?\s*\.\s*(?:delete\w*|update\w*|destroy)\s*\(\s*\{|"
+    r"(?-i:\bSession\.objects\b[^\n]*\.delete\s*\(|\bdelete\s*\(\s*\w*Session\b)|"
     # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`
-    r"\b(?:is_?)?revoked\w*|\b(?:has|exists|sismember|includes|get|findUnique|findFirst|findOne)\s*\([^\n]*\bjti\b|"
+    r"\brevoked_?(?:tokens?|jtis?|sessions?|refresh\w*)\b|"
+    r"\b(?:\w*tokens?|\w*sessions?|jti)\s*\.\s*(?:is_?)?revoked\w*|\brevoked[:_-]\$?\{|"
     # `payload.iat * 1000 < user.passwordChangedAt`: tokens issued before a change are refused
     r"\biat\b[^\n]*[<>][^\n]*(?:changed|valid|logged_?out|logout|revoked|issued_?after)|"
     r"(?:changed|valid|logged_?out|logout|revoked|issued_?after)\w*\b[^\n]*[<>][^\n]*\biat\b")
+# Browser code can't revoke a server-issued token, and its words (`revokeObjectURL`, a store's `sessionVersion`) mislead.
+_BROWSER_PATH = re.compile(r"(?i)\.(?:jsx|tsx|vue|svelte)$|(?:^|/)(?:components|hooks|frontend|client|widgets|stores?)/")
+_USE_CLIENT = re.compile(r"""^\s*['"]use client['"]""")
+
+
+def _browser_code(ctx: ScanContext, path: str) -> bool:
+    return not path.endswith(".py") and bool(_BROWSER_PATH.search(path) or _USE_CLIENT.match(ctx.code(path)))
+
+
 def _revocable(ctx: ScanContext) -> bool:
-    """Whether any code in the project can revoke a token before it expires."""
-    return any(_TOKEN_REVOCATION.search(ctx.code(path)) for path in ctx.paths(JS | PY))
+    """Whether any server code in the project can revoke a token before it expires."""
+    if "revocable" not in ctx.cache:
+        ctx.cache["revocable"] = any(_TOKEN_REVOCATION.search(ctx.code(path))
+                                     for path in ctx.paths(JS | PY) if not _browser_code(ctx, path))
+    return bool(ctx.cache["revocable"])
 
 
 _LOGOUT_PATH = re.compile(r"(?i)log-?_?out|sign-?_?out")

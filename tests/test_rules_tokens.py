@@ -847,6 +847,30 @@ app.post("/logout", async (req, res) => {
                 self.assertIn("can revoke a token", lifetime[0].message)
                 self.assertNotIn("cannot be withdrawn", lifetime[0].message)
 
+    # Words that look like revocation but end no token (found scanning open-source apps).
+    NOT_REVOCATION = {
+        "blob URL": ("src/auth.ts", "export function download(blob) { const url = URL.createObjectURL(blob); URL.revokeObjectURL(url); }\n"),
+        "ORM row delete": ("app/notes.py", "async def remove(session, note):\n    await session.delete(note)\n    await session.commit()\n"),
+        "IP block-list": ("src/auth.ts", "const blacklist = new Set(process.env.BLOCKED_IPS?.split(','));\n"
+                                         "export function allowed(ip) { return !blacklist.has(ip); }\n"),
+        "share revoked": ("src/auth.ts", "export async function revokeShare(id) {\n"
+                                         "  const revoked = await db.share.update({ where: { id }, data: { revoked_at: new Date() } });\n"
+                                         "  return revoked;\n}\n"),
+        "generated route": ("src/routeTree.gen.ts", "const SharedTokenRoute = SharedTokenRouteImport.update({ id: '/shared/$token' });\n"),
+        "browser store": ("web/src/stores/auth.ts", "export const useAuth = create((set) => ({ sessionVersion: 0, "
+                                                    "logout: () => set((s) => ({ sessionVersion: s.sessionVersion + 1 })) }));\n"),
+    }
+
+    def test_lookalikes_are_not_revocation(self):
+        for shape, (path, code) in self.NOT_REVOCATION.items():
+            with self.subTest(shape=shape):
+                files = {"src/auth.ts": self.ISSUE, "package.json": '{"dependencies": {"jsonwebtoken": "9.0.2"}}'}
+                files[path] = files.get(path, "") + code
+                result = scan_files(files)
+                self.addCleanup(shutil.rmtree, result.root, True)
+                self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
+                self.assertNotIn("can revoke a token", hits(result, "PSC-TOKEN-002")[0].message)
+
     def test_logout_that_only_clears_the_cookie(self):
         code = ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.status(204).end(); });\n')
         result = self.scan(code)

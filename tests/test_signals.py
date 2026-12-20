@@ -942,3 +942,19 @@ class OtherTokens(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatRolesAreNotUserRoles(unittest.TestCase):
+    """A chat message's `role` is not who the caller is."""
+
+    def test_chat_roles(self):
+        def matches(text):
+            return any(p.search(text) for p in signals.ROLE_COMPARISONS)
+
+        for text in ('if last_msg.role != "assistant" or last_msg.id != reply_id:', "if (m.role === 'system') continue;",
+                     'msg.role == "tool"'):
+            with self.subTest(text=text):
+                self.assertFalse(matches(text))
+        for text in ('if user.role != "admin":', "if (session.user.role === 'owner')", 'role in ("assistant_manager", "admin")'):
+            with self.subTest(text=text):
+                self.assertTrue(matches(text))

@@ -1654,6 +1654,56 @@ def payouts(body: dict, user=Depends(get_current_user)):
                 self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
 
 
+class GatesThatLeaveEarly(unittest.TestCase):
+    """A helper whose answer is dropped still refuses when leaving early skips what it does next."""
+
+    GUARDS = """
+import { db } from "@/db";
+export async function canAdmin(user, space) {
+  const m = await db.member.findFirst({ where: { userId: user.id, spaceId: space } });
+  return m?.role === "admin";
+}
+export async function requireSpaceAdmin(user, space) {
+  if (await canAdmin(user, space)) return;
+  throw new Error("forbidden");
+}
+export async function ring(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) return;
+  await db.call.update({ where: { id }, data: { ringing: true } });
+}
+export async function ownerGate(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) return { ok: false };
+  return { ok: true };
+}
+"""
+
+    def route(self, call):
+        route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\n'
+                 'import { requireSpaceAdmin, ring, ownerGate } from "@/lib/guards";\n'
+                 "export async function PATCH(req: Request, { params }) {\n  const user = await auth();\n"
+                 "  if (!user) return new Response(null, { status: 401 });\n  const body = await req.json();\n  " + call +
+                 "\n  return new Response(null, { status: 204 });\n}\n")
+        result = scan_files({"lib/guards.ts": self.GUARDS, "app/api/things/[id]/route.ts": route,
+                             "package.json": '{"dependencies": {"next": "15.2.4"}}'})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        return result
+
+    def test_leaving_before_a_throw_or_the_work(self):
+        for call in ("await requireSpaceAdmin(user, params.id);\n  await db.space.update({ where: { id: params.id }, data: body });",
+                     "await ring(user, params.id);"):
+            with self.subTest(call=call):
+                result = self.route(call)
+                self.assertEqual("resource", result.entrypoints[0].authz)
+                self.assertEqual([], hits(result, "PSC-AUTHZ-001"))
+
+    def test_leaving_with_an_answer_nobody_reads(self):
+        result = self.route("await ownerGate(user, params.id);\n  await db.call.update({ where: { id: params.id }, data: body });")
+        self.assertEqual("none", result.entrypoints[0].authz)
+        self.assertTrue(hits(result, "PSC-AUTHZ-001"))
+
+
 class RoleChecksInNextMiddleware(unittest.TestCase):
     """A role check in Next.js middleware counts, optimistically, for the paths it refuses."""
 

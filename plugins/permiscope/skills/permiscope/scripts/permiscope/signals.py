@@ -177,11 +177,12 @@ _REFUSAL_VALUE = re.compile(
     r"\breturn\b[^;]{0,300}?(?:\bfalse\b|\bnull\b|\b(?i:err(?:or)?)\b|\b[Rr]esponse\b|\b40[13]\b|(?i:unauthori|unauthenticated|forbid|denied|redirect))")
 _LEAVES = re.compile(r"\breturn\b|\b(?:res|response|reply|ctx)\s*\.\s*\w+")
 _ROLE_REF = r"\b(?:role|roles|userRole|user_role|roleName|role_name)"
+# A chat message's `role` ("assistant", "system", "tool") is not a user's role.
 ROLE_COMPARISONS = (
-    re.compile(_ROLE_REF + r"\s*(?:===|!==|==|!=)\s*['\"]([\w-]+)['\"]"),
-    re.compile(r"['\"]([\w-]+)['\"]\s*(?:===|!==|==|!=)\s*(?:[\w$]+\s*[?!]?\.\s*)*" + _ROLE_REF[2:] + r"\b"),
-    re.compile(_ROLE_REF + r"\s+(?:not\s+)?in\s*[\(\[\{]\s*['\"]([\w-]+)['\"]"),
-    re.compile(r"\[\s*['\"]([\w-]+)['\"](?:\s*,\s*['\"][\w-]+['\"])*\s*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\b"),
+    re.compile(_ROLE_REF + r"\s*(?:===|!==|==|!=)\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]"),
+    re.compile(r"['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]\s*(?:===|!==|==|!=)\s*(?:[\w$]+\s*[?!]?\.\s*)*" + _ROLE_REF[2:] + r"\b"),
+    re.compile(_ROLE_REF + r"\s+(?:not\s+)?in\s*[\(\[\{]\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]"),
+    re.compile(r"\[\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"](?:\s*,\s*['\"][\w-]+['\"])*\s*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\b"),
 )
 # Declarative role gates (`requireRole('admin')`, `@Roles('admin')`): roles in use, but not scattered comparisons.
 ROLE_GATES = re.compile(
@@ -1701,6 +1702,12 @@ def _holds(skel: str, open_idx: int, at: int) -> bool:
     return close < 0 or open_idx < at < close
 
 
+def _carries_on(rest: str) -> bool:
+    """Whether a function does more after an early ``return`` than return its answer."""
+    rest = re.sub(r"^[\s};)]+", "", rest)
+    return bool(rest) and not re.match(r"return\b", rest)
+
+
 def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, int]], start: int, end: int, is_py: bool,
                  helper: bool, *, allow_bare: bool = False, result_unread: bool = False) -> bool:
     """Whether the request can be rejected because of the check at ``start:end``."""
@@ -1710,10 +1717,14 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
     def decides(then: int, then_end: int) -> bool:
         outcome = code[then:then_end]
         if helper and result_unread:
-            # The caller drops the helper's answer, so only a branch that ends the request itself refuses anything.
+            # The caller drops the helper's answer, so a refusal has to end the request itself, or leaving early has to
+            # skip what the helper does next: `if (await canAdmin(u)) return; throw forbidden()`, or
+            # `if (!allowed) return; await db.call.update(...)`. Leaving early before only `return { ok: true }` is no refusal.
             else_span = _else_span(skel, then_end)
-            return any(_ENDS_REQUEST.search(text) or re.search(r"\braise\b", text)
-                       for text in (outcome, code[else_span[0]:else_span[1]] if else_span else ""))
+            if any(_ENDS_REQUEST.search(text) or re.search(r"\braise\b", text)
+                   for text in (outcome, code[else_span[0]:else_span[1]] if else_span else "")):
+                return True
+            return not else_span and bool(re.search(r"\breturn\b", outcome)) and _carries_on(skel[then_end:])
         if _REJECT.search(outcome):
             return True
         if re.search(r"\breturn\b", outcome):
