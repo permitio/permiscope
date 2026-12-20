@@ -38,7 +38,7 @@ Scan verdicts change in both directions: tools that were skipped are now assesse
 - Token revocation is found when it is written as `revokedTokens.has(payload.jti)`, a `revokedToken` table, a `revoked:${jti}` Redis key, a `revokedAt` session column, or an `iat` cut-off such as `passwordChangedAt`. PSC-TOKEN-005 no longer fires on those projects, and PSC-TOKEN-002 says the token can be revoked instead of claiming it cannot
 - Revocation has to name a token, a session, or a `jti`, in server code: `URL.revokeObjectURL(...)`, an ORM's `session.delete(row)`, an IP block-list, a share's `revoked_at`, and code in front-end files no longer make PSC-TOKEN-005 go quiet or PSC-TOKEN-002 claim that tokens can be revoked
 - A helper whose answer is dropped still refuses when it leaves early and the rest of it throws or does the work: `if (await canAdmin(user)) return; throw forbidden()`, or `if (!allowed) return;` before the update
-- A chat message's `role` compared with `"assistant"`, `"system"`, or `"tool"` is not a role check
+- A chat message's `role` compared with `"assistant"`, `"system"`, or `"tool"` is not a role check on the caller
 
 ### Security of the scanner
 

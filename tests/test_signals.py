@@ -940,21 +940,27 @@ class OtherTokens(unittest.TestCase):
                 self.assertEqual("enforced", classify_names([name], Config())[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
-class ChatRolesAreNotUserRoles(unittest.TestCase):
+class ChatRolesAreNotRoleChecks(unittest.TestCase):
     """A chat message's `role` is not who the caller is."""
 
-    def test_chat_roles(self):
-        def matches(text):
-            return any(p.search(text) for p in signals.ROLE_COMPARISONS)
+    def test_chat_role(self):
+        body = py('''
+            def still_asking(user, last_msg, reply_id):
+                if last_msg.role != "assistant" or last_msg.id != reply_id:
+                    raise HTTPException(status_code=409)
+        ''')
+        self.assertEqual([], body.roles)
 
-        for text in ('if last_msg.role != "assistant" or last_msg.id != reply_id:', "if (m.role === 'system') continue;",
-                     'msg.role == "tool"'):
-            with self.subTest(text=text):
-                self.assertFalse(matches(text))
-        for text in ('if user.role != "admin":', "if (session.user.role === 'owner')", 'role in ("assistant_manager", "admin")'):
-            with self.subTest(text=text):
-                self.assertTrue(matches(text))
+    def test_user_role(self):
+        body = py('''
+            def admin_only(user):
+                if user.role != "admin":
+                    raise HTTPException(status_code=403)
+        ''')
+        self.assertEqual(1, len(body.roles))
+
+
+if __name__ == "__main__":
+    unittest.main()

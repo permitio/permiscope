@@ -134,6 +134,8 @@ AUTHN_CALL = re.compile(
     r"|\bif\s*\(\s*!\s*(?:session|req\s*\.\s*user|ctx\s*\.\s*(?:user|session)|req\s*\.\s*session\s*[?!]?\.\s*user\w*)\b"
     r"|\bif\s+not\s+(?:request\s*\.\s*user\s*\.\s*is_authenticated|current_user)\b"
 )
+# A chat message's role (`last_msg.role != "assistant"`) is not who the caller is.
+_CHAT_ROLE_TEST = re.compile(r"""\brole\s*(?:===|!==|==|!=)\s*['"](?:assistant|system|tool|function|developer)['"]""")
 ROLE_CHECK = re.compile(
     r"(?i)(?:\b(?:is_?admin|is_?super_?(?:user|admin)|is_?staff|isOwner|is_owner)\b"
     r"|\.roles?\b\s*(?:===?|!==?|\.includes\s*\(|\.indexOf\s*\(|\.some\s*\(|\.has\s*\(|\s+(?:not\s+)?in\b)"
@@ -177,12 +179,11 @@ _REFUSAL_VALUE = re.compile(
     r"\breturn\b[^;]{0,300}?(?:\bfalse\b|\bnull\b|\b(?i:err(?:or)?)\b|\b[Rr]esponse\b|\b40[13]\b|(?i:unauthori|unauthenticated|forbid|denied|redirect))")
 _LEAVES = re.compile(r"\breturn\b|\b(?:res|response|reply|ctx)\s*\.\s*\w+")
 _ROLE_REF = r"\b(?:role|roles|userRole|user_role|roleName|role_name)"
-# A chat message's `role` ("assistant", "system", "tool") is not a user's role.
 ROLE_COMPARISONS = (
-    re.compile(_ROLE_REF + r"\s*(?:===|!==|==|!=)\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]"),
-    re.compile(r"['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]\s*(?:===|!==|==|!=)\s*(?:[\w$]+\s*[?!]?\.\s*)*" + _ROLE_REF[2:] + r"\b"),
-    re.compile(_ROLE_REF + r"\s+(?:not\s+)?in\s*[\(\[\{]\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"]"),
-    re.compile(r"\[\s*['\"](?!(?:assistant|system|tool|function|developer|model)['\"])([\w-]+)['\"](?:\s*,\s*['\"][\w-]+['\"])*\s*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\b"),
+    re.compile(_ROLE_REF + r"\s*(?:===|!==|==|!=)\s*['\"]([\w-]+)['\"]"),
+    re.compile(r"['\"]([\w-]+)['\"]\s*(?:===|!==|==|!=)\s*(?:[\w$]+\s*[?!]?\.\s*)*" + _ROLE_REF[2:] + r"\b"),
+    re.compile(_ROLE_REF + r"\s+(?:not\s+)?in\s*[\(\[\{]\s*['\"]([\w-]+)['\"]"),
+    re.compile(r"\[\s*['\"]([\w-]+)['\"](?:\s*,\s*['\"][\w-]+['\"])*\s*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\b"),
 )
 # Declarative role gates (`requireRole('admin')`, `@Roles('admin')`): roles in use, but not scattered comparisons.
 ROLE_GATES = re.compile(
@@ -1947,7 +1948,8 @@ def analyze_body(
     # Role checks
     role_tests = [] if is_py else [m for m in _ROLE_MEMBER.finditer(skel) if _is_callers_role(code, skel, m, taint)]
     for m in [*ROLE_CHECK.finditer(code), *role_tests]:
-        if skel[m.start()] == code[m.start()]:  # not the text of a string
+        eol = code.find("\n", m.start())
+        if skel[m.start()] == code[m.start()] and not _CHAT_ROLE_TEST.search(code, m.start(), eol if eol >= 0 else len(code)):
             hit = _hit(code, lines, m.start(), line_offset)
             hit.enforced = enforced(m.start(), m.end())
             out.roles.append(hit)
