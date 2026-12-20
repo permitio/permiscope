@@ -961,6 +961,31 @@ class ChatRolesAreNotRoleChecks(unittest.TestCase):
         ''')
         self.assertEqual(1, len(body.roles))
 
+    def test_user_roles_named_like_chat_roles(self):
+        """`developer` and `system` are also user roles: a test on the caller still counts."""
+        cases = [
+            (js, 'async function GET() { const session = await auth(); '
+                 'if (session.user.role !== "developer") return new Response(null, { status: 403 }); }', 1),
+            (js, 'async function GET() { const session = await auth(); '
+                 'if (session.user.role !== "admin" && session.user.role !== "system") return new Response(null, { status: 403 }); }', 2),
+            (py, 'def f(user):\n    if user.role != "developer":\n        raise HTTPException(status_code=403)\n', 1),
+            (py, 'def f(user):\n    if user.role != "admin" and user.role != "system":\n        raise HTTPException(status_code=403)\n', 2),
+        ]
+        for parse, code, count in cases:
+            with self.subTest(code=code):
+                self.assertEqual(count, len(parse(code).roles))
+
+    def test_only_the_matched_comparison_counts(self):
+        """A chat role later on the line does not hide a check on the caller before it."""
+        body = py('''
+            def f(user, last_msg):
+                if user.role != "admin" or last_msg.role == "tool":
+                    raise HTTPException(status_code=403)
+        ''')
+        self.assertEqual(1, len(body.roles))
+        body = js("function f(messages) { for (const m of messages) { if (m.role === 'system' || 'assistant' === m.role) continue; } }")
+        self.assertEqual([], body.roles)
+
 
 if __name__ == "__main__":
     unittest.main()

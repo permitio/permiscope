@@ -583,10 +583,6 @@ class EvidenceOfTheSameTool(_Base):
         self.assertEqual([], hits(self.scan({"src/tools.ts": source.format(approval="true")}), "PSC-AGENT-005"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeclaredAnnotations(unittest.TestCase):
     def test_a_write_the_server_declares_additive_needs_no_approval(self):
         def server(hint: str, op: str):
@@ -645,3 +641,81 @@ export const createTools = (CALLER: { userId: string; orgId: string }) => ({
         for caller in ("session", "ctx"):
             with self.subTest(caller=caller):
                 self.assertEqual({"PSC-AGENT-002": 1, "PSC-AGENT-004": 1}, self.found(caller, check=""))
+
+    def test_the_record_is_checked_against_the_request(self):
+        """A `ctx` that carries the request is not the caller: its body and config are the client's."""
+        for check in ('if (charge.orgId !== ctx.request.body.orgId) throw new Error("x");',
+                      'if (charge.orgId !== ctx.body.orgId) throw new Error("x");',
+                      'if (charge.orgId !== ctx.config.accountId) throw new Error("x");'):
+            with self.subTest(check=check):
+                self.assertEqual({"PSC-AGENT-002": 1, "PSC-AGENT-004": 1}, self.found("ctx", check=check))
+
+    def test_a_koa_handler_is_not_a_factory(self):
+        code = """
+import { tool } from "ai";
+import { z } from "zod";
+import { prisma } from "./db";
+export const chat = async (ctx) => ({
+  getOrder: tool({
+    description: "Read an order",
+    parameters: z.object({ orderId: z.string() }),
+    execute: async ({ orderId }) => {
+      const order = await prisma.order.findUnique({ where: { id: orderId } });
+      if (order.userId !== ctx.request.body.userId) throw new Error("not found");
+      return order;
+    },
+  }),
+});
+"""
+        result = self.scan({"src/chat.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        self.assertEqual(1, len(hits(result, "PSC-AGENT-004")))
+
+    def test_the_credential_acts_on_another_record(self):
+        """The check covers `chargeId`, but the secret key acts on `customerId`, which the model chose."""
+        code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                .replace("CALLER", "session")
+                .replace("stripe.refunds.create({ charge: charge.stripeId, amount })", "stripe.customers.del(customerId)")
+                .replace("chargeId: z.string(), amount", "chargeId: z.string(), customerId: z.string(), amount")
+                .replace("async ({ chargeId, amount })", "async ({ chargeId, customerId, amount })"))
+        result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+        found = hits(result, "PSC-AGENT-002")
+        self.assertEqual(1, len(found))
+        self.assertEqual("low", found[0].confidence)
+
+    PY_TOOLS = """
+from langchain_core.tools import tool
+from sqlalchemy.orm import Session
+from .models import Invoice
+
+def build_tools(PARAM):
+    @tool
+    def delete_invoice(invoice_id: str) -> str:
+        \"\"\"Delete an invoice.\"\"\"
+        BODY
+        return "ok"
+    return [delete_invoice]
+"""
+
+    def py_found(self, param, body):
+        code = self.PY_TOOLS.replace("PARAM", param).replace("BODY", body)
+        result = self.scan({"app/tools.py": code, "requirements.txt": "langchain-core\nsqlalchemy\n"})
+        return len(hits(result, "PSC-AGENT-004"))
+
+    def test_python_tools_checked_against_the_caller(self):
+        for param in ("ctx", "session"):
+            with self.subTest(param=param):
+                body = (f"invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != {param}.org_id:\n"
+                        "            raise PermissionError()\n        db.delete(invoice)")
+                self.assertEqual(0, self.py_found(param, body))
+
+    def test_a_database_session_is_not_the_caller(self):
+        for param, body in (("session: Session", "invoice = session.get(Invoice, invoice_id)\n        session.delete(invoice)"),
+                            ("session", "invoice = session.get(Invoice, invoice_id)\n        session.delete(invoice)"),
+                            ("session", "invoice = session.query(Invoice).filter_by(id=invoice_id).first()\n"
+                                        "        session.delete(invoice)")):
+            with self.subTest(param=param, body=body):
+                self.assertEqual(1, self.py_found(param, body))
+
+
+if __name__ == "__main__":
+    unittest.main()

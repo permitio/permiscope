@@ -168,8 +168,18 @@ _JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _CALLER = (r"_?(?:(?:current|auth|authenticated|logged_?in|session)_?)?(?:user|caller|principal|actor|member|customer|owner|viewer|org|"
            r"organi[sz]ation|tenant|workspace|team|company|account)(?:_?(?:id|uuid))?")
 _CALLER_NAME = re.compile(rf"(?i)^{_CALLER}$")
-# A parameter of the function that makes the tools, such as ``createTools(session)`` or ``buildTools(ctx)``, holds the caller.
-_FACTORY_CALLER = re.compile(rf"(?i)^(?:{_CALLER}|session|auth|identity|claims|ctx|context|me)$")
+# A parameter of the function that makes the tools, such as ``createTools(session)`` or ``buildTools(ctx)``, may hold the
+# caller, but these names also name a database session or a request. Only their caller fields count: ``session.orgId``,
+# ``ctx.user``, never ``session.get(...)``, ``ctx.request.body`` or ``ctx.query``.
+_HOLDS_A_CALLER = re.compile(r"^(?:session|auth|identity|claims|ctx|context)$")
+_DB_SESSION_TYPE = re.compile(r"\b(?:Session|AsyncSession|ClientSession|Connection|Engine|sessionmaker|PrismaClient)\b")
+_CTX_REQUEST_FIELD = re.compile(r"\b(?:ctx|context)\s*[?!]?\.\s*(?:request|req|body|query|params|headers|cookies|config)\b")
+
+
+def _caller_fields(name: str, code: str) -> List[str]:
+    """``session.orgId`` and ``ctx.user`` in ``code``: the fields of ``name`` that hold the caller, read but never called."""
+    found = re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*[?!]?\.\s*({_CALLER})\b(?!\s*\()", code, re.I)
+    return sorted({f"{name}.{m.group(1)}" for m in found})
 _CALLER_FIELD = re.compile(rf"(?i)\b(?:self|this)\s*\.\s*({_CALLER})\b(?!\s*(?:\(|=(?!=)))")
 # ``user = await get_user()``: nothing the client chose goes in, so what comes back is the caller.
 _CALLER_LOOKUP = re.compile(
@@ -238,6 +248,27 @@ def _approval_in_config(text: str) -> bool:
         re.search(r"\bneedsApproval\s*:\s*(?!false\b|undefined\b|null\b)\S", text)
         or re.search(r"\bneeds_approval\s*=\s*(?!False\b|None\b)\S", text)
     )
+
+
+def _credential_call_tags(code: str, cred_vars: Dict[str, str], inputs: Sequence[str]) -> List[str]:
+    """``credential-call-checked-ids`` when every call on a client built from a shared credential takes no model-supplied ID
+    as is (``stripe.refunds.create({ charge: charge.stripeId })``), ``credential-call-model-input`` when one does
+    (``stripe.customers.del(customerId)``). Nothing when the credential is used another way."""
+    calls = [m for var in cred_vars for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}\s*[?!]?\.[\w$.\s?!]*?\(", code)]
+    if not calls or not inputs:
+        return []
+    given = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, inputs)) + r")(?![\w$])(?!\s*[?!]?\.)")
+    for m in calls:
+        depth, end = 0, m.end() - 1
+        while end < len(code):
+            depth += {"(": 1, ")": -1}.get(code[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        args = re.sub(r"(?<![\w$.])[\w$]+\s*:", "", code[m.end(): end])  # keys of an options object are not values
+        if given.search(args):
+            return ["credential-call-model-input"]
+    return ["credential-call-checked-ids"]
 
 
 def _tags(body: BodyAnalysis, name: str, code: str, caps: Sequence[str]) -> List[str]:
@@ -751,15 +782,19 @@ class _Js:
                 a, b = inner.body_start - outer.body_start, inner.body_end - outer.body_start
                 if 0 < a < b <= len(own):
                     own = own[:a] + re.sub(r"[^\n]", " ", own[a:b]) + own[b:]
-            # `ctx` is a request only in a handler, which the route and export checks find; a tool factory's `ctx` is the caller.
+            # `ctx` is the request in a handler: the route and export checks find one, and so does reading the request off it.
             from_client = bool((_REQUEST_PARAMS - {"ctx"}) & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
+                               or "ctx" in outer.params and _CTX_REQUEST_FIELD.search(f.code, outer.body_start, outer.body_end)
                                or _JS_ROUTE_CALL.search(f.skel[max(0, outer.start - 300): outer.start])
                                or _JS_SERVER_ACTION.match(f.code) or _JS_SERVER_ACTION.match(own))
-            callers = [] if from_client else [n for n in outer.params if _FACTORY_CALLER.match(n)]
+            callers = [] if from_client else [n for n in outer.params if _CALLER_NAME.match(n)]
+            if not from_client:
+                text = f.code[outer.body_start: outer.body_end]
+                callers += [field for n in outer.params if _HOLDS_A_CALLER.match(n) for field in _caller_fields(n, text)]
             body = analyze_body(own, "javascript", id_params=[n for n in outer.params if n not in callers], identity_vars=callers,
                                 line_offset=0, config=self.config)
             looked_up = {n for m in _CALLER_LOOKUP.finditer(own) for n in _JS_NAME.findall(m.group(1)) if _CALLER_NAME.match(n)}
-            out += sorted((body.identity_names | looked_up) - hidden)
+            out += sorted((body.identity_names | looked_up | {c for c in callers if "." in c}) - hidden)
             hidden |= set(outer.params) | _declared_js(own)
         return out
 
@@ -842,7 +877,8 @@ class _Js:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=path, line=line,
             end_line=fn.end_line if fn and fn.file == path and fn.end_line >= line else line, handler=fn.name if fn else None, authn=authn,
             authn_evidence=authn_ev, authz=authz, authz_evidence=_dedupe(authz_ev), id_params=ids,
-            data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text), capabilities=caps,
+            data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text)
+            + _credential_call_tags(code, cred_vars, ids), capabilities=caps,
             approval=body.approval or _approval_in_config(config_text) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))
@@ -1367,15 +1403,20 @@ class _Py:
             if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 params = _parameters(outer)
                 names = {a.arg for a, _ in params}
-                from_client = bool(_REQUEST_PARAMS & names) or any(
+                from_client = bool((_REQUEST_PARAMS - {"ctx"}) & names) or "ctx" in names and bool(
+                    _CTX_REQUEST_FIELD.search(ast.get_source_segment(mod.code, outer) or "")) or any(
                     "." in _call_name(d) and _call_name(d).split(".")[-1] in _PY_ROUTE_DECORATORS for d in outer.decorator_list)
-                callers = [a.arg for a, default in params if _FACTORY_CALLER.match(a.arg)
+                callers = [a.arg for a, default in params if _CALLER_NAME.match(a.arg)
                            and (not from_client or _declared_deps(self.p, mod, a, default))]
                 own = _own_code(mod, outer)
+                if not from_client:
+                    text = ast.get_source_segment(mod.code, outer) or own
+                    callers += [field for a, _ in params if _HOLDS_A_CALLER.match(a.arg) and not _DB_SESSION_TYPE.search(
+                        ast.unparse(a.annotation) if a.annotation is not None else "") for field in _caller_fields(a.arg, text)]
                 body = analyze_body(own, "python", id_params=sorted(names - set(callers)), identity_vars=callers, line_offset=0,
                                     config=self.config)
                 looked_up = {m.group(1) for m in _CALLER_LOOKUP.finditer(own) if _CALLER_NAME.match(m.group(1))}
-                out += sorted((body.identity_names | looked_up) - hidden)
+                out += sorted((body.identity_names | looked_up | {c for c in callers if "." in c}) - hidden)
                 hidden |= names | _bound_names(outer)
             outer = parents.get(id(outer))
         return out
@@ -1470,7 +1511,7 @@ class _Py:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=at.path,
             line=anchor.lineno, end_line=(getattr(fn, "end_lineno", None) if at is mod else None) or anchor.lineno,
             handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
-            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src),
+            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src) + _credential_call_tags(code, cred_vars, ids),
             capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))

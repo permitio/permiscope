@@ -1477,7 +1477,19 @@ def _authz_012(ctx: ScanContext) -> Iterator[Finding]:
     for ep in request_entrypoints(ctx):
         if "next-middleware (optimistic)" not in ep.authn_evidence or set(ep.tags) & _SKIP_TAGS:
             continue
-        if _HANDLER_SESSION.search(ctx.entrypoint_code(ep)) or is_stub_handler(ctx, ep):
+        if is_stub_handler(ctx, ep):
+            continue
+        if _HANDLER_SESSION.search(ctx.entrypoint_code(ep)):
+            role_in_middleware = [e for e in ep.authz_evidence if "in middleware (optimistic" in e]
+            if ep.authz == "role" and role_in_middleware and len(role_in_middleware) == len(ep.authz_evidence):
+                yield ctx.finding(
+                    M012, ep.file, ep.line,
+                    f"`{ep.id}` checks the session in the handler, but the role it needs is checked only in "
+                    "`middleware.ts`. Middleware is an optimistic check that has been bypassed before (CVE-2025-29927) "
+                    "and is easy to misconfigure with matchers, so check the role in the handler too.",
+                    confidence="medium", evidence=role_in_middleware[:1], entrypoint=ep.id,
+                    assumptions=["Assumes the middleware's conditions were read correctly for this path."],
+                )
             continue
         yield ctx.finding(
             M012, ep.file, ep.line,

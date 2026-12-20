@@ -1230,18 +1230,23 @@ _LABEL = {"access": "Access tokens", "id": "ID tokens", "session": "Session toke
 
 
 def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl: Optional[float], never: bool,
-                      how: str, source: str, rechecked: bool, status_checked: bool = False,
-                      revocable: bool = False) -> Optional[Finding]:
+                      how: str, source: str, rechecked: bool, status_checked: bool = False) -> Optional[Finding]:
     notice, warn = _LIMITS.get(purpose, (_HOUR, _DAY))
     if not never and (ttl is None or ttl <= notice):
         return None
     life = "never expire" if never else f"stay valid for {_human(ttl)}"
     message = f"{_LABEL.get(purpose, 'Tokens')} issued here {life}{source}."
+    revoked_at = None if purpose == "refresh" else _revocable(ctx)
+    evidence = [f"lifetime: {'never' if never else _human(ttl)}"]
+    assumptions = ["Assumes this value is not overridden by deployment configuration."] if how in ("default", "config") else []
     if purpose == "refresh":
         message += f" A stolen refresh token can mint new access tokens {'indefinitely' if never else 'for that long'}."
-    elif revocable:
-        message += (" The code can revoke a token before then (a deny-list, a token version, or a session check), so a "
-                    "logout or a reported leak ends it, but a stolen token that nobody revokes keeps working for that long.")
+    elif revoked_at:
+        ends = ("a reported leak" if _cookie_only_logouts(ctx) else "a logout or a reported leak")
+        message += (f" The code appears able to revoke a token before then ({revoked_at[0]}:{revoked_at[1]}), so {ends} "
+                    "can end it, but a stolen token that nobody revokes keeps working for that long.")
+        evidence.append(f"revocation: {revoked_at[0]}:{revoked_at[1]}: `{revoked_at[2]}`")
+        assumptions.append("Assumes that token verification consults this check.")
     elif status_checked:
         message += (" Requests re-check account status on each call, which ends tokens for deactivated accounts, "
                     "but a leaked token or a logged-out session keeps working for that long.")
@@ -1254,10 +1259,9 @@ def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl:
     framework_default = how == "default" and bool(source)
     return ctx.finding(
         M002, path, line, message,
-        confidence="low" if framework_default or revocable else "medium" if how in ("default", "config") else "high",
+        confidence="low" if framework_default else "medium" if how in ("default", "config") or revoked_at else "high",
         severity="medium" if not framework_default and (never or (ttl is not None and ttl > warn)) else None,
-        evidence=[f"lifetime: {'never' if never else _human(ttl)}"],
-        assumptions=["Assumes this value is not overridden by deployment configuration."] if how in ("default", "config") else [],
+        evidence=evidence, assumptions=assumptions,
     )
 
 
@@ -1265,17 +1269,16 @@ def _lifetime_finding(ctx: ScanContext, path: str, line: int, purpose: str, ttl:
 def _token_002(ctx: ScanContext) -> Iterator[Finding]:
     issues, settings = _issues(ctx)
     prof = _auth_profile(ctx)
-    revocable = _revocable(ctx)
     for issue in issues:
         if issue.purpose == "other" or issue.no_exp:
             continue
         found = _lifetime_finding(ctx, issue.path, issue.line, issue.purpose, issue.ttl, issue.never, issue.ttl_how,
-                                  f" ({issue.note})" if issue.note else "", prof["lookup"], prof["status"], revocable)
+                                  f" ({issue.note})" if issue.note else "", prof["lookup"], prof["status"])
         if found:
             yield found
     for s in settings:
         found = _lifetime_finding(ctx, s.path, s.line, s.purpose, s.ttl, s.never, "constant", f" (`{s.name}`)",
-                                  prof["lookup"], prof["status"], revocable)
+                                  prof["lookup"], prof["status"])
         if found:
             yield found
 
@@ -1484,41 +1487,68 @@ M005 = _meta(
 
 # Code that can end a token before it expires. Each shape names a token, a session, or a `jti`, so that unrelated
 # words (`URL.revokeObjectURL(`, an ORM `session.delete(row)`, an IP block-list, a share's `revoked_at`) don't count.
+# Every gap is bounded, so a long line (a minified script in a string) costs linear time.
+_CUT_OFF = r"\w*(?:changed_?at|valid_?(?:after|since|from)|logged_?out_?at|logout_?at|revoked_?(?:at|before)|issued_?after)"
 _TOKEN_REVOCATION = re.compile(
-    r"(?i)\brevoke_?\w*?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|"
+    r"(?i)\brevoke_?\w{0,40}?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|\bis_?revoked\s*\(|\btoken_in_blocklist_loader\b|"
     r"\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
     r"\b(?:tokens?|jtis?|jwts?|sessions?)_?(?:deny|block|black)_?list\w*|"
     r"\b(?:deny|block|black)_?list(?:ed)?_?(?:tokens?|jtis?|jwts?|sessions?)\w*|\bOutstandingToken\b|"
-    r"\bjti\b[^\n]*(?:redis|cache|store|exists|find|has|includes|sismember)|"
-    r"\b(?:has|exists|sismember|includes|findUnique|findFirst|findOne)\s*\([^\n]*\bjti\b|"
+    # `blacklist.has(token)`, `redis.get(`blacklist:${token}`)`, `Blacklist.findOne({ token })`, `jti in BLOCKLIST`
+    r"\b\w*(?:deny|block|black)_?list\w*[^\n]{0,80}?\b(?:has|get|exists|find\w*|includes|sismember|contains)\b[^\n]{0,40}?\b(?:\w*tokens?|jti|jwt)\b|"
+    r"\b(?:\w*tokens?|jti|jwt)\b['\"\]]{0,3}\s+in\s+\w*(?:deny|block|black)_?list|"
+    r"\b(?:get|exists|sismember|has)\s*\(\s*[`'\"]\w*(?:deny|block|black)_?list[^\n]{0,40}?(?:token|jti|jwt)|"
+    r"\bjti\b[^\n]{0,80}?(?:redis|cache|store|exists|find|has|includes|sismember)|"
+    r"\b(?:has|exists|sismember|includes|findUnique|findFirst|findOne)\s*\([^\n]{0,80}?\bjti\b|"
     # `Token.deleteOne({ accessToken })`, `refreshTokens.destroy(...)`, `prisma.session.deleteMany({ ... })`
     r"\b\w*tokens?\s*\.\s*(?:delete\w*|destroy|remove)\s*\(|\b\w*tokens?\s*\.\s*update\w*\s*\(\s*\{|"
     r"\b\w*sessions?\s*\.\s*(?:delete\w*|update\w*|destroy)\s*\(\s*\{|"
     # `sessionRepository.delete(id)`, `userSessionModel.deleteOne(...)`, `tokenStore.revoke(...)`
     r"\b\w*(?:tokens?|sessions?)_?(?:repository|repo|model|store|table|service|dao|collection)s?\s*\.\s*"
     r"(?:delete\w*|destroy|remove|revoke\w*|invalidate\w*)\s*\(|"
-    r"(?-i:\bSession\.objects\b[^\n]*\.delete\s*\(|\bdelete\s*\(\s*\w*Session\b)|"
+    r"(?-i:\bSession\.objects\b[^\n]{0,200}?\.delete\s*\(|\bdelete\s*\(\s*\w*Session\b)|"
     # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`
     r"\brevoked_?(?:tokens?|jtis?|sessions?|refresh\w*)\b|"
     r"\b(?:\w*tokens?|\w*sessions?|jti)\s*\.\s*(?:is_?)?revoked\w*|\brevoked[:_-]\$?\{|"
-    # `payload.iat * 1000 < user.passwordChangedAt`: tokens issued before a change are refused
-    r"\biat\b[^\n]*[<>][^\n]*(?:changed|valid|logged_?out|logout|revoked|issued_?after)|"
-    r"(?:changed|valid|logged_?out|logout|revoked|issued_?after)\w*\b[^\n]*[<>][^\n]*\biat\b")
+    # `payload.iat * 1000 < user.passwordChangedAt`: tokens issued before a named cut-off are refused
+    rf"\biat\b[^\n<>]{{0,80}}(?<!=)[<>][^\n<>]{{0,80}}?\b{_CUT_OFF}\b|"
+    rf"\b{_CUT_OFF}\b[^\n<>]{{0,80}}(?<!=)[<>][^\n<>]{{0,80}}?\biat\b")
+# Tokens and sessions of other kinds: an API key, an invitation, a reset link, a chat or a checkout.
+_OTHER_TOKEN = re.compile(
+    r"(?i)(?:api|invite|invitation|verification|verify|reset|password|csrf|xsrf|device|push|fcm|chat|upload|checkout|"
+    r"payment|stripe|google|github|oauth\d*|provider|workout|email|magic|share|download)_?(?:tokens?|sessions?|keys?|client)\w*")
 # Browser code can't revoke a server-issued token, and its words (`revokeObjectURL`, a store's `sessionVersion`) mislead.
 _BROWSER_PATH = re.compile(r"(?i)\.(?:jsx|tsx|vue|svelte)$|(?:^|/)(?:components|hooks|frontend|client|widgets|stores?)/")
+_SERVER_PATH = re.compile(r"(?i)(?:^|/)(?:app/api|pages/api|api|server|routes?)/|(?:^|/)route\.[jt]s$")
+_SERVER_ONLY = re.compile(r"""^\s*['"]use server['"]|\bfrom\s+['"](?:jsonwebtoken|jose|server-only|next/headers)['"]|require\s*\(\s*['"]jsonwebtoken['"]""", re.M)
 _USE_CLIENT = re.compile(r"""^\s*['"]use client['"]""")
 
 
 def _browser_code(ctx: ScanContext, path: str) -> bool:
-    return not path.endswith(".py") and bool(_BROWSER_PATH.search(path) or _USE_CLIENT.match(ctx.code(path)))
+    if path.endswith(".py") or _SERVER_PATH.search(path) or _SERVER_ONLY.search(ctx.code(path)):
+        return False
+    return bool(_BROWSER_PATH.search(path) or _USE_CLIENT.match(ctx.code(path)))
 
 
-def _revocable(ctx: ScanContext) -> bool:
-    """Whether any server code in the project can revoke a token before it expires."""
+def _revocable(ctx: ScanContext) -> Optional[Tuple[str, int, str]]:
+    """Where server code in the project can revoke a token before it expires: (path, line, text), or None."""
     if "revocable" not in ctx.cache:
-        ctx.cache["revocable"] = any(_TOKEN_REVOCATION.search(ctx.code(path))
-                                     for path in ctx.paths(JS | PY) if not _browser_code(ctx, path))
-    return bool(ctx.cache["revocable"])
+        found = None
+        for path in ctx.paths(JS | PY):
+            if _browser_code(ctx, path):
+                continue
+            code = ctx.code(path)
+            for m in _TOKEN_REVOCATION.finditer(code):
+                start, end = code.rfind("\n", 0, m.start()) + 1, code.find("\n", m.end())
+                line = code[start: end if end >= 0 else len(code)]
+                if _OTHER_TOKEN.search(line) or "=>" in m.group() and "iat" in m.group():
+                    continue
+                found = (path, code.count("\n", 0, m.start()) + 1, " ".join(line.split())[:90])
+                break
+            if found:
+                break
+        ctx.cache["revocable"] = found
+    return ctx.cache["revocable"]
 
 
 _LOGOUT_PATH = re.compile(r"(?i)log-?_?out|sign-?_?out")
@@ -1528,9 +1558,22 @@ _CLEARS_COOKIE = re.compile(r"\bclearCookie\s*\(|\bdelete_cookie\s*\(|\bcookies\
 _SERVER_LOGOUT = re.compile(
     r"(?i)session\w*\s*\.\s*(?:destroy|invalidate|flush|delete|regenerate|clear|pop)\s*\(|\b(?:req|request)\s*\.\s*(?:logout|logOut)\s*\("
     r"|\blogout_user\s*\(|\blogout\s*\(\s*request\b|\brevoke\w*\s*\(|blacklist|deny_?list|block_?list|token_?version|tokenVersion|"
-    r"(?:token|session|refresh)\w*\s*\.\s*(?:delete\w*|destroy|remove|update\w*)\s*\(|\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\("
-    r"|revoked|(?:revoked|jti)\w*\s*\.\s*(?:create|insert\w*|add|save|put)\s*\(|\.\s*(?:add|sadd|push)\s*\([^)\n]*\bjti\b"
+    r"(?:token|session|refresh)\w*\s*\.\s*(?:delete\w*|destroy|remove|update\w*)\s*\("
+    r"|\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\([^)\n]{0,80}?(?:token|session|jti|revok|sid)"
+    r"|\brevoked\w*\s*(?::|=(?!=))|\b(?:revoked|jti)\w*\s*\.\s*(?:create|insert\w*|add|save|put)\s*\(|\.\s*(?:add|sadd|push)\s*\([^)\n]{0,80}?\bjti\b"
     r"|password_?changed_?at|tokens?_?valid_?(?:after|since)|sessions?_?valid_?(?:after|since)|logged_?out_?at")
+_STRING = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"")
+
+
+def _server_logout(code: str) -> bool:
+    """Whether a logout ends the token or session on the server; words in plain strings (`"Session revoked"`) don't count."""
+    return bool(_SERVER_LOGOUT.search(_STRING.sub('""', code)) or re.search(
+        r"\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\([^)\n]{0,80}?(?:token|session|jti|revok|sid)", code, re.I))
+
+
+def _cookie_only_logouts(ctx: ScanContext) -> List[Tuple[str, int, str]]:
+    """Logouts that only delete the cookie."""
+    return [(path, line, code) for path, line, code in _logouts(ctx) if _CLEARS_COOKIE.search(code) and not _server_logout(code)]
 
 
 def _logouts(ctx: ScanContext) -> List[Tuple[str, int, str]]:
@@ -1554,9 +1597,7 @@ def _token_005(ctx: ScanContext) -> Iterator[Finding]:
     prof = _auth_profile(ctx)
     long_lived = never or (ttl is not None and ttl > _DAY)
     emitted = False
-    for path, line, code in _logouts(ctx):
-        if not _CLEARS_COOKIE.search(code) or _SERVER_LOGOUT.search(code):
-            continue
+    for path, line, code in _cookie_only_logouts(ctx):
         what = "signed token" if bearer else "session"
         lasts = "never expires" if never else f"stays valid until it {_expiry_phrase(ttl)}"
         yield ctx.finding(

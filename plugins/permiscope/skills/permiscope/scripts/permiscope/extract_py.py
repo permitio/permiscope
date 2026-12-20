@@ -934,16 +934,20 @@ class _PyBuilder:
         def about_caller(text: str) -> bool:
             return bool(callers & set(re.findall(r"[A-Za-z_]\w*", text)) or IDENTITY_TOKEN.search(text))
 
-        given_request, given_record = [], []
+        given_request, given_record, given_caller = [], [], []
         for name, line, args in body.calls:
             toks = set(re.findall(r"[A-Za-z_]\w*", args))
             if toks & req_like or "request" in toks:
                 given_request.append((name, line, args, True))
-            elif toks & body.fetched_names or about_caller(args):  # `ensure_owner(order, user)`, `require_admin(user)`
+            elif toks & body.fetched_names:
                 given_record.append((name, line, args, False))
+            elif about_caller(args) and classify_name(name) != "none":  # `require_admin(user)`: a gate given only the caller
+                given_caller.append((name, line, args, False))
         given_record.sort(key=lambda call: not about_caller(call[2]))  # `ensure_owner(order, user)` before `serialize(order)`
         followed = {True: 0, False: 0}
-        for name, line, args, from_request in given_request + given_record:
+        only_caller = {id(call) for call in given_caller}
+        for call in given_request + given_record + given_caller:
+            name, line, args, from_request = call
             if followed[from_request] >= 6:
                 continue
             fmod, target = self.p.resolve_func(mod, name)
@@ -977,6 +981,13 @@ class _PyBuilder:
                     hit.enforced = hit.enforced and not re.match(r"(?:el)?if\b|return\b", hit.text)
             if not from_request:  # the handler loaded the record itself; what the helper does with it is judged there
                 sub.data_ops = []
+            if id(call) in only_caller:
+                # A gate given only the caller can't be about the handler's record, and its roles count only when it
+                # refuses by itself, or the handler refuses on its answer, before anything is written.
+                sub.ownership = []
+                refuses = bool(re.search(r"\b(?:raise|abort)\b", scode)) or _answer_refuses(fn, name, line)
+                if not refuses or not _gate_guards(fn, target, name, line, body):
+                    sub.roles, sub.permissions = [], []
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles:
                 via.append(f"via {getattr(target, 'name', name)} ({fmod.path}:{target.lineno})")
                 if fmod.path != mod.path:
@@ -1045,6 +1056,50 @@ class _PyBuilder:
 
 _ENDS_REQUEST = re.compile(r"\braise\b|\babort\s*\(|\bassert\b")
 _ONLY_SHOWS = re.compile(r"(?i)^(?:print|pprint|str|repr|jsonify|dumps)$|^(?:\w*log\w*|logging|sentry_sdk|metrics|span)\.")
+
+
+def _calls_at(fn: ast.AST, callee: str, line: int) -> List[ast.Call]:
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.lineno == line and _call_name(n) == callee]
+
+
+def _answer_refuses(fn: ast.AST, callee: str, line: int) -> bool:
+    """Whether the handler refuses on a helper's answer: ``if not is_admin(user): raise ...``, or ``assert`` on it."""
+    calls = {id(n) for n in _calls_at(fn, callee, line)}
+    names = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and id(n.value) in calls or
+             isinstance(n, ast.Assign) and isinstance(n.value, ast.Await) and id(n.value.value) in calls
+             for t in n.targets if isinstance(t, ast.Name)}
+
+    def about(test: ast.AST) -> bool:
+        return any(id(n) in calls or isinstance(n, ast.Name) and n.id in names for n in ast.walk(test))
+
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert) and about(n.test):
+            return True
+        if isinstance(n, ast.If) and about(n.test) and any(isinstance(b, (ast.Raise, ast.Return)) or
+                                                           isinstance(b, ast.Expr) and isinstance(b.value, ast.Call) and
+                                                           _call_name(b.value).split(".")[-1] == "abort" for b in n.body):
+            return True
+    return False
+
+
+def _gate_guards(fn: ast.AST, target: ast.AST, callee: str, line: int, body: BodyAnalysis) -> bool:
+    """Whether a gate call can stop the handler before it writes: it is not in a ``try`` that carries on, under an ``if``,
+    after the first write, or an ``async`` gate that is not awaited."""
+    if any(op.op in ("create", "update", "delete", "raw") and op.line < line for op in body.data_ops):
+        return False
+    parents = {id(child): node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+    for call in _calls_at(fn, callee, line):
+        if isinstance(target, ast.AsyncFunctionDef) and not isinstance(parents.get(id(call)), ast.Await):
+            return False
+        node = parents.get(id(call))
+        while node is not None and node is not fn:
+            if isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.IfExp, ast.BoolOp)):
+                if not (isinstance(node, ast.If) and any(id(n) == id(call) for n in ast.walk(node.test))):
+                    return False
+            if isinstance(node, ast.Try) and not all(any(isinstance(b, ast.Raise) for b in ast.walk(h)) for h in node.handlers):
+                return False
+            node = parents.get(id(node))
+    return True
 
 
 def _result_decides(fn: ast.AST, callee: str, line: int) -> bool:

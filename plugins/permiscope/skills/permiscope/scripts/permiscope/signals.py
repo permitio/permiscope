@@ -134,8 +134,11 @@ AUTHN_CALL = re.compile(
     r"|\bif\s*\(\s*!\s*(?:session|req\s*\.\s*user|ctx\s*\.\s*(?:user|session)|req\s*\.\s*session\s*[?!]?\.\s*user\w*)\b"
     r"|\bif\s+not\s+(?:request\s*\.\s*user\s*\.\s*is_authenticated|current_user)\b"
 )
-# A chat message's role (`last_msg.role != "assistant"`) is not who the caller is.
-_CHAT_ROLE_TEST = re.compile(r"""\brole\s*(?:===|!==|==|!=)\s*['"](?:assistant|system|tool|function|developer)['"]""")
+# A chat message's role (`last_msg.role != "assistant"`) is not who the caller is. A message's role compared with a chat role name. Applications also give users the roles "system" and
+# "developer", so `_is_chat_role` keeps any comparison whose object is the caller.
+_CHAT_ROLE_TEST = re.compile(
+    r"""(?P<recv>(?:[\w$]+\s*[?!]?\.\s*)+)role\s*(?:===|!==|==|!=)\s*['"](?:assistant|system|tool|function|developer)['"]"""
+    r"""|['"](?:assistant|system|tool|function|developer)['"]\s*(?:===|!==|==|!=)\s*(?P<recv2>(?:[\w$]+\s*[?!]?\.\s*)+)role\b""")
 ROLE_CHECK = re.compile(
     r"(?i)(?:\b(?:is_?admin|is_?super_?(?:user|admin)|is_?staff|isOwner|is_owner)\b"
     r"|\.roles?\b\s*(?:===?|!==?|\.includes\s*\(|\.indexOf\s*\(|\.some\s*\(|\.has\s*\(|\s+(?:not\s+)?in\b)"
@@ -1703,10 +1706,14 @@ def _holds(skel: str, open_idx: int, at: int) -> bool:
     return close < 0 or open_idx < at < close
 
 
+_WRITES = re.compile(r"\.\s*(?:create|update|upsert|insert|delete|destroy|remove|save|add|set|put|send|emit|publish)\w*\s*\(")
+
+
 def _carries_on(rest: str) -> bool:
-    """Whether a function does more after an early ``return`` than return its answer."""
-    rest = re.sub(r"^[\s};)]+", "", rest)
-    return bool(rest) and not re.match(r"return\b", rest)
+    """Whether leaving a function early skips something that matters: a refusal that comes later (``if (ok) return;
+    throw forbidden()``) or work the function does (``if (!mine) return; await db.call.update(...)``). Checks, logging,
+    reads, and building the answer that follow don't count."""
+    return bool(_ENDS_REQUEST.search(rest) or re.search(r"\braise\b", rest) or _WRITES.search(rest))
 
 
 def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, int]], start: int, end: int, is_py: bool,
@@ -1811,6 +1818,22 @@ _BRANCH_GUARD_COND = re.compile(
 _ROLE_MEMBER = re.compile(r"\.\s*(?:includes|has|indexOf)\s*\(\s*((?:[\w$]+\s*[?!]?\.\s*)*)((?:\w*R|r)oles?)\b(?!\s*[?!]?[.(\[])")
 _ROLE_ON_REQUEST = re.compile(r"(?:req|request|ctx|context|c|session|req\.session|res\.locals)\.\w+")
 _CALLER_NAMES = {"user", "currentuser", "me", "viewer", "actor", "caller", "principal", "claims", "member", "membership", "account"}
+_CALLER_OBJECTS = _CALLER_NAMES | {"current_user", "session", "auth", "identity", "profile", "token", "payload"}
+
+
+def _is_chat_role(code: str, at: int, eol: int, taint: "_Taint") -> bool:
+    """Whether the role comparison matched at `at` compares a chat message's role with a chat-only name.
+
+    Only the comparison that was matched counts, not the rest of its line, and a role on the caller
+    (`user`, `session.user`, an identity variable) is never a chat role."""
+    line_start = code.rfind("\n", 0, at) + 1
+    for c in _CHAT_ROLE_TEST.finditer(code, line_start, eol):
+        if not c.start() <= at < c.end():
+            continue
+        recv = re.sub(r"[\s?!]", "", c.group("recv") or c.group("recv2") or "").rstrip(".")
+        last = recv.rsplit(".", 1)[-1]
+        return last.lower() not in _CALLER_OBJECTS and last not in taint.identity and recv not in taint.identity
+    return False
 
 
 def _is_callers_role(code: str, skel: str, m: "re.Match[str]", taint: "_Taint") -> bool:
@@ -1949,7 +1972,7 @@ def analyze_body(
     role_tests = [] if is_py else [m for m in _ROLE_MEMBER.finditer(skel) if _is_callers_role(code, skel, m, taint)]
     for m in [*ROLE_CHECK.finditer(code), *role_tests]:
         eol = code.find("\n", m.start())
-        if skel[m.start()] == code[m.start()] and not _CHAT_ROLE_TEST.search(code, m.start(), eol if eol >= 0 else len(code)):
+        if skel[m.start()] == code[m.start()] and not _is_chat_role(code, m.start(), eol if eol >= 0 else len(code), taint):
             hit = _hit(code, lines, m.start(), line_offset)
             hit.enforced = enforced(m.start(), m.end())
             out.roles.append(hit)

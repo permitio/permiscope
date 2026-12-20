@@ -767,10 +767,6 @@ class ScopeTests(_Base):
         self.assertEqual(1, len(found))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RevocationShapes(unittest.TestCase):
     """Revocation written as a deny-list lookup, a cut-off time, or a revoked session counts."""
 
@@ -851,7 +847,7 @@ app.post("/logout", async (req, res) => {
                 self.assertEqual([], hits(result, "PSC-TOKEN-005"))
                 lifetime = hits(result, "PSC-TOKEN-002")
                 self.assertEqual(1, len(lifetime))
-                self.assertIn("can revoke a token", lifetime[0].message)
+                self.assertIn("able to revoke a token", lifetime[0].message)
                 self.assertNotIn("cannot be withdrawn", lifetime[0].message)
 
     # Words that look like revocation but end no token (found scanning open-source apps).
@@ -868,7 +864,66 @@ app.post("/logout", async (req, res) => {
         "generated route": ("src/routeTree.gen.ts", "const SharedTokenRoute = SharedTokenRouteImport.update({ id: '/shared/$token' });\n"),
         "browser store": ("web/src/stores/auth.ts", "export const useAuth = create((set) => ({ sessionVersion: 0, "
                                                     "logout: () => set((s) => ({ sessionVersion: s.sessionVersion + 1 })) }));\n"),
+        "iat in the future": ("src/check.ts", "export function check(p) { if (p.iat > Date.now() / 1000) throw new Error('invalid token'); }\n"),
+        "iat age": ("src/check.ts", "export function check(p) { if (now - p.iat > MAX_AGE) return { valid: false }; }\n"),
+        "API keys": ("src/keys.ts", "export const live = (apiTokens) => apiTokens.filter((token) => !token.revokedAt);\n"),
+        "checkout session": ("src/pay.ts", "export const cancel = (id) => checkoutSessionService.remove(id);\n"),
+        "reset token": ("src/reset.ts", "export const done = (id) => db.passwordResetToken.delete({ where: { id } });\n"),
+        "chat session": ("src/chat.ts", "export const clear = (userId) => db.chatSession.deleteMany({ where: { userId } });\n"),
+        "google token": ("src/google.ts", "export const unlink = (t) => oauth2Client.revokeToken(googleToken);\n"),
     }
+
+    # Deny-lists and revocation checks written in other common ways.
+    DENY_LISTS = {
+        "set": "const blacklist = new Set();\nexport function verify(token) { if (blacklist.has(token)) throw new Error('revoked'); }\n",
+        "redis key": "export async function verify(token) { if (await redis.get(`blacklist:${token}`)) throw new Error('revoked'); }\n",
+        "model": "export async function verify(token) { if (await Blacklist.findOne({ token })) throw new Error('revoked'); }\n",
+        "isRevoked": "export async function verify(token) { if (await isRevoked(token)) throw new Error('revoked'); }\n",
+    }
+
+    def test_deny_lists(self):
+        for shape, code in self.DENY_LISTS.items():
+            with self.subTest(shape=shape):
+                self.assertEqual([], hits(self.scan(code), "PSC-TOKEN-005"))
+
+    def test_flask_jwt_extended_blocklist(self):
+        code = ("from flask_jwt_extended import JWTManager\njwt = JWTManager()\nBLOCKLIST = set()\n\n"
+                "@jwt.token_in_blocklist_loader\ndef check(jwt_header, jwt_payload):\n    return jwt_payload[\"jti\"] in BLOCKLIST\n")
+        result = scan_files({"src/auth.ts": self.ISSUE, "app/blocklist.py": code,
+                             "package.json": '{"dependencies": {"jsonwebtoken": "9.0.2"}}'})
+        self.addCleanup(shutil.rmtree, result.root, True)
+        self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+
+    def test_server_code_in_client_looking_folders(self):
+        check = "export async function check(p, user) { if (p.tokenVersion !== user.tokenVersion) throw new Error('revoked'); }\n"
+        for path in ("src/server/stores/check.ts", "frontend/app/api/me/route.ts"):
+            with self.subTest(path=path):
+                result = scan_files({"src/auth.ts": self.ISSUE, path: check,
+                                     "package.json": '{"dependencies": {"jsonwebtoken": "9.0.2"}}'})
+                self.addCleanup(shutil.rmtree, result.root, True)
+                self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+
+    def test_revocation_is_cited(self):
+        lifetime = hits(self.scan(self.SHAPES["deny-list table"]), "PSC-TOKEN-002")[0]
+        self.assertEqual("medium", lifetime.confidence)
+        self.assertTrue(any(e.startswith("revocation: src/auth.ts:") for e in lifetime.evidence))
+        self.assertIn("Assumes that token verification consults this check.", lifetime.assumptions)
+
+    def test_logout_words_in_a_string(self):
+        for logout in ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.json({ message: "Session revoked" }); });\n',
+                       'app.post("/logout", async (req, res) => { await redis.expire("stats", 60); res.clearCookie("token"); res.end(); });\n'):
+            with self.subTest(logout=logout):
+                found = hits(self.scan(logout), "PSC-TOKEN-005")
+                self.assertEqual(1, len(found))
+                self.assertIn("Logout only deletes the cookie", found[0].message)
+
+    def test_a_long_line_is_read_in_linear_time(self):
+        import time
+        # The earlier pattern took 8 s on 4.5 KB of this and grew with the cube of the length.
+        line = "iat < x; " * 9000
+        started = time.monotonic()
+        tokens._TOKEN_REVOCATION.search(line)
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_lookalikes_are_not_revocation(self):
         for shape, (path, code) in self.NOT_REVOCATION.items():
@@ -878,10 +933,14 @@ app.post("/logout", async (req, res) => {
                 result = scan_files(files)
                 self.addCleanup(shutil.rmtree, result.root, True)
                 self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
-                self.assertNotIn("can revoke a token", hits(result, "PSC-TOKEN-002")[0].message)
+                self.assertNotIn("able to revoke a token", hits(result, "PSC-TOKEN-002")[0].message)
 
     def test_logout_that_only_clears_the_cookie(self):
         code = ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.status(204).end(); });\n')
         result = self.scan(code)
         self.assertEqual(1, len(hits(result, "PSC-TOKEN-005")))
         self.assertIn("cannot be withdrawn", hits(result, "PSC-TOKEN-002")[0].message)
+
+
+if __name__ == "__main__":
+    unittest.main()

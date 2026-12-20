@@ -20,9 +20,9 @@ from . import catalog, lexer
 from .config import Config
 from .files import FileSet, guard, is_test_path, language_of
 from .model import Entrypoint
+from .signals import _ENDS_REQUEST as _ENDS_REQUEST_JS
 from .signals import (
     AUTHN_CALL,
-    ROLE_CHECK,
     IDENTITY_TOKEN,
     ID_NAME,
     OTHER_PURPOSE,
@@ -2469,10 +2469,16 @@ class _Builder:
                 evidence += sub_evidence
                 unresolved = unresolved or sub_unresolved
             else:
+                unread = _answer_is_unused(f, fn, name, line)
+                helper_code = g.code[target.body_start: target.body_end]
                 sub = analyze_body(
-                    g.code[target.body_start: target.body_end], "javascript", id_params=id_like, identity_vars=ident_like,
-                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=_answer_is_unused(f, fn, name, line),
+                    helper_code, "javascript", id_params=id_like, identity_vars=ident_like,
+                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=unread,
                 )
+                if unread and not _ENDS_REQUEST_JS.search(helper_code) and any(
+                        op.op in ("create", "update", "delete", "raw") and op.line > line for op in body.data_ops):
+                    # Leaving the helper early guards only the helper's own work, not what the handler writes next.
+                    sub.roles, sub.ownership, sub.permissions = [], [], []
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles or sub.authn or sub.unread_checks:
                 evidence.append(f"via {target.name} ({target.file}:{target.line})")
                 for op in sub.data_ops:
@@ -3208,16 +3214,7 @@ class _NextMiddleware:
     only: Optional[List[str]] = None  # Clerk: routes its protect() call is limited to
     exempt: Optional[List[str]] = None  # Clerk: routes its protect() call leaves out
     checks_path: Optional[Callable[[str], Optional[bool]]] = None  # what its own conditions on the path come to
-    role_paths: Optional[List[str]] = None  # path prefixes its role check refuses on ("" for every path it covers)
-
-    def role_check(self, route_path: str) -> Tuple[str, List[str]]:
-        """("role", evidence) when the middleware refuses this path to a caller without the role it checks."""
-        if not self.role_paths or self.covers(route_path)[0] != "enforced":
-            return "none", []
-        if not any(route_path == prefix.rstrip("/") or route_path.startswith(prefix.rstrip("/") + "/") or not prefix
-                   for prefix in self.role_paths):
-            return "none", []
-        return "role", [f"role check in {self.file} (optimistic) refuses this path"]
+    role_check: Optional[Callable[[str, str], Tuple[str, List[str]]]] = None  # its role refusals, judged per route
 
     def covers(self, route_path: str) -> Tuple[str, List[str]]:
         if self.auth == "none":
@@ -3325,31 +3322,67 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
         verdicts = [p.verdict(f, Mw("", name, f.path, 1)) for name in others]
         if any(not v.resolved or v.authn in ("enforced", "unknown") for v in verdicts):
             mw.auth = "unknown"
-    if mw.auth == "enforced":
-        mw.role_paths = _middleware_role_paths(f.code, f.skel)
+    if mw.auth == "enforced" and exported is not None:
+        mw.role_check = lambda path, method: _middleware_role(p, exported, path, method)
     return mw
 
 
-def _middleware_role_paths(code: str, skel: str) -> Optional[List[str]]:
-    """The path prefixes on which middleware refuses a caller without a role: ``if (path.startsWith('/admin') &&
-    role !== 'admin') return 403``. An empty prefix means every path it runs on; None, no role check that refuses."""
-    out: List[str] = []
-    for m in re.finditer(r"\bif\s*\(", skel):
-        close = lexer.find_matching(skel, m.end() - 1)
-        if close < 0 or not ROLE_CHECK.search(code[m.end(): close]):
+# Who middleware turns away for their role: `role !== "admin"`, `!["admin", "owner"].includes(role)`, `!user.roles.includes(...)`,
+# `!session.user.isAdmin`. A test that someone *has* a role (`role === "admin"`) refuses nobody without it.
+_NEGATIVE_ROLE = re.compile(
+    r"""(?:(?:[\w$]+\s*[?!]?\.\s*)+roles?|(?<![\w$.])(?:role|userRole|user_role))\s*!==?\s*['"][\w:.-]+['"]"""
+    r"""|['"][\w:.-]+['"]\s*!==?\s*(?:[\w$]+\s*[?!]?\.\s*)*roles?"""
+    r"""|!\s*\[[^\]]*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\s*\)"""
+    r"""|!\s*(?:[\w$]+\s*[?!]?\.\s*)+roles?\s*[?!]?\.\s*(?:includes|has|some)\s*\([^()]*\)"""
+    r"""|!\s*(?:[\w$]+\s*[?!]?\.\s*)+is_?(?:[Aa]dmin|(?:super|Super)_?[Aa]dmin|[Ss]taff)""")
+_METHOD_TEST = re.compile(r"""(?:req|request)\s*\.\s*method\s*(===|!==|==|!=)\s*['"](\w+)['"]|['"](\w+)['"]\s*(===|!==|==|!=)\s*(?:req|request)\s*\.\s*method""")
+
+
+def _middleware_role(p: _Project, fn: Func, route_path: str, method: str) -> Tuple[str, List[str]]:
+    """("role", evidence) when Next.js middleware turns callers without a role away on this route: an ``if`` whose
+    condition holds here and tests that the caller lacks the role, and whose branch returns or throws a refusal."""
+    g = p.files[fn.file]
+    path = re.sub(r":\w+\*", "x/y", re.sub(r":\w+(?!\w*\*)", "x", route_path))
+    checks = _PathChecks(p, path, path)
+
+    def bare(part: str) -> str:
+        part = part.strip()
+        while part[:1] == "(" and lexer.find_matching(lexer.skeleton_js(part), 0) == len(part) - 1:
+            part = part[1:-1].strip()
+        return part
+
+    def part_holds(part: str, at: int) -> bool:
+        part = bare(part)
+        tested = _METHOD_TEST.fullmatch(part)
+        if tested:
+            op, name = (tested.group(1), tested.group(2)) if tested.group(1) else (tested.group(4), tested.group(3))
+            return method.upper() not in ("ANY", "") and (name.upper() == method.upper()) == (op[0] == "=")
+        return checks.holds(g, fn, part, at, {}) is True
+
+    for m in re.compile(r"\bif\s*\(").finditer(g.skel, fn.body_start, fn.body_end):
+        close = lexer.find_matching(g.skel, m.end() - 1)
+        if not 0 < close < fn.body_end or checks._in_a_callback(g, fn, m.start()):
             continue
-        after = skel[close + 1:]
-        then_end = close + 1 + (lexer.find_matching(skel, close + 1 + after.index("{")) - close if after.lstrip().startswith("{")
-                                else min([i for i in (after.find(";"), after.find("\n")) if i >= 0] or [len(after)]))
-        if not _MW_REJECT.search(code[close + 1: then_end]):
+        condition = g.code[m.end(): close]
+        if not _NEGATIVE_ROLE.search(condition):
             continue
-        condition = code[m.end(): close]
-        prefixes = re.findall(r"\.\s*startsWith\s*\(\s*['\"`]([^'\"`]*)['\"`]", condition)
-        prefixes += re.findall(r"(?:pathname|path)\s*===?\s*['\"`]([^'\"`]*)['\"`]", condition)
-        if not prefixes and re.search(r"(?i)\bpath(?:name)?\b|\burl\b", condition):
-            continue  # limited to paths in a way that could not be read
-        out += prefixes or [""]
-    return out or None
+        branch_end = _statement_end(g.skel, close + 1, fn.body_end)
+        branch = g.code[close + 1: branch_end]
+        if not re.search(r"\b(?:return|throw)\b", branch) or not _MW_REJECT.search(branch) or re.match(r"\s*if\b", g.skel[close + 1:]):
+            continue
+        skel = lexer.skeleton_js(condition)
+        found = False
+        for disjunct in _split_operator(condition, skel, "||"):
+            parts = [part for part in _split_operator(disjunct, lexer.skeleton_js(disjunct), "&&") if part.strip()]
+            roles = [part for part in parts if _NEGATIVE_ROLE.fullmatch(bare(part))]
+            if roles and all(part in roles or part_holds(part, m.start()) for part in parts):
+                found = True
+                break
+        if found and checks._reached(g, fn, m.start()) is True:
+            text = " ".join(condition.split())[:80]
+            return "role", [f"{g.path}:{g.line(m.start())}: role check `{text}` in middleware (optimistic; its conditions "
+                            "were read as covering this path)"]
+    return "none", []
 
 
 def _next_matchers(f: JsFile) -> Tuple[Optional[List[str]], bool]:
@@ -3462,15 +3495,17 @@ def _next_route_handlers(p: _Project, b: _Builder, path: str, f: JsFile, route_p
             end_line=fn.end_line if fn and fn.file == path else line, handler=meth, mws=wrappers, body=body, via=via,
             unresolved_calls=unresolved, chain_resolved=True, id_params=params,
             extra_authn=middleware.covers(route_path) if middleware else ("none", []),
-            handler_resolved=fn is not None, **_middleware_authz(middleware, route_path),
+            handler_resolved=fn is not None, **_middleware_authz(middleware, route_path, meth),
         )
         if re.search(r"(?i)nextauth|\[\.\.\.(?:nextauth|auth|all)\]|better-auth|toNextJsHandler|handlers", path + f.code[:400]) and "/auth" in route_path:
             ep.tags = sorted(set(ep.tags) | {"auth-flow", "public-intent"})
         b.out.append(ep)
 
 
-def _middleware_authz(middleware: Optional[_NextMiddleware], route_path: str) -> Dict[str, Any]:
-    authz, evidence = middleware.role_check(route_path) if middleware else ("none", [])
+def _middleware_authz(middleware: Optional[_NextMiddleware], route_path: str, method: str) -> Dict[str, Any]:
+    authz, evidence = ("none", [])
+    if middleware and middleware.role_check and middleware.covers(route_path)[0] == "enforced":
+        authz, evidence = middleware.role_check(route_path, method)
     return {"extra_authz": authz, "extra_authz_ev": evidence}
 
 
@@ -3497,7 +3532,7 @@ def _next_api_page(p: _Project, b: _Builder, path: str, f: JsFile, route_path: s
         end_line=fn.end_line if here else f.line(start), handler=fn.name if fn else None, mws=wrappers, body=body, via=via,
         unresolved_calls=unresolved, chain_resolved=True, id_params=params,
         extra_authn=middleware.covers(route_path) if middleware else ("none", []),
-        handler_resolved=fn is not None, **_middleware_authz(middleware, route_path),
+        handler_resolved=fn is not None, **_middleware_authz(middleware, route_path, "ANY"),
     )
     if re.search(r"req\s*\.\s*method\s*[!=]==?\s*['\"](?:POST|PUT|PATCH|DELETE)", f.code) and "state-changing" not in ep.tags:
         ep.tags = sorted(set(ep.tags) | {"state-changing"})
