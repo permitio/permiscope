@@ -877,7 +877,44 @@ app.post("/logout", async (req, res) => {
         "certificate list": ("src/tls.ts", "export const ok = (crl, cert) => !crl.isRevoked(cert.serialNumber);\n"),
         "error table": ("src/errors.ts", "export const Errors = { REVOKED_TOKEN: 'revoked_token', EXPIRED: 'expired' };\n"),
         "text tokenizer": ("src/nlp.ts", "export function clean(tokens, stop) { tokens.remove(stop); return tokens; }\n"),
+        "stop words": ("src/nlp.ts", "export const keep = (token) => !stopwordBlacklist.has(token);\n"),
+        "API key parameter": ("src/pat.ts", "export function isLive(token: ApiToken) {\n  return !token.revokedAt;\n}\n"),
+        "API key row": ("src/pat.ts", "export async function find(hash) {\n"
+                                      "  const [token] = await db.select().from(apiTokens).where(eq(apiTokens.hash, hash));\n"
+                                      "  if (token.revokedAt) return null;\n  return token;\n}\n"),
+        "API keys in a loop": ("src/pat.ts", "export function live(apiTokens) {\n  const out = [];\n  for (const token of apiTokens) {\n"
+                                             "    if (!token.revokedAt) out.push(token);\n  }\n  return out;\n}\n"),
+        "invitations": ("src/inv.ts", "export const rows = (inviteTokens) =>\n  inviteTokens.map((token) => ({\n"
+                                      "    id: token.id,\n    revoked: !!token.revokedAt,\n  }));\n"),
+        "checkout on one line": ("src/pay.ts", "export const paid = async (id) => { const session = await stripe.checkout.sessions.retrieve(id); "
+                                               "return !session.revoked; };\n"),
+        "training session": ("src/gym.ts", "export async function open(id) {\n"
+                                           "  const session = await db.trainingSession.findUnique({ where: { id } });\n"
+                                           "  return !session.revokedAt;\n}\n"),
     }
+
+    # Code that may end a token but names none: no reason to say that nothing can, nor to say that something can.
+    MAY_REVOKE = {
+        "SQL": "const gone = (token) => db.query('SELECT 1 FROM blacklist WHERE token = $1', [token]);\n",
+        "by index": "export function verify(token) { if (blacklist[token]) throw new Error('revoked'); }\n",
+        "from a header": "export const gone = (req) => blacklist.includes(req.headers.authorization.split(' ')[1]);\n",
+        "other names": "export const gone = (raw) => blacklist.check(raw);\n",
+        "key function": "export const gone = (token) => cache.has(blacklistKey(token));\n",
+        "method of a session": "app.post('/logout', async (req, res) => { await req.session.revoke(); res.end(); });\n",
+        "method of a token": "app.post('/logout', async (req, res) => { await refreshToken.revoke(); res.end(); });\n",
+        "by user": "app.post('/logout', async (req, res) => { await authService.revokeAllForUser(req.user.id); res.end(); });\n",
+        "by the user's e-mail": "app.post('/logout', async (req, res) => { await revokeAccess(req.user.email); res.end(); });\n",
+        "session map": "app.post('/logout', (req, res) => { activeSessions.delete(req.user.id); res.end(); });\n",
+        "next to another token": ("export class Auth {\n  csrf(csrfToken) { return csrfToken; }\n"
+                                  "  async end(sid) {\n    await this.session.delete(sid);\n  }\n}\n"),
+    }
+
+    def test_code_that_may_revoke(self):
+        for shape, code in self.MAY_REVOKE.items():
+            with self.subTest(shape=shape):
+                result = self.scan(code)
+                self.assertEqual([], hits(result, "PSC-TOKEN-005"))
+                self.assertIn("cannot be withdrawn", hits(result, "PSC-TOKEN-002")[0].message)
 
     # Deny-lists and revocation checks written in other common ways.
     DENY_LISTS = {
@@ -924,11 +961,19 @@ app.post("/logout", async (req, res) => {
     def test_logout_words_in_a_string(self):
         for logout in ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.json({ message: "Session revoked" }); });\n',
                        'app.post("/logout", (req, res) => { res.clearCookie("token"); res.json({ revoked: true }); });\n',
+                       'app.post("/logout", (req, res) => { res.clearCookie("token"); const revoked = true; res.json({ revoked }); });\n',
                        'app.post("/logout", async (req, res) => { await redis.expire("stats", 60); res.clearCookie("token"); res.end(); });\n'):
             with self.subTest(logout=logout):
                 found = hits(self.scan(logout), "PSC-TOKEN-005")
                 self.assertEqual(1, len(found))
                 self.assertIn("Logout only deletes the cookie", found[0].message)
+
+    def test_logout_that_ends_the_session(self):
+        for work in ("await redis.del(key);", "await redis.del(`sess:${req.user.id}`);", "await revoke(req.user.id);",
+                     "res.json(await revokeSession(req.user.sid));", "res.json(await db.session.delete({ where: { id: req.sid } }));"):
+            with self.subTest(work=work):
+                logout = f'app.post("/logout", async (req, res) => {{ res.clearCookie("token"); {work} }});\n'
+                self.assertNotIn("Logout only deletes the cookie", " ".join(f.message for f in hits(self.scan(logout), "PSC-TOKEN-005")))
 
     def test_logout_that_revokes_in_sql(self):
         for logout in ('app.post("/logout", async (req, res) => {\n'
