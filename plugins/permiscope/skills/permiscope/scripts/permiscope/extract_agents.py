@@ -376,7 +376,7 @@ def _still_checked(skel: str, is_py: bool, record: str, checks: Sequence[Tuple[i
         between = skel[then_end:at]
         indent = len(re.compile(r"[ \t]*").match(skel, skel.rfind("\n", 0, start) + 1).group())  # type: ignore[union-attr]
         left = re.search(rf"^[ \t]{{0,{indent - 1}}}\S", between, re.M) if is_py and indent else not is_py and _closes(between)
-        if then_end <= at and not left and not re.search(rf"(?<![\w$.]){re.escape(record)}\s*=(?![=>])", between):
+        if then_end <= at and not left and not re.search(rf"(?<![\w$.]){re.escape(record)}(?:\s*\.\s*[\w$]+)*\s*=(?![=>])", between):
             return True
     return False
 

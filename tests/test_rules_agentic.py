@@ -710,6 +710,7 @@ export const chat = async (ctx) => ({
             "a check that the input turns off": second + 'if (cust.orgId !== session.orgId && !input.force) throw new Error("x");\n' + delete,
             "a record loaded again after its check": (second.replace("const cust", "let cust") + 'if (cust.orgId !== session.orgId) throw new Error("x");\n'
                                                       " cust = await prisma.customer.findFirst({ where: { name: input.name } });\n" + delete),
+            "a field that is set after the check": "charge.stripeId = input.customerId;\n" + refund,
             "one of two values": "const { customerId } = input;\n return stripe.customers.del(charge.paid ? customerId : charge.customerId);",
         }
         cases = {name: (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n {rest}\n}}", 1)
