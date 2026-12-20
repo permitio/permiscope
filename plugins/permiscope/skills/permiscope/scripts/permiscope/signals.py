@@ -1719,8 +1719,11 @@ def _holds(skel: str, open_idx: int, at: int) -> bool:
 _ENDS_UNREAD = (_ENDS_REQUEST.pattern + r"|\braise\b|\bPromise\s*\.\s*reject\s*\(|"
                 r"(?P<lead>(?:^|[;{})]|\belse\b|[\w$\]'\"`][ \t]*\n)\s*(?:await\s+)?)(?:[\w$]+\s*\.\s*){0,4}(?i:throw|raise|deny|reject|fail|forbid)\w*\s*\(")
 _REFUSES_UNREAD = re.compile(_ENDS_UNREAD)
-_REFUSES_OR_WRITES = re.compile(
-    _ENDS_UNREAD + r"|\.\s*(?:create|update|upsert|insert|delete|destroy|remove|save|add|set|put|send|emit|publish)\w*\s*\(")
+# Work that a helper does: a write or a query by its name, or a call that it awaits as a statement or returns
+# (`` await sql`UPDATE ...` ``, `return calls.markRinging(id)`), other than a response.
+_WORKS = re.compile(
+    r"\.\s*\$?(?:create|update|upsert|insert|delete|del|destroy|remove|replace|save|add|set|put|patch|send|emit|publish|"
+    r"query|exec|run|findOneAnd|findByIdAnd)\w*\s*[(`]|(?:^|[;{}\n])[ \t]*(?:await\s+|return\s+(?:await\s+)?(?!(?:Next)?Response\b))[\w$.]+\s*[(`]")
 _CONDITIONAL = re.compile(r"\b(?:if|elif|else|while|for|catch|except)\b|\?|&&|\|\||^[^(]*\)")
 
 
@@ -1738,12 +1741,18 @@ def _depth(skel: str, at: int) -> int:
 
 
 @lru_cache(maxsize=32)
-def _unconditional(skel: str, is_py: bool, work: bool) -> Tuple[List[int], List[int]]:
-    """Where a function refuses, or with ``work`` writes, outside a test of its own, and the lowest nesting of that and of all that follows."""
+def _last_work(skel: str) -> int:
+    """Where the last work of a function starts, or -1."""
+    return max((m.start() for m in _WORKS.finditer(skel)), default=-1)
+
+
+@lru_cache(maxsize=32)
+def _unconditional(skel: str, is_py: bool) -> Tuple[List[int], List[int]]:
+    """Where a function refuses outside a test of its own, and the lowest nesting of that and of all that follows."""
     starts = [0, *(m.end() for m in re.finditer(r"\n" if is_py else r"[;{}\n]", skel))]
     offsets: List[int] = []
     levels: List[int] = []
-    for m in (_REFUSES_OR_WRITES if work else _REFUSES_UNREAD).finditer(skel):
+    for m in _REFUSES_UNREAD.finditer(skel):
         at = m.end("lead") if m.group("lead") is not None else m.start()
         head = skel[max(starts[bisect_right(starts, at) - 1], at - 400): at]
         if not _CONDITIONAL.search(head):
@@ -1756,10 +1765,12 @@ def _unconditional(skel: str, is_py: bool, work: bool) -> Tuple[List[int], List[
 
 def _carries_on(skel: str, at: int, is_py: bool, work: bool) -> bool:
     """Whether leaving a function before ``at`` skips something that matters: a refusal that comes later (``if (ok) return;
-    throw forbidden()``) or work the function does (``if (!mine) return; await db.call.update(...)``). Checks, logging,
-    reads, and building the answer that follow don't count, and neither does a refusal under a test of its own
-    (``if (!user.mfa) throw ...``), which is about something else. With ``work`` False, only a later refusal counts."""
-    offsets, levels = _unconditional(skel, is_py, work)
+    throw forbidden()``) or, with ``work``, what the function does (``if (!mine) return; await db.call.update(...)``), also
+    in a branch, a loop, or a callback. Checks, logging, and building the answer that follow don't count, and neither does
+    a refusal under a test of its own (``if (!user.mfa) throw ...``), which is about something else."""
+    if work and _last_work(skel) >= at:
+        return True
+    offsets, levels = _unconditional(skel, is_py)
     i = bisect_left(offsets, at)
     if i == len(offsets):
         return False

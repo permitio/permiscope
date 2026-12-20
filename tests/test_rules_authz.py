@@ -1905,13 +1905,13 @@ export async function assertOwner(user, id) {
 }
 """
 
-    def route(self, call):
+    def route(self, call, guards=GUARDS):
         route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\n'
                  'import { requireSpaceAdmin, ring, ownerGate, assertOwner } from "@/lib/guards";\n'
                  "export async function PATCH(req: Request, { params }) {\n  const user = await auth();\n"
                  "  if (!user) return new Response(null, { status: 401 });\n  const body = await req.json();\n  " + call +
                  "\n  return new Response(null, { status: 204 });\n}\n")
-        result = scan_files({"lib/guards.ts": self.GUARDS, "app/api/things/[id]/route.ts": route,
+        result = scan_files({"lib/guards.ts": guards, "app/api/things/[id]/route.ts": route,
                              "package.json": '{"dependencies": {"next": "15.2.4"}}'})
         self.addCleanup(shutil.rmtree, result.root, True)
         return result
@@ -1923,6 +1923,17 @@ export async function assertOwner(user, id) {
                 result = self.route(call)
                 self.assertEqual("resource", result.entrypoints[0].authz)
                 self.assertEqual([], hits(result, "PSC-AUTHZ-001"))
+
+    def test_leaving_before_work_in_another_form(self):
+        update = "await db.call.update({ where: { id }, data: { ringing: true } });"
+        self.assertIn(update, self.GUARDS)
+        for work in ('await db.query("UPDATE calls SET ringing = true WHERE id = $1", [id]);', "await Call.findByIdAndUpdate(id, { ringing: true });",
+                     'await knex("calls").where({ id }).del();', "await db.$executeRaw`DELETE FROM calls WHERE id = ${id}`;", f"if (!call.ringing) {update}",
+                     f"try {{\n    {update}\n  }} catch (e) {{\n    console.error(e);\n  }}", f"await db.$transaction(async (db) => {{\n    {update}\n  }});",
+                     "for (const leg of call.legs) {\n    await db.leg.update({ where: { id: leg.id }, data: { ringing: true } });\n  }",
+                     f"await markRinging(id);\n}}\nasync function markRinging(id) {{\n  {update}", f"return markRinging(id);\n}}\nfunction markRinging(id) {{\n  {update}"):
+            with self.subTest(work=work):
+                self.assertEqual([], hits(self.route("await ring(user, params.id);", self.GUARDS.replace(update, work)), "PSC-AUTHZ-001"))
 
     UPDATE = "\n  await db.call.update({ where: { id: params.id }, data: body });"
 
