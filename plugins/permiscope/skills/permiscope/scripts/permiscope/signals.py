@@ -1544,7 +1544,7 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
 
 
 _NEGATIONS_JS = re.compile(r"!(?!=)\s*\(?\s*(?:await\s+)?([\w$.?!]+)|([\w$.?!]+)\s*={2,3}\s*(?:null|undefined|false)\b")
-_NEGATIONS_PY = re.compile(r"\bnot\s+(?:in\s+)?([\w.]+)|([\w.]+)\s+is\s+None\b|([\w.]+)\s*==\s*None\b")
+_NEGATIONS_PY = re.compile(r"\bnot\s+(?:in\s+)?([\w.]+)|(?<![\w.])([\w.]+)(?:\s+is\s+None\b|\s*==\s*None\b)")
 
 
 def _identity_test(cond: str, skel: str, known: Set[str], is_py: bool) -> Optional[str]:

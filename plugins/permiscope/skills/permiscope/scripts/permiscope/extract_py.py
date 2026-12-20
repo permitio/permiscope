@@ -974,6 +974,9 @@ class _PyBuilder:
                 elif atoks & body.fetched_names:
                     records.append(pname)
             scode, soff = _body_code(fmod, target)
+            if id(call) in only_caller and len(scode) > _MAX_GATE:
+                writes.append(line)  # it may write, so no later gate counts
+                continue
             unread = not _result_decides(fn, name, line)
             sub = analyze_body(scode, "python", id_params=sub_ids, identity_vars=sub_ident, line_offset=soff, config=self.config,
                                request_vars=records, helper=True, result_unread=unread)
@@ -1057,6 +1060,7 @@ class _PyBuilder:
         )
 
 
+_MAX_GATE = 10_000  # characters in a helper that is given only the caller; a longer one is not read as a gate
 _ENDS_REQUEST = re.compile(r"\braise\b|\babort\s*\(|\bassert\b")
 _ONLY_SHOWS = re.compile(r"(?i)^(?:print|pprint|str|repr|jsonify|dumps)$|^(?:\w*log\w*|logging|sentry_sdk|metrics|span)\.")
 

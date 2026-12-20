@@ -1684,6 +1684,13 @@ def payouts(body: dict, user=Depends(get_current_user)):
                 result = scan_files({"app/main.py": self.PY.replace("{gate}", gate), "requirements.txt": "fastapi\n"})
                 self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
 
+    def test_a_python_helper_too_long_for_a_gate(self):
+        for lines, expected in ((10, 0), (1000, 1)):
+            with self.subTest(lines=lines):
+                code = self.PY.replace("{gate}", "    require_admin(user)").replace("def require_admin(user):\n", "def require_admin(user):\n" + "    print(user)\n" * lines)
+                result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AUTHZ-003")))
+
     def test_gates_whose_answer_does_not_decide(self):
         """A gate that settles the answer and then logs, audits, or checks something else still drops it."""
         for body in ('if (session.user.role !== "admin") return { ok: false, status: 403 };\n'
