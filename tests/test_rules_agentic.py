@@ -684,12 +684,37 @@ export const chat = async (ctx) => ({
 
     def test_the_credential_takes_values_the_check_does_not_cover(self):
         """PSC-AGENT-002 stays, at low confidence, unless every value the credential's calls take is vouched for."""
-        head = (self.TOOLS.split("export const createTools")[0]
+        head = (self.TOOLS.split("export const createTools")[0] + "const remove = (id) => stripe.customers.del(id);\n"
                 + "export const createTools = (session) => ({\n  removeCustomer: tool({\n    description: \"Remove a customer\",\n"
                   "    parameters: z.object({ chargeId: z.string(), customerId: z.string() }),\n    execute: EXEC,\n  }),\n});\n")
         check = 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");'
         load = "const charge = await prisma.charge.findUnique({ where: { id: ID } });"
-        cases = {
+        second = "const cust = await prisma.customer.findUnique({ where: { id: input.customerId } });\n "
+        refund = "await stripe.refunds.create({ charge: charge.stripeId });\n "
+        delete = " return stripe.customers.del(cust.stripeId);"
+        key = "{ headers: { Authorization: process.env.STRIPE_SECRET_KEY } }"
+        after_the_check = {
+            "the client given to a helper": refund + "return removeCustomer(stripe, input.customerId);",
+            "a project function that uses the client": refund + "return remove(input.customerId);",
+            "a copy of the client": refund + "const s = stripe;\n return s.customers.del(input.customerId);",
+            "a part of the client": refund + "const { customers } = stripe;\n return customers.del(input.customerId);",
+            "the client by bracket": refund + 'return stripe["customers"].del(input.customerId);',
+            "another request with the key": refund + f'return axios.delete("https://api.stripe.com/v1/customers/" + input.customerId, {key});',
+            "a call on the client's answer": 'return stripe.from("customers").delete().eq("id", input.customerId);',
+            "a record checked for its status": second + 'if (cust.status !== "active") throw new Error("x");\n' + delete,
+            "a record checked against the input": second + 'if (cust.chargeId !== input.chargeId) throw new Error("x");\n' + delete,
+            "a check that only warns": second + 'if (cust.orgId !== session.orgId) { console.warn("other org"); }\n' + delete,
+            "a check in a branch": second + 'if (input.strict) { if (cust.orgId !== session.orgId) throw new Error("x"); }\n' + delete,
+            "a check in an else": (second + 'if (input.force) { console.warn("forced"); } '
+                                   'else if (cust.orgId !== session.orgId) throw new Error("x");\n' + delete),
+            "a check that the input turns off": second + 'if (cust.orgId !== session.orgId && !input.force) throw new Error("x");\n' + delete,
+            "a record loaded again after its check": (second.replace("const cust", "let cust") + 'if (cust.orgId !== session.orgId) throw new Error("x");\n'
+                                                      " cust = await prisma.customer.findFirst({ where: { name: input.name } });\n" + delete),
+            "one of two values": "const { customerId } = input;\n return stripe.customers.del(charge.paid ? customerId : charge.customerId);",
+        }
+        cases = {name: (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n {rest}\n}}", 1)
+                 for name, rest in after_the_check.items()}
+        cases.update({
             "a field of the input": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
                                      " return stripe.customers.del(input.customerId);\n}", 1),
             "a local copy": (f"async ({{ chargeId, customerId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
@@ -703,13 +728,44 @@ export const chat = async (ctx) => ({
                                          " await stripe.refunds.create({ charge: charge.stripeId });\n " + check + "\n}", 1),
             "the checked record's field": (f"async ({{ chargeId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
                                            " return stripe.refunds.create({ charge: charge.stripeId });\n}", 0),
-        }
+            "a second checked record": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n {second}"
+                                        f'if (session.orgId !== cust.orgId) {{ throw new Error("x"); }}\n{delete}\n}}', 0),
+            "a request with the key and the checked record": (
+                f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                ' return fetch("https://api.stripe.com/v1/refunds", { method: "POST", body: JSON.stringify({ charge: charge.stripeId }), '
+                + key.strip("{ ") + ");\n}", 0),
+        })
         for name, (execute, expected) in cases.items():
             with self.subTest(name):
                 result = self.scan({"src/tools.ts": head.replace("EXEC", execute), "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
                 found = hits(result, "PSC-AGENT-002")
                 self.assertEqual(expected, len(found))
                 self.assertTrue(all(f.confidence == "low" for f in found))
+
+    def test_model_inputs_given_to_the_credential(self):
+        """`amount` can come from the model as it is; a name, an address, or a query chooses what the key acts on."""
+        for name, expected in (("amount", 0), ("reason", 0), ("customer", 1), ("email", 1), ("url", 1), ("account", 1), ("query", 1)):
+            with self.subTest(name=name):
+                code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");')
+                        .replace("CALLER", "session").replace("amount", name))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
+
+    def test_the_credential_takes_values_of_the_request(self):
+        for value in ("ctx.request.body.chargeId", "ctx.args.chargeId"):
+            with self.subTest(value=value):
+                code = (self.TOOLS.replace("CHECK", 'if (!charge || charge.orgId !== ctx.orgId) throw new Error("not found");')
+                        .replace("CALLER", "ctx").replace("charge: charge.stripeId", f"charge: {value}"))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(1, len(hits(result, "PSC-AGENT-002")))
+
+    def test_the_caller_next_to_a_context(self):
+        for params, caller in (("user, context", "user.orgId"), ("orgId: string, context: ChatContext", "orgId")):
+            with self.subTest(params=params):
+                code = (self.TOOLS.replace("CHECK", f'if (!charge || charge.orgId !== {caller}) throw new Error("not found");')
+                        .replace("(CALLER: { userId: string; orgId: string })", f"({params})").replace("CALLER.userId", '"x"'))
+                result = self.scan({"src/tools.ts": code, "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual([], hits(result, "PSC-AGENT-004"))
 
     def test_client_arguments_next_to_ctx(self):
         """In a Convex action or a GraphQL resolver, the arguments beside `ctx` are what the client sent."""
@@ -761,6 +817,20 @@ def build_tools(PARAM):
                 body = (f"invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != {param}.org_id:\n"
                         "            raise PermissionError()\n        db.delete(invoice)")
                 self.assertEqual(0, self.py_found(param, body))
+
+    def test_python_credential_calls(self):
+        head = "import os\nimport requests\nimport stripe\n" + self.PY_TOOLS.replace(
+            "\ndef build_tools", '\nclient = stripe.StripeClient(os.environ["STRIPE_SECRET_KEY"])\n\ndef build_tools')
+        check = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                 "            raise PermissionError()\n        ")
+        key = 'headers={"Authorization": os.environ["STRIPE_SECRET_KEY"]}'
+        for call, expected in (("client.refunds.create(charge=invoice.charge_id)", 0), ("client.customers.delete(invoice_id)", 1),
+                               ('client.raw_request("delete", f"/v1/customers/{invoice_id}")', 1),
+                               (f'client.refunds.create(invoice.charge_id)\n        requests.delete("https://api.stripe.com/v1/" + invoice_id, {key})', 1)):
+            with self.subTest(call=call):
+                code = head.replace("PARAM", "session").replace("BODY", check + call)
+                result = self.scan({"app/tools.py": code, "requirements.txt": "langchain-core\nsqlalchemy\nstripe\n"})
+                self.assertEqual(expected, len(hits(result, "PSC-AGENT-002")))
 
     def test_python_client_arguments_next_to_ctx(self):
         body = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != user_id:\n"
