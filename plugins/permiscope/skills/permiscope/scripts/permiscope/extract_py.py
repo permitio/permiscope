@@ -1091,12 +1091,16 @@ def _refuses(stmts: Sequence[ast.stmt], by_value: bool = False) -> bool:
 def _without_role(test: ast.AST, outcome: bool) -> bool:
     """Whether a test comes to ``outcome`` for everyone who lacks a role: True for ``user.role != "admin"`` and
     ``not user.is_staff``, False for ``user.role == "admin"``. A test for no role at all, for a role that is kept out
-    (``user.role == "banned"``), or for something else as well (``STRICT and ...``) is neither."""
+    (``user.role == "banned"``), or for something else as well (``STRICT and ...``) is neither, and so is one that is
+    nested too deep to read."""
+    while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        test, outcome = test.operand, not outcome
     if isinstance(test, ast.BoolOp):
         return (any if isinstance(test.op, ast.Or) == outcome else all)(_without_role(v, outcome) for v in test.values)
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        return _without_role(test.operand, not outcome)
-    text = ast.unparse(test)
+    try:
+        text = ast.unparse(test)
+    except RecursionError:
+        return False
     if isinstance(test, ast.Compare):
         return (len(test.ops) == 1 and isinstance(test.ops[0], (ast.NotEq, ast.NotIn) if outcome else (ast.Eq, ast.In))
                 and bool(_ROLE_WORDS.search(text)) and not re.search(r"\b(?:None|True|False)\b|''", text))

@@ -249,6 +249,18 @@ class Json(unittest.TestCase):
         json.loads(render(result, "sarif"))
 
 
+class DeepConditions(unittest.TestCase):
+    def test_a_helper_whose_condition_is_too_deep_keeps_the_routes_of_the_file(self):
+        app = ("from fastapi import Depends, FastAPI, HTTPException\nfrom .auth import get_current_user\napp = FastAPI()\n\ndef require_admin(user):\n"
+               "    if CONDITION:\n        raise HTTPException(status_code=403)\n\n@app.post('/admin/payouts')\n"
+               "def payouts(body: dict, user=Depends(get_current_user)):\n    require_admin(user)\n    Payout.objects.create(amount=body['amount'])\n")
+        for condition in ("user" + ".a" * 400 + ".role != 'admin'", "not " * 1200 + "user.is_staff", " + ".join(["a"] * 400) + " != user.role"):
+            with self.subTest(condition=condition[:12]):
+                result = scan_files({"app/main.py": app.replace("CONDITION", condition), "requirements.txt": "fastapi\n"})
+                self.assertEqual(["/admin/payouts"], [ep.path for ep in result.entrypoints])
+                self.assertEqual([], result.coverage.parse_errors)
+
+
 class DeepJson(unittest.TestCase):
     SERVER = {"server.py": (
         "import subprocess\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef run_shell(command: str) -> str:\n"
