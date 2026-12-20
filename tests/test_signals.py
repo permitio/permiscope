@@ -975,6 +975,17 @@ class ChatRolesAreNotRoleChecks(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(count, len(parse(code).roles))
 
+    def test_users_under_other_names(self):
+        """"system" and "developer" are chat roles only on something that looks like a message."""
+        for parse, code, count in (
+                (js, 'async function GET() { const dbUser = await prisma.user.findUnique({ where: { id: session.user.id } }); '
+                     'if (dbUser.role !== "developer") return new Response("no", { status: 403 }); }', 1),
+                (py, 'def f(db_user):\n    if db_user.role != "system":\n        raise HTTPException(status_code=403)\n', 1),
+                (js, 'function f(lastMessage) { if (lastMessage.role === "developer") return 1; }', 0),
+                (js, 'function f(employee) { if (employee.role === "assistant") return 1; }', 0)):
+            with self.subTest(code=code):
+                self.assertEqual(count, len(parse(code).roles))
+
     def test_only_the_matched_comparison_counts(self):
         """A chat role later on the line does not hide a check on the caller before it."""
         body = py('''

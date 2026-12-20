@@ -173,7 +173,6 @@ _CALLER_NAME = re.compile(rf"(?i)^{_CALLER}$")
 # ``ctx.user``, never ``session.get(...)``, ``ctx.request.body`` or ``ctx.query``.
 _HOLDS_A_CALLER = re.compile(r"^(?:session|auth|identity|claims|ctx|context)$")
 _DB_SESSION_TYPE = re.compile(r"\b(?:Session|AsyncSession|ClientSession|Connection|Engine|sessionmaker|PrismaClient)\b")
-_CTX_REQUEST_FIELD = re.compile(r"\b(?:ctx|context)\s*[?!]?\.\s*(?:request|req|body|query|params|headers|cookies|config)\b")
 
 
 def _caller_fields(name: str, code: str) -> List[str]:
@@ -250,23 +249,40 @@ def _approval_in_config(text: str) -> bool:
     )
 
 
-def _credential_call_tags(code: str, cred_vars: Dict[str, str], inputs: Sequence[str]) -> List[str]:
-    """``credential-call-checked-ids`` when every call on a client built from a shared credential takes no model-supplied ID
-    as is (``stripe.refunds.create({ charge: charge.stripeId })``), ``credential-call-model-input`` when one does
-    (``stripe.customers.del(customerId)``). Nothing when the credential is used another way."""
-    calls = [m for var in cred_vars for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}\s*[?!]?\.[\w$.\s?!]*?\(", code)]
-    if not calls or not inputs:
+_SAFE_ROOTS = {"process", "JSON", "Math", "String", "Number", "Boolean", "Date", "undefined", "null", "true", "false",
+               "None", "True", "False", "os", "settings", "config", "env", "len", "str", "int", "float"}
+
+
+def _credential_call_tags(code: str, cred_vars: Dict[str, str], inputs: Sequence[str], ids: Sequence[str],
+                          identity: Sequence[str]) -> List[str]:
+    """``credential-call-checked-ids`` when every value that calls on a shared credential's client take is one the tool
+    can vouch for: a literal, a model input that is not an ID (``amount``), the caller's own field, or a field of a
+    record that the code checked against the caller before the call (``charge.stripeId``). ``credential-call-model-input``
+    otherwise, which includes values it cannot follow (``input.customerId``, a local copy, ``...input``). Nothing when
+    the credential is not called as a client."""
+    calls = [m for var in cred_vars
+             for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}\s*[?!]?\.\s*[\w$]{{1,60}}(?:\s*[?!]?\.\s*[\w$]{{1,60}}){{0,6}}\s*\(", code)]
+    calls += list(re.finditer(r"(?<![\w$.])fetch\s*\(", code))
+    if not calls:
         return []
-    given = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, inputs)) + r")(?![\w$])(?!\s*[?!]?\.)")
-    for m in calls:
-        depth, end = 0, m.end() - 1
-        while end < len(code):
-            depth += {"(": 1, ")": -1}.get(code[end], 0)
-            if depth == 0:
-                break
-            end += 1
-        args = re.sub(r"(?<![\w$.])[\w$]+\s*:", "", code[m.end(): end])  # keys of an options object are not values
-        if given.search(args):
+    plain = set(inputs) - set(ids)
+    callers = {c.split(".")[0] for c in identity} | {"self", "this"}
+    for m in sorted(calls, key=lambda m: m.start()):
+        end = lexer.find_matching(code, m.end() - 1) if code[m.end() - 1] == "(" else -1
+        if end < 0:
+            return ["credential-call-model-input"]
+        args = re.sub(r"""(?<![\w$.])[\w$]+\s*:(?!:)|(['"`])(?:\\.|(?!\1)[^\\])*\1|\d+(?:\.\d+)?""", " ", code[m.end(): end])
+        if "..." in args or "${" in code[m.end(): end]:
+            return ["credential-call-model-input"]
+        before = code[:m.start()]
+        for chain in re.finditer(r"(?<![\w$.])([A-Za-z_$][\w$]*)((?:\s*[?!]?\.\s*[\w$]+)*)", args):
+            root, rest = chain.group(1), chain.group(2)
+            if root in _SAFE_ROOTS or root in callers or (root in plain and not rest):
+                continue
+            checked = rest and re.search(rf"(?<![\w$.]){re.escape(root)}\s*[?!]?\.\s*[\w$]+\s*!==?|!==?\s*{re.escape(root)}\s*[?!]?\.\s*[\w$]+",
+                                         before)
+            if checked and re.search(r"\b(?:throw|raise|return)\b", before[checked.end():]):
+                continue
             return ["credential-call-model-input"]
     return ["credential-call-checked-ids"]
 
@@ -782,12 +798,15 @@ class _Js:
                 a, b = inner.body_start - outer.body_start, inner.body_end - outer.body_start
                 if 0 < a < b <= len(own):
                     own = own[:a] + re.sub(r"[^\n]", " ", own[a:b]) + own[b:]
-            # `ctx` is the request in a handler: the route and export checks find one, and so does reading the request off it.
+            # `ctx` is the request in a handler, which the route and export checks find. Either way only its identity
+            # fields (`ctx.user`, `ctx.orgId`) can be the caller, never `ctx.request.body.userId`.
             from_client = bool((_REQUEST_PARAMS - {"ctx"}) & set(outer.params) or _JS_HTTP_EXPORT.match(outer.name)
-                               or "ctx" in outer.params and _CTX_REQUEST_FIELD.search(f.code, outer.body_start, outer.body_end)
                                or _JS_ROUTE_CALL.search(f.skel[max(0, outer.start - 300): outer.start])
                                or _JS_SERVER_ACTION.match(f.code) or _JS_SERVER_ACTION.match(own))
-            callers = [] if from_client else [n for n in outer.params if _CALLER_NAME.match(n)]
+            # Next to `ctx`, the other parameters are what the client sent (a Convex action's args, a resolver's
+            # arguments); only `ctx`'s own identity fields are the caller.
+            with_ctx = bool({"ctx", "context"} & set(outer.params))
+            callers = [] if from_client or with_ctx else [n for n in outer.params if _CALLER_NAME.match(n)]
             if not from_client:
                 text = f.code[outer.body_start: outer.body_end]
                 callers += [field for n in outer.params if _HOLDS_A_CALLER.match(n) for field in _caller_fields(n, text)]
@@ -878,7 +897,7 @@ class _Js:
             end_line=fn.end_line if fn and fn.file == path and fn.end_line >= line else line, handler=fn.name if fn else None, authn=authn,
             authn_evidence=authn_ev, authz=authz, authz_evidence=_dedupe(authz_ev), id_params=ids,
             data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(config_text)
-            + _credential_call_tags(code, cred_vars, ids), capabilities=caps,
+            + _credential_call_tags(code, cred_vars, inputs, ids, identity), capabilities=caps,
             approval=body.approval or _approval_in_config(config_text) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))
@@ -1403,11 +1422,11 @@ class _Py:
             if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 params = _parameters(outer)
                 names = {a.arg for a, _ in params}
-                from_client = bool((_REQUEST_PARAMS - {"ctx"}) & names) or "ctx" in names and bool(
-                    _CTX_REQUEST_FIELD.search(ast.get_source_segment(mod.code, outer) or "")) or any(
+                from_client = bool((_REQUEST_PARAMS - {"ctx"}) & names) or any(
                     "." in _call_name(d) and _call_name(d).split(".")[-1] in _PY_ROUTE_DECORATORS for d in outer.decorator_list)
+                with_ctx = bool({"ctx", "context"} & names)
                 callers = [a.arg for a, default in params if _CALLER_NAME.match(a.arg)
-                           and (not from_client or _declared_deps(self.p, mod, a, default))]
+                           and (not from_client and not with_ctx or _declared_deps(self.p, mod, a, default))]
                 own = _own_code(mod, outer)
                 if not from_client:
                     text = ast.get_source_segment(mod.code, outer) or own
@@ -1511,7 +1530,7 @@ class _Py:
             id=f"TOOL {name}", kind=kind, method="TOOL", path=name, framework=framework, file=at.path,
             line=anchor.lineno, end_line=(getattr(fn, "end_lineno", None) if at is mod else None) or anchor.lineno,
             handler=getattr(fn, "name", None), authn=authn, authn_evidence=authn_ev, authz=authz,
-            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src) + _credential_call_tags(code, cred_vars, ids),
+            authz_evidence=_dedupe(authz_ev), id_params=ids, data_ops=body.data_ops, tags=_tags(body, name, code, caps) + _annotation_tags(anchor_src) + _credential_call_tags(code, cred_vars, inputs, ids, identity),
             capabilities=caps, approval=body.approval or _approval_in_config(anchor_src) or file_approval,
             credentials=_dedupe(h.text for h in body.credentials), server=group,
         ))

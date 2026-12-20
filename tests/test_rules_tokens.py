@@ -871,6 +871,12 @@ app.post("/logout", async (req, res) => {
         "reset token": ("src/reset.ts", "export const done = (id) => db.passwordResetToken.delete({ where: { id } });\n"),
         "chat session": ("src/chat.ts", "export const clear = (userId) => db.chatSession.deleteMany({ where: { userId } });\n"),
         "google token": ("src/google.ts", "export const unlink = (t) => oauth2Client.revokeToken(googleToken);\n"),
+        "personal access token": ("src/pat.ts", "export async function find(hash) {\n"
+                                                "  const token = await db.personalAccessToken.findUnique({ where: { hash } });\n"
+                                                "  if (!token || token.revokedAt) return null;\n  return token;\n}\n"),
+        "certificate list": ("src/tls.ts", "export const ok = (crl, cert) => !crl.isRevoked(cert.serialNumber);\n"),
+        "error table": ("src/errors.ts", "export const Errors = { REVOKED_TOKEN: 'revoked_token', EXPIRED: 'expired' };\n"),
+        "text tokenizer": ("src/nlp.ts", "export function clean(tokens, stop) { tokens.remove(stop); return tokens; }\n"),
     }
 
     # Deny-lists and revocation checks written in other common ways.
@@ -878,6 +884,12 @@ app.post("/logout", async (req, res) => {
         "set": "const blacklist = new Set();\nexport function verify(token) { if (blacklist.has(token)) throw new Error('revoked'); }\n",
         "redis key": "export async function verify(token) { if (await redis.get(`blacklist:${token}`)) throw new Error('revoked'); }\n",
         "model": "export async function verify(token) { if (await Blacklist.findOne({ token })) throw new Error('revoked'); }\n",
+        "over several lines": ("export async function verify(token) {\n  const hit = await prisma.blacklist.findFirst({\n"
+                               "    where: { token },\n  });\n  if (hit) throw new Error('revoked');\n}\n"),
+        "deny-list method": "export function verify(decoded) { if (denylist.isDenied(decoded.jti)) throw new Error('revoked'); }\n",
+        "revoke at logout": "app.post('/logout', async (req, res) => { await revoke(req.token); res.status(204).end(); });\n",
+        "version from verifyToken": ("export async function check(raw, user) { const p = verifyToken(raw); "
+                                     "if (p.tokenVersion !== user.tokenVersion) throw new Error('revoked'); }\n"),
         "isRevoked": "export async function verify(token) { if (await isRevoked(token)) throw new Error('revoked'); }\n",
     }
 
@@ -911,19 +923,47 @@ app.post("/logout", async (req, res) => {
 
     def test_logout_words_in_a_string(self):
         for logout in ('app.post("/logout", (req, res) => { res.clearCookie("token"); res.json({ message: "Session revoked" }); });\n',
+                       'app.post("/logout", (req, res) => { res.clearCookie("token"); res.json({ revoked: true }); });\n',
                        'app.post("/logout", async (req, res) => { await redis.expire("stats", 60); res.clearCookie("token"); res.end(); });\n'):
             with self.subTest(logout=logout):
                 found = hits(self.scan(logout), "PSC-TOKEN-005")
                 self.assertEqual(1, len(found))
                 self.assertIn("Logout only deletes the cookie", found[0].message)
 
+    def test_logout_that_revokes_in_sql(self):
+        for logout in ('app.post("/logout", async (req, res) => {\n'
+                       '  await pool.query("UPDATE users SET token_version = token_version + 1 WHERE id = $1", [req.user.id]);\n'
+                       '  res.clearCookie("token");\n  res.json({ ok: true });\n});\n',
+                       'app.post("/logout", async (req, res) => {\n'
+                       '  await pool.query("INSERT INTO token_blacklist (token) VALUES ($1)", [req.token]);\n'
+                       '  res.clearCookie("token");\n  res.end();\n});\n',
+                       'app.post("/logout", async (req, res) => {\n  await db.collection("blacklist").insertOne({ token: req.token });\n'
+                       '  res.clearCookie("token");\n  res.end();\n});\n'):
+            with self.subTest(logout=logout):
+                self.assertEqual([], hits(self.scan(logout), "PSC-TOKEN-005"))
+
+    def test_evidence_is_redacted_before_it_is_cut(self):
+        secret = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc" * 3
+        code = ("export async function verify(token) {\n"
+                f"  if (await db.revokedToken.findUnique({{ where: {{ jti: token.jti }} }}) || '{secret}') throw new Error('revoked');\n}}\n")
+        lifetime = hits(self.scan(code), "PSC-TOKEN-002")[0]
+        cited = next(e for e in lifetime.evidence if e.startswith("revocation:"))
+        self.assertNotIn("sk_live_4eC3", cited)
+
     def test_a_long_line_is_read_in_linear_time(self):
         import time
-        # The earlier pattern took 8 s on 4.5 KB of this and grew with the cube of the length.
-        line = "iat < x; " * 9000
+        # A pattern that grows with the cube of the line took 8 s on 4.5 KB of this, and about 1 s on this 3 KB.
+        line = "iat < x; " * 350
         started = time.monotonic()
         tokens._TOKEN_REVOCATION.search(line)
+        self.assertLess(time.monotonic() - started, 0.2)
+        files = {"src/auth.ts": self.ISSUE, "app/page.py": f"SCRIPT = '{line}'\n" * 3,
+                 "package.json": '{"dependencies": {"jsonwebtoken": "9.0.2"}}'}
+        started = time.monotonic()
+        result = scan_files(files)
+        self.addCleanup(shutil.rmtree, result.root, True)
         self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(1, len(hits(result, "PSC-TOKEN-002")))  # which reads `_revocable`
 
     def test_lookalikes_are_not_revocation(self):
         for shape, (path, code) in self.NOT_REVOCATION.items():

@@ -682,6 +682,60 @@ export const chat = async (ctx) => ({
         self.assertEqual(1, len(found))
         self.assertEqual("low", found[0].confidence)
 
+    def test_the_credential_takes_values_the_check_does_not_cover(self):
+        """PSC-AGENT-002 stays, at low confidence, unless every value the credential's calls take is vouched for."""
+        head = (self.TOOLS.split("export const createTools")[0]
+                + "export const createTools = (session) => ({\n  removeCustomer: tool({\n    description: \"Remove a customer\",\n"
+                  "    parameters: z.object({ chargeId: z.string(), customerId: z.string() }),\n    execute: EXEC,\n  }),\n});\n")
+        check = 'if (!charge || charge.orgId !== session.orgId) throw new Error("not found");'
+        load = "const charge = await prisma.charge.findUnique({ where: { id: ID } });"
+        cases = {
+            "a field of the input": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                                     " return stripe.customers.del(input.customerId);\n}", 1),
+            "a local copy": (f"async ({{ chargeId, customerId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                             " const target = customerId;\n return stripe.customers.del(target);\n}", 1),
+            "the whole input": (f"async (input) => {{\n {load.replace('ID', 'input.chargeId')}\n {check}\n"
+                                " return stripe.customers.update({ ...input });\n}", 1),
+            "a record nobody checked": (f"async ({{ chargeId, customerId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                                        " const cust = await prisma.customer.findUnique({ where: { id: customerId } });\n"
+                                        " return stripe.customers.del(cust.stripeId);\n}", 1),
+            "the check after the call": (f"async ({{ chargeId }}) => {{\n {load.replace('ID', 'chargeId')}\n"
+                                         " await stripe.refunds.create({ charge: charge.stripeId });\n " + check + "\n}", 1),
+            "the checked record's field": (f"async ({{ chargeId }}) => {{\n {load.replace('ID', 'chargeId')}\n {check}\n"
+                                           " return stripe.refunds.create({ charge: charge.stripeId });\n}", 0),
+        }
+        for name, (execute, expected) in cases.items():
+            with self.subTest(name):
+                result = self.scan({"src/tools.ts": head.replace("EXEC", execute), "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                found = hits(result, "PSC-AGENT-002")
+                self.assertEqual(expected, len(found))
+                self.assertTrue(all(f.confidence == "low" for f in found))
+
+    def test_client_arguments_next_to_ctx(self):
+        """In a Convex action or a GraphQL resolver, the arguments beside `ctx` are what the client sent."""
+        code = """
+import { action } from "./_generated/server";
+import { v } from "convex/values";
+import { generateText, tool } from "ai";
+import { z } from "zod";
+import { prisma } from "./db";
+export const chat = action({
+  args: { userId: v.string(), prompt: v.string() },
+  handler: async (PARAMS) => generateText({ prompt, tools: { getOrder: tool({
+    description: "Read an order",
+    parameters: z.object({ orderId: z.string() }),
+    execute: async ({ orderId }) => {
+      const order = await prisma.order.findUnique({ where: { id: orderId } });
+      if (!order || order.userId !== userId) throw new Error("not found");
+      return order;
+    } }) } }),
+});
+"""
+        for params in ("ctx, { userId, prompt }", "_, { userId, prompt }, ctx"):
+            with self.subTest(params=params):
+                result = self.scan({"convex/chat.ts": code.replace("PARAMS", params), "package.json": '{"dependencies": {"ai": "4.0.0"}}'})
+                self.assertEqual(1, len(hits(result, "PSC-AGENT-004")))
+
     PY_TOOLS = """
 from langchain_core.tools import tool
 from sqlalchemy.orm import Session
@@ -707,6 +761,18 @@ def build_tools(PARAM):
                 body = (f"invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != {param}.org_id:\n"
                         "            raise PermissionError()\n        db.delete(invoice)")
                 self.assertEqual(0, self.py_found(param, body))
+
+    def test_python_client_arguments_next_to_ctx(self):
+        body = ("invoice = db.get(Invoice, invoice_id)\n        if invoice.org_id != user_id:\n"
+                "            raise PermissionError()\n        db.delete(invoice)")
+        self.assertEqual(1, self.py_found("ctx, user_id", body))
+        self.assertEqual(0, self.py_found("user_id", body))
+
+    def test_a_typed_database_session_with_a_caller_field(self):
+        body = ("invoice = session.get(Invoice, invoice_id)\n        if invoice.org_id != session.org_id:\n"
+                "            raise PermissionError()\n        session.delete(invoice)")
+        self.assertEqual(1, self.py_found("session: Session", body))
+        self.assertEqual(0, self.py_found("session", body))
 
     def test_a_database_session_is_not_the_caller(self):
         for param, body in (("session: Session", "invoice = session.get(Invoice, invoice_id)\n        session.delete(invoice)"),

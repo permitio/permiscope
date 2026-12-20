@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .. import lexer
+from ..redact import redact_line
 from ..extract_py import _call_name, _kw, _str
 from ..model import Finding
 from . import RuleMeta, ScanContext, rule
@@ -1489,34 +1490,48 @@ M005 = _meta(
 # words (`URL.revokeObjectURL(`, an ORM `session.delete(row)`, an IP block-list, a share's `revoked_at`) don't count.
 # Every gap is bounded, so a long line (a minified script in a string) costs linear time.
 _CUT_OFF = r"\w*(?:changed_?at|valid_?(?:after|since|from)|logged_?out_?at|logout_?at|revoked_?(?:at|before)|issued_?after)"
+_DENY = r"\w{0,40}(?:deny|block|black)_?list\w{0,40}"
+_TOKENISH = r"(?:\w{0,40}tokens?\w{0,20}|jtis?|jwts?|sid)"
 _TOKEN_REVOCATION = re.compile(
-    r"(?i)\brevoke_?\w{0,40}?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|\bis_?revoked\s*\(|\btoken_in_blocklist_loader\b|"
+    r"(?i)\brevoke_?\w{0,40}?(?:tokens?|sessions?|jtis?|refresh)\w{0,20}\s*\(|"
+    # `revoke(req.token)`, `isRevoked(payload.jti)`; `crl.isRevoked(cert.serialNumber)` names no token
+    rf"\b(?:revoke|is_?revoked)\s*\(\s*[^()\n]{{0,60}}?\b{_TOKENISH}\b|\btoken_in_blocklist_loader\b|"
     r"\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
-    r"\b(?:tokens?|jtis?|jwts?|sessions?)_?(?:deny|block|black)_?list\w*|"
-    r"\b(?:deny|block|black)_?list(?:ed)?_?(?:tokens?|jtis?|jwts?|sessions?)\w*|\bOutstandingToken\b|"
-    # `blacklist.has(token)`, `redis.get(`blacklist:${token}`)`, `Blacklist.findOne({ token })`, `jti in BLOCKLIST`
-    r"\b\w*(?:deny|block|black)_?list\w*[^\n]{0,80}?\b(?:has|get|exists|find\w*|includes|sismember|contains)\b[^\n]{0,40}?\b(?:\w*tokens?|jti|jwt)\b|"
-    r"\b(?:\w*tokens?|jti|jwt)\b['\"\]]{0,3}\s+in\s+\w*(?:deny|block|black)_?list|"
-    r"\b(?:get|exists|sismember|has)\s*\(\s*[`'\"]\w*(?:deny|block|black)_?list[^\n]{0,40}?(?:token|jti|jwt)|"
+    r"\b(?:tokens?|jtis?|jwts?|sessions?)_?(?:deny|block|black)_?list\w{0,40}|"
+    r"\b(?:deny|block|black)_?list(?:ed)?_?(?:tokens?|jtis?|jwts?|sessions?)\w{0,40}|\bOutstandingToken\b|"
+    # `blacklist.has(token)`, `denylist.isDenied(decoded.jti)`, `prisma.blacklist.findFirst({\n where: { token } })`,
+    # `db.collection("blacklist").insertOne({ token })`,
+    # `redis.get(`blacklist:${token}`)`, `jti in BLOCKLIST`
+    rf"\b{_DENY}(?:['\"`]\s*\))?\s*[?!]?\.\s*\w{{1,40}}\s*\(\s*[^()]{{0,120}}?\b{_TOKENISH}\b|"
+    rf"\b{_TOKENISH}\b['\"\]]{{0,3}}\s+in\s+{_DENY}|"
+    rf"\b(?:get|exists|sismember|has)\s*\(\s*[`'\"]{_DENY}[^\n]{{0,40}}?{_TOKENISH}|"
     r"\bjti\b[^\n]{0,80}?(?:redis|cache|store|exists|find|has|includes|sismember)|"
     r"\b(?:has|exists|sismember|includes|findUnique|findFirst|findOne)\s*\([^\n]{0,80}?\bjti\b|"
-    # `Token.deleteOne({ accessToken })`, `refreshTokens.destroy(...)`, `prisma.session.deleteMany({ ... })`
-    r"\b\w*tokens?\s*\.\s*(?:delete\w*|destroy|remove)\s*\(|\b\w*tokens?\s*\.\s*update\w*\s*\(\s*\{|"
-    r"\b\w*sessions?\s*\.\s*(?:delete\w*|update\w*|destroy)\s*\(\s*\{|"
+    # `Token.deleteOne({ accessToken })`, `refreshTokens.delete(refreshToken)`, `prisma.session.deleteMany({ ... })`;
+    # a text tokenizer's `tokens.remove(stop)` takes no record
+    rf"\b\w{{0,40}}tokens?\s*\.\s*(?:delete\w{{0,20}}|destroy|remove)\s*\(\s*(?:\{{|[^()\n]{{0,60}}?\b(?:{_TOKENISH}|\w{{0,30}}[iI]d)\b)|"
+    r"\b\w{0,40}tokens?\s*\.\s*update\w{0,20}\s*\(\s*\{|"
+    r"\b\w{0,40}sessions?\s*\.\s*(?:delete\w{0,20}|update\w{0,20}|destroy)\s*\(\s*\{|"
     # `sessionRepository.delete(id)`, `userSessionModel.deleteOne(...)`, `tokenStore.revoke(...)`
-    r"\b\w*(?:tokens?|sessions?)_?(?:repository|repo|model|store|table|service|dao|collection)s?\s*\.\s*"
-    r"(?:delete\w*|destroy|remove|revoke\w*|invalidate\w*)\s*\(|"
-    r"(?-i:\bSession\.objects\b[^\n]{0,200}?\.delete\s*\(|\bdelete\s*\(\s*\w*Session\b)|"
-    # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`
-    r"\brevoked_?(?:tokens?|jtis?|sessions?|refresh\w*)\b|"
-    r"\b(?:\w*tokens?|\w*sessions?|jti)\s*\.\s*(?:is_?)?revoked\w*|\brevoked[:_-]\$?\{|"
+    r"\b\w{0,40}(?:tokens?|sessions?)_?(?:repository|repo|model|store|table|service|dao|collection)s?\s*\.\s*"
+    r"(?:delete\w{0,20}|destroy|remove|revoke\w{0,20}|invalidate\w{0,20})\s*\(|"
+    r"(?-i:\bSession\.objects\b[^\n]{0,200}?\.delete\s*\(|\bdelete\s*\(\s*\w{0,40}Session\b)|"
+    # `revokedTokens.has(payload.jti)`, `session.revokedAt`, `redis.exists(`revoked:${jti}`)`; not the key or value of
+    # an error table (`REVOKED_TOKEN: 'revoked_token'`)
+    r"(?<!['\"])\brevoked_?(?:tokens?|jtis?|sessions?|refresh\w{0,20})\b(?!['\"]|\s*:(?!:))|"
+    r"\b(?:\w{0,40}tokens?|\w{0,40}sessions?|jti)\s*\.\s*(?:is_?)?revoked\w{0,20}|\brevoked[:_-]\$?\{|"
     # `payload.iat * 1000 < user.passwordChangedAt`: tokens issued before a named cut-off are refused
     rf"\biat\b[^\n<>]{{0,80}}(?<!=)[<>][^\n<>]{{0,80}}?\b{_CUT_OFF}\b|"
     rf"\b{_CUT_OFF}\b[^\n<>]{{0,80}}(?<!=)[<>][^\n<>]{{0,80}}?\biat\b")
-# Tokens and sessions of other kinds: an API key, an invitation, a reset link, a chat or a checkout.
+# Tokens and sessions of other kinds: an API key, a personal access token, an invitation, a reset link, a chat or a checkout.
 _OTHER_TOKEN = re.compile(
-    r"(?i)(?:api|invite|invitation|verification|verify|reset|password|csrf|xsrf|device|push|fcm|chat|upload|checkout|"
-    r"payment|stripe|google|github|oauth\d*|provider|workout|email|magic|share|download)_?(?:tokens?|sessions?|keys?|client)\w*")
+    r"(?i)(?:api|personal_?access|pat|invite|invitation|verification|verify|reset|password|csrf|xsrf|device|push|fcm|chat|"
+    r"upload|checkout|payment|stripe|google|github|oauth\d*|provider|workout|email|magic|share|download|webhook|bot)_?"
+    r"(?:tokens?|sessions?|keys?|client)\w{0,20}")
+# `const token = await db.personalAccessToken.findUnique(...)`: what a bare `token` or `session` was loaded from.
+_LOADED_FROM = r"(?:const|let|var)?\s*{name}\s*(?::[^=\n]{{0,60}})?=\s*(?:await\s+)?([^\n;]{{0,160}})"
+
+
 # Browser code can't revoke a server-issued token, and its words (`revokeObjectURL`, a store's `sessionVersion`) mislead.
 _BROWSER_PATH = re.compile(r"(?i)\.(?:jsx|tsx|vue|svelte)$|(?:^|/)(?:components|hooks|frontend|client|widgets|stores?)/")
 _SERVER_PATH = re.compile(r"(?i)(?:^|/)(?:app/api|pages/api|api|server|routes?)/|(?:^|/)route\.[jt]s$")
@@ -1538,17 +1553,38 @@ def _revocable(ctx: ScanContext) -> Optional[Tuple[str, int, str]]:
             if _browser_code(ctx, path):
                 continue
             code = ctx.code(path)
-            for m in _TOKEN_REVOCATION.finditer(code):
+            pos = 0
+            while found is None:
+                m = _TOKEN_REVOCATION.search(code, pos)
+                if not m:
+                    break
                 start, end = code.rfind("\n", 0, m.start()) + 1, code.find("\n", m.end())
-                line = code[start: end if end >= 0 else len(code)]
-                if _OTHER_TOKEN.search(line) or "=>" in m.group() and "iat" in m.group():
+                end = end if end >= 0 else len(code)
+                pos = max(m.end(), end)
+                if _other_kind(code, start, m) or "=>" in m.group() and "iat" in m.group():
                     continue
-                found = (path, code.count("\n", 0, m.start()) + 1, " ".join(line.split())[:90])
-                break
+                found = (path, code.count("\n", 0, m.start()) + 1, redact_line(" ".join(code[start:end].split()))[:90])
             if found:
                 break
         ctx.cache["revocable"] = found
     return ctx.cache["revocable"]
+
+
+def _other_kind(code: str, line_start: int, m: "re.Match[str]") -> bool:
+    """Whether a match is about another kind of token: by the expression it is part of (`stripe.checkout.sessions.update`),
+    or by where the bare `token` it reads was loaded from (`db.personalAccessToken.findUnique(...)`)."""
+    chain = re.search(r"[\w$.]{0,80}$", code[line_start: m.start()])
+    if _OTHER_TOKEN.search((chain.group() if chain else "") + m.group()):
+        return True
+    bare = re.match(r"(?i)(token|session|t|s)\s*[?!]?\.", m.group())
+    if bare:
+        line_end = code.find("\n", m.end())
+        if _OTHER_TOKEN.search(code, line_start, line_end if line_end >= 0 else len(code)):  # `apiTokens.filter((token) => ...)`
+            return True
+        for loaded in re.finditer(_LOADED_FROM.format(name=re.escape(bare.group(1))), code[max(0, m.start() - 2000): m.start()]):
+            if _OTHER_TOKEN.search(loaded.group(1)):
+                return True
+    return False
 
 
 _LOGOUT_PATH = re.compile(r"(?i)log-?_?out|sign-?_?out")
@@ -1562,13 +1598,21 @@ _SERVER_LOGOUT = re.compile(
     r"|\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\([^)\n]{0,80}?(?:token|session|jti|revok|sid)"
     r"|\brevoked\w*\s*(?::|=(?!=))|\b(?:revoked|jti)\w*\s*\.\s*(?:create|insert\w*|add|save|put)\s*\(|\.\s*(?:add|sadd|push)\s*\([^)\n]{0,80}?\bjti\b"
     r"|password_?changed_?at|tokens?_?valid_?(?:after|since)|sessions?_?valid_?(?:after|since)|logged_?out_?at")
-_STRING = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"")
+# What a logout sends back or writes to a log: `res.json({ revoked: true })` and `"Session revoked"` revoke nothing.
+_SAYS = re.compile(r"(?:\b(?:res|response|reply|ctx|c)\s*(?:\.\s*status\s*\([^()]*\))?\s*\.\s*(?:json|send|body)|"
+                   r"\b(?:Response|NextResponse)\s*\.\s*json|\bjsonify|\b(?:console|logger|log|logging)\s*\.\s*\w+|\bflash|\bprint)\s*\(")
 
 
 def _server_logout(code: str) -> bool:
-    """Whether a logout ends the token or session on the server; words in plain strings (`"Session revoked"`) don't count."""
-    return bool(_SERVER_LOGOUT.search(_STRING.sub('""', code)) or re.search(
-        r"\bredis\w*\s*\.\s*(?:del|set|setex|sadd|hset|expire)\s*\([^)\n]{0,80}?(?:token|session|jti|revok|sid)", code, re.I))
+    """Whether a logout ends the token or session on the server. SQL and keys in strings count
+    (`UPDATE users SET token_version = ...`); what it only says or logs does not."""
+    skel = lexer.skeleton_js(code)
+    kept = list(code)
+    for m in _SAYS.finditer(skel):
+        close = lexer.find_matching(skel, m.end() - 1)
+        if close > 0:
+            kept[m.end():close] = " " * (close - m.end())
+    return bool(_SERVER_LOGOUT.search("".join(kept)))
 
 
 def _cookie_only_logouts(ctx: ScanContext) -> List[Tuple[str, int, str]]:

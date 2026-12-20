@@ -20,7 +20,6 @@ from . import catalog, lexer
 from .config import Config
 from .files import FileSet, guard, is_test_path, language_of
 from .model import Entrypoint
-from .signals import _ENDS_REQUEST as _ENDS_REQUEST_JS
 from .signals import (
     AUTHN_CALL,
     IDENTITY_TOKEN,
@@ -1593,7 +1592,8 @@ class _Project:
     def _read_checks(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
         g = self.files[fn.file]
         sub = analyze_body(g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
-                           line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws)
+                           line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws,
+                           result_unread=throws)
         denial = _denial(g, fn, throws)
         if sub.authn or denial == "401" or (denial == "403" and sub.reads_credentials):
             return _Refusal("enforced", sub.roles, sub.permissions, sub.ownership)
@@ -2255,12 +2255,17 @@ def _answer_is_unused(f: JsFile, fn: Func, name: str, line: int) -> bool:
         before = skel[skel.rfind("\n", 0, call.start()) + 1: call.start()]
         if re.fullmatch(r"\s*(?:await\s+)?(?:void\s+)?", before) or only_logged(call.start()):
             return True
-        kept = re.search(r"(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:await\s+)?$", before)
+        kept = re.search(r"(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*|\{[^{}]*\})\s*(?::[^=]+)?=\s*(?:await\s+)?$", before)
         close = lexer.find_matching(skel, call.end() - 1)
         if kept is None or close < 0 or not re.match(r"[ \t]*(?:;|\n|$)", skel[close + 1:]):
             return False
-        uses = re.finditer(r"(?<![\w$.])" + re.escape(kept.group(1)) + r"(?![\w$])", f.code[fn.body_start + close + 1: fn.body_end])
-        return all(only_logged(close + 1 + use.start()) for use in uses)
+        names = [kept.group(1)]
+        if names[0].startswith("{"):  # `const { ok } = await adminGate(session)`, `{ ok: allowed = false }`
+            names = [re.split(r"\s*=", part.split(":")[-1])[0].strip().lstrip(".") for part in names[0][1:-1].split(",")]
+            names = [n for n in names if re.fullmatch(r"[A-Za-z_$][\w$]*", n)]
+        rest = f.code[fn.body_start + close + 1: fn.body_end]
+        return all(only_logged(close + 1 + use.start()) for n in names
+                   for use in re.finditer(r"(?<![\w$.])" + re.escape(n) + r"(?![\w$])", rest))
 
     return bool(calls) and all(unused(call) for call in calls)
 
@@ -2416,6 +2421,9 @@ class _Builder:
         unresolved = False
         followed = 0
         request_like = set(id_params) | set(req_vars)
+        # Helpers whose answer is dropped: (call line, hits credited only for leaving early, ownership hits).
+        early: List[Tuple[int, List[Tuple[Hit, bool]], List[Hit]]] = []
+        called_at: Dict[int, int] = {}
         body.changes_nothing = _returns_a_constant(f, fn)
         self.p.credit_guards(f, fn, body)
         returned = _returned_calls(f, fn)
@@ -2475,17 +2483,32 @@ class _Builder:
                     helper_code, "javascript", id_params=id_like, identity_vars=ident_like,
                     line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=unread,
                 )
-                if unread and not _ENDS_REQUEST_JS.search(helper_code) and any(
-                        op.op in ("create", "update", "delete", "raw") and op.line > line for op in body.data_ops):
-                    # Leaving the helper early guards only the helper's own work, not what the handler writes next.
-                    sub.roles, sub.ownership, sub.permissions = [], [], []
+                if unread:
+                    # Credited only because leaving the helper early skips its own work? Then it guards that work, not
+                    # what the handler writes after it.
+                    strict = analyze_body(
+                        helper_code, "javascript", id_params=id_like, identity_vars=ident_like,
+                        line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=True,
+                        early_exit=False,
+                    )
+                    early.append((line, [(h, k.enforced) for h, k in zip(sub.roles + sub.permissions, strict.roles + strict.permissions)
+                                         if h.enforced and not k.enforced], [h for h in sub.ownership if h.enforced]))
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles or sub.authn or sub.unread_checks:
                 evidence.append(f"via {target.name} ({target.file}:{target.line})")
                 for op in sub.data_ops:
                     op.file = op.file or target.file
+                    called_at[id(op)] = line
                 body.merge(sub)
         for op in body.data_ops:
             op.file = op.file or fn.file
+        for line, hits, owned in early:
+            later = [op for op in body.data_ops if op.op in ("create", "update", "delete", "raw")
+                     and called_at.get(id(op), op.line if op.file == fn.file else -1) > line]
+            if later and (hits or owned):
+                for hit, _ in hits:
+                    hit.enforced = False
+                for op in later:
+                    op.unguarded_mutation = True
         return body, evidence, unresolved
 
     def make(self, *, kind: str, method: str, path: str, framework: str, file: str, line: int, end_line: int,
@@ -3329,18 +3352,27 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
 
 # Who middleware turns away for their role: `role !== "admin"`, `!["admin", "owner"].includes(role)`, `!user.roles.includes(...)`,
 # `!session.user.isAdmin`. A test that someone *has* a role (`role === "admin"`) refuses nobody without it.
+_CHAIN = r"(?:[\w$]{1,60}\s*[?!]?\.\s*){1,8}"
 _NEGATIVE_ROLE = re.compile(
-    r"""(?:(?:[\w$]+\s*[?!]?\.\s*)+roles?|(?<![\w$.])(?:role|userRole|user_role))\s*!==?\s*['"][\w:.-]+['"]"""
-    r"""|['"][\w:.-]+['"]\s*!==?\s*(?:[\w$]+\s*[?!]?\.\s*)*roles?"""
-    r"""|!\s*\[[^\]]*\]\s*\.\s*includes\s*\(\s*(?:[\w$]+\s*[?!]?\.\s*)*role\s*\)"""
-    r"""|!\s*(?:[\w$]+\s*[?!]?\.\s*)+roles?\s*[?!]?\.\s*(?:includes|has|some)\s*\([^()]*\)"""
-    r"""|!\s*(?:[\w$]+\s*[?!]?\.\s*)+is_?(?:[Aa]dmin|(?:super|Super)_?[Aa]dmin|[Ss]taff)""")
+    rf"""(?:{_CHAIN}roles?|(?<![\w$.])(?:role|userRole|user_role))\s*!==?\s*(['"])([\w:.-]+)['"]"""
+    rf"""|(['"])([\w:.-]+)['"]\s*!==?\s*(?:{_CHAIN})?roles?"""
+    rf"""|!\s*\[([^\]]*)\]\s*\.\s*includes\s*\(\s*(?:{_CHAIN})?role\s*\)"""
+    rf"""|!\s*{_CHAIN}roles?\s*[?!]?\.\s*(?:includes|has|some)\s*\(([^()]*)\)"""
+    rf"""|!\s*{_CHAIN}is_?(?:[Aa]dmin|(?:super|Super)_?[Aa]dmin|[Ss]taff)""")
 _METHOD_TEST = re.compile(r"""(?:req|request)\s*\.\s*method\s*(===|!==|==|!=)\s*['"](\w+)['"]|['"](\w+)['"]\s*(===|!==|==|!=)\s*(?:req|request)\s*\.\s*method""")
+# Roles that ordinary users don't have. Middleware that only asks for *some* role lets every user through.
+_PRIVILEGED_ROLE = re.compile(r"(?i)[\w:.-]*(?:admin|owner|staff|superuser|root|operator)[\w:.-]*")
+# Where a role can come from that the client controls: a cookie, a header, the URL, the body, a token decoded without
+# verification, or Supabase's `user_metadata`, which users can edit themselves.
+_CLIENT_ROLE = re.compile(r"(?i)\b(?:cookies?|headers?|searchParams|query|params|body|user_metadata|userMetadata|"
+                          r"localStorage|sessionStorage|jwtDecode|decodeJwt|decode|atob|JSON\s*\.\s*parse)\b")
+_ROLE_NAME = re.compile(r"(?<![\w$.])(role|userRole|user_role)(?![\w$])")
 
 
 def _middleware_role(p: _Project, fn: Func, route_path: str, method: str) -> Tuple[str, List[str]]:
-    """("role", evidence) when Next.js middleware turns callers without a role away on this route: an ``if`` whose
-    condition holds here and tests that the caller lacks the role, and whose branch returns or throws a refusal."""
+    """("role", evidence) when Next.js middleware turns callers without a privileged role away on this route: an ``if``
+    whose condition holds here and tests that the caller, by a role the server set, lacks the role, and whose branch
+    only refuses. Exits that let the request through before it, on this path, void it."""
     g = p.files[fn.file]
     path = re.sub(r":\w+\*", "x/y", re.sub(r":\w+(?!\w*\*)", "x", route_path))
     checks = _PathChecks(p, path, path)
@@ -3359,26 +3391,85 @@ def _middleware_role(p: _Project, fn: Func, route_path: str, method: str) -> Tup
             return method.upper() not in ("ANY", "") and (name.upper() == method.upper()) == (op[0] == "=")
         return checks.holds(g, fn, part, at, {}) is True
 
+    def trusted_role(part: str, at: int) -> bool:
+        """Whether the role tested is one the server set, and privileged."""
+        m = _NEGATIVE_ROLE.fullmatch(part)
+        if not m or _CLIENT_ROLE.search(part):
+            return False
+        named = [m.group(2) or m.group(4)] if (m.group(2) or m.group(4)) else re.findall(r"""['"]([\w:.-]+)['"]""", m.group(5) or m.group(6) or "")
+        if (m.group(5) is not None or m.group(6) is not None) and not named:
+            return False
+        if named and not all(_PRIVILEGED_ROLE.fullmatch(name) for name in named):
+            return False
+        name = _ROLE_NAME.search(part)
+        if name and not re.search(rf"[\w$]\s*[?!]?\.\s*{name.group(1)}\b", part):
+            # A bare `role`: read where it was set.
+            decl = None
+            declared = re.compile(rf"\b(?:const|let|var)\s+(?:{name.group(1)}|\{{[^}}]*\b{name.group(1)}\b[^}}]*\}})\s*(?::[^=]+)?=\s*")
+            for d in declared.finditer(g.skel, fn.body_start, at):
+                decl = d
+            if decl is None:
+                return False
+            value = g.code[decl.end(): _value_end(g.skel, decl.end(), at)]
+            if _CLIENT_ROLE.search(value):
+                return False
+        return True
+
+    def refuses_only(start: int, end: int) -> bool:
+        """Whether every way out of a branch refuses the request, and nothing in it decides otherwise."""
+        skel = g.skel[start:end]
+        if re.search(r"\b(?:if|switch|for|while)\b|NextResponse\s*\.\s*next\s*\(|\bnext\s*\(|(?<![?.])\?(?![.?])", skel):
+            return False
+        exits = list(re.finditer(r"\b(return|throw)\b", skel))
+        return bool(exits) and all(e.group(1) == "throw" or _MW_REJECT.search(
+            g.code[start + e.start(): _value_end(g.skel, start + e.start(), end)]) for e in exits)
+
+    def caught(at: int) -> bool:
+        """Whether a `try` around the check catches its refusal without refusing in turn."""
+        for t in re.finditer(r"\btry\s*\{", g.skel[:at]):
+            if t.start() < fn.body_start:
+                continue
+            close = lexer.find_matching(g.skel, t.end() - 1)
+            if close > at:
+                handler = re.compile(r"\s*catch\b[^{]*\{").match(g.skel, close + 1)
+                if handler:
+                    h_end = lexer.find_matching(g.skel, handler.end() - 1)
+                    if not re.search(r"\bthrow\b", g.skel[handler.end(): h_end]) and not _MW_REJECT.search(g.code[handler.end(): h_end]):
+                        return True
+        return False
+
+    def let_through_before(at: int) -> bool:
+        """Whether a `return` before the check can let this request through without it."""
+        for r in re.finditer(r"\breturn\b", g.skel[fn.body_start:at]):
+            pos = fn.body_start + r.start()
+            if checks._in_a_callback(g, fn, pos):
+                continue
+            if _MW_REJECT.search(g.code[pos: _value_end(g.skel, pos, at)]):
+                continue
+            if checks._reached(g, fn, pos) in (True, "?"):
+                return True
+        return False
+
     for m in re.compile(r"\bif\s*\(").finditer(g.skel, fn.body_start, fn.body_end):
         close = lexer.find_matching(g.skel, m.end() - 1)
-        if not 0 < close < fn.body_end or checks._in_a_callback(g, fn, m.start()):
+        if not 0 < close < fn.body_end or close - m.end() > 2000 or checks._in_a_callback(g, fn, m.start()):
             continue
         condition = g.code[m.end(): close]
         if not _NEGATIVE_ROLE.search(condition):
             continue
         branch_end = _statement_end(g.skel, close + 1, fn.body_end)
-        branch = g.code[close + 1: branch_end]
-        if not re.search(r"\b(?:return|throw)\b", branch) or not _MW_REJECT.search(branch) or re.match(r"\s*if\b", g.skel[close + 1:]):
+        if not refuses_only(close + 1, branch_end):
             continue
         skel = lexer.skeleton_js(condition)
         found = False
         for disjunct in _split_operator(condition, skel, "||"):
-            parts = [part for part in _split_operator(disjunct, lexer.skeleton_js(disjunct), "&&") if part.strip()]
-            roles = [part for part in parts if _NEGATIVE_ROLE.fullmatch(bare(part))]
-            if roles and all(part in roles or part_holds(part, m.start()) for part in parts):
+            parts = [bare(part) for part in _split_operator(disjunct, lexer.skeleton_js(disjunct), "&&") if part.strip()]
+            roles = [part for part in parts if _NEGATIVE_ROLE.fullmatch(part)]
+            if roles and all(trusted_role(part, m.start()) for part in roles) and all(
+                    part in roles or part_holds(part, m.start()) for part in parts):
                 found = True
                 break
-        if found and checks._reached(g, fn, m.start()) is True:
+        if found and checks._reached(g, fn, m.start()) is True and not caught(m.start()) and not let_through_before(m.start()):
             text = " ".join(condition.split())[:80]
             return "role", [f"{g.path}:{g.line(m.start())}: role check `{text}` in middleware (optimistic; its conditions "
                             "were read as covering this path)"]

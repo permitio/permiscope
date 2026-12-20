@@ -134,11 +134,14 @@ AUTHN_CALL = re.compile(
     r"|\bif\s*\(\s*!\s*(?:session|req\s*\.\s*user|ctx\s*\.\s*(?:user|session)|req\s*\.\s*session\s*[?!]?\.\s*user\w*)\b"
     r"|\bif\s+not\s+(?:request\s*\.\s*user\s*\.\s*is_authenticated|current_user)\b"
 )
-# A chat message's role (`last_msg.role != "assistant"`) is not who the caller is. A message's role compared with a chat role name. Applications also give users the roles "system" and
-# "developer", so `_is_chat_role` keeps any comparison whose object is the caller.
+# A chat message's role (`last_msg.role != "assistant"`) says nothing about the caller. Applications also name user roles
+# "system" and "developer", so `_is_chat_role` takes those for chat roles only on an object that looks like a message.
+_CHAIN_OF = r"(?:[\w$]{1,60}\s*[?!]?\.\s*){1,8}"
 _CHAT_ROLE_TEST = re.compile(
-    r"""(?P<recv>(?:[\w$]+\s*[?!]?\.\s*)+)role\s*(?:===|!==|==|!=)\s*['"](?:assistant|system|tool|function|developer)['"]"""
-    r"""|['"](?:assistant|system|tool|function|developer)['"]\s*(?:===|!==|==|!=)\s*(?P<recv2>(?:[\w$]+\s*[?!]?\.\s*)+)role\b""")
+    rf"""(?P<recv>{_CHAIN_OF})role\s*(?:===|!==|==|!=)\s*['"](?P<name>assistant|system|tool|function|developer)['"]"""
+    rf"""|['"](?P<name2>assistant|system|tool|function|developer)['"]\s*(?:===|!==|==|!=)\s*(?P<recv2>{_CHAIN_OF})role\b""")
+_MESSAGE_OBJECT = re.compile(r"(?i)^(?:m|msg|message|messages?\[[^\]]*\]|last\w*|prev\w*|first\w*|turn|entry|part|chunk|delta|"
+                             r"choice|item|\w*message\w*|\w*msg\w*)$")
 ROLE_CHECK = re.compile(
     r"(?i)(?:\b(?:is_?admin|is_?super_?(?:user|admin)|is_?staff|isOwner|is_owner)\b"
     r"|\.roles?\b\s*(?:===?|!==?|\.includes\s*\(|\.indexOf\s*\(|\.some\s*\(|\.has\s*\(|\s+(?:not\s+)?in\b)"
@@ -1709,15 +1712,37 @@ def _holds(skel: str, open_idx: int, at: int) -> bool:
 _WRITES = re.compile(r"\.\s*(?:create|update|upsert|insert|delete|destroy|remove|save|add|set|put|send|emit|publish)\w*\s*\(")
 
 
-def _carries_on(rest: str) -> bool:
+def _carries_on(rest: str, is_py: bool = False, work: bool = True) -> bool:
     """Whether leaving a function early skips something that matters: a refusal that comes later (``if (ok) return;
     throw forbidden()``) or work the function does (``if (!mine) return; await db.call.update(...)``). Checks, logging,
-    reads, and building the answer that follow don't count."""
-    return bool(_ENDS_REQUEST.search(rest) or re.search(r"\braise\b", rest) or _WRITES.search(rest))
+    reads, and building the answer that follow don't count, and neither does a refusal under a test of its own
+    (``if (!user.mfa) throw ...``), which is about something else. ``rest`` is a skeleton. With ``work`` False, only a
+    later refusal counts."""
+    first_indent = None
+    pattern = r"\braise\b|\bthrow\b|" + _ENDS_REQUEST.pattern + ("|" + _WRITES.pattern if work else "")
+    for m in re.finditer(pattern, rest):
+        line_start = rest.rfind("\n", 0, m.start()) + 1
+        head = rest[line_start: m.start()]
+        if re.search(r"\b(?:if|elif|else|while|for|catch|except)\b|\?|&&|\|\|", head):
+            continue
+        if is_py:
+            if first_indent is None:
+                first = re.search(r"^([ \t]*)\S", rest, re.M)
+                first_indent = len(first.group(1)) if first else 0
+            if len(head) - len(head.lstrip()) > first_indent:
+                continue
+        elif rest.count("{", 0, m.start()) > rest.count("}", 0, m.start()):
+            continue
+        return True
+    return False
+
+
+# A bare `assertRole(user, "admin")` or `requireRole(...)` throws, by its name, when the role is missing.
+_ASSERTS = re.compile(r"(?:assert|require|ensure)_?\w*\s*\(")
 
 
 def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, int]], start: int, end: int, is_py: bool,
-                 helper: bool, *, allow_bare: bool = False, result_unread: bool = False) -> bool:
+                 helper: bool, *, allow_bare: bool = False, result_unread: bool = False, early_exit: bool = True) -> bool:
     """Whether the request can be rejected because of the check at ``start:end``."""
     if _swallowed(code, skel, start, is_py):
         return False
@@ -1732,7 +1757,8 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
             if any(_ENDS_REQUEST.search(text) or re.search(r"\braise\b", text)
                    for text in (outcome, code[else_span[0]:else_span[1]] if else_span else "")):
                 return True
-            return not else_span and bool(re.search(r"\breturn\b", outcome)) and _carries_on(skel[then_end:])
+            return (not else_span and bool(re.search(r"\breturn\b", outcome))
+                    and _carries_on(skel[then_end:], is_py, work=early_exit))
         if _REJECT.search(outcome):
             return True
         if re.search(r"\breturn\b", outcome):
@@ -1749,7 +1775,9 @@ def _is_enforced(code: str, skel: str, conditions: Sequence[Tuple[int, int, int,
     line = code[line_start: line_end if line_end >= 0 else len(code)]
     before = skel[line_start:start]
     if re.match(r"\s*(?:await\s+)?$", before) and end > start:
-        return allow_bare or bool(_THROWS_ON_DENY.search(skel[start:end]))
+        return allow_bare or bool(_THROWS_ON_DENY.search(skel[start:end])) or bool(_ASSERTS.match(skel, start, end))
+    if not is_py and re.fullmatch(r"\s*(?:await\s+)?", re.split(r"[;{}]", before)[-1]) and _ASSERTS.match(skel, start, end):
+        return True
     if re.search(r"\b(?:assert|invariant|ensure\w*|require\w*|expect)\b", before) and not re.search(r"[:,]\s*$", before):
         return True
     if "?" in skel[end: line_end if line_end >= 0 else len(skel)] and _REJECT.search(line):
@@ -1822,17 +1850,21 @@ _CALLER_OBJECTS = _CALLER_NAMES | {"current_user", "session", "auth", "identity"
 
 
 def _is_chat_role(code: str, at: int, eol: int, taint: "_Taint") -> bool:
-    """Whether the role comparison matched at `at` compares a chat message's role with a chat-only name.
+    """Whether the role comparison matched at `at` compares a chat message's role with a chat role name.
 
-    Only the comparison that was matched counts, not the rest of its line, and a role on the caller
-    (`user`, `session.user`, an identity variable) is never a chat role."""
+    Only the comparison around the match is read. A role on the caller (`user`, `session.user`, an identity variable) is
+    never a chat role, and "system" and "developer" are chat roles only on a message (`m`, `msg`, `lastMessage`)."""
     line_start = code.rfind("\n", 0, at) + 1
-    for c in _CHAT_ROLE_TEST.finditer(code, line_start, eol):
+    for c in _CHAT_ROLE_TEST.finditer(code, max(line_start, at - 200), min(eol, at + 80)):
         if not c.start() <= at < c.end():
             continue
         recv = re.sub(r"[\s?!]", "", c.group("recv") or c.group("recv2") or "").rstrip(".")
         last = recv.rsplit(".", 1)[-1]
-        return last.lower() not in _CALLER_OBJECTS and last not in taint.identity and recv not in taint.identity
+        if last.lower() in _CALLER_OBJECTS or last in taint.identity or recv in taint.identity:
+            return False
+        if (c.group("name") or c.group("name2")) in ("system", "developer"):
+            return bool(_MESSAGE_OBJECT.match(last))
+        return True
     return False
 
 
@@ -1927,10 +1959,12 @@ def analyze_body(
     helper: bool = False,
     by_value: bool = False,
     result_unread: bool = False,
+    early_exit: bool = True,
 ) -> BodyAnalysis:
     """Analyze one function body. ``line_offset`` is the file line of ``code``'s first line minus one. In a ``helper``
     that a handler calls, returning early is not yet a rejection; ``by_value``, when the handler acts on what is
-    returned, returning a refusal is one."""
+    returned, returning a refusal is one. With ``early_exit`` False, a helper whose answer is dropped is not credited for leaving
+    early before its own work, only before a refusal."""
     is_py = lang == "python"
     skel = lexer.skeleton_py(code) if is_py else lexer.skeleton_js(code)
     lines = lexer.LineIndex(code)
@@ -1954,7 +1988,7 @@ def analyze_body(
 
     def enforced(start: int, end: int, *, allow_bare: bool = False) -> bool:
         return _is_enforced(code, skel, conditions, start, end, is_py, helper, allow_bare=allow_bare,
-                            result_unread=result_unread)
+                            result_unread=result_unread, early_exit=early_exit)
 
     # Authentication
     for offset in _authn_hits(code, skel, conditions, taint, is_py, helper, by_value):

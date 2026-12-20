@@ -985,7 +985,7 @@ class _PyBuilder:
                 # A gate given only the caller can't be about the handler's record, and its roles count only when it
                 # refuses by itself, or the handler refuses on its answer, before anything is written.
                 sub.ownership = []
-                refuses = bool(re.search(r"\b(?:raise|abort)\b", scode)) or _answer_refuses(fn, name, line)
+                refuses = _refuses_on_role(target) or _answer_refuses(fn, name, line)
                 if not refuses or not _gate_guards(fn, target, name, line, body):
                     sub.roles, sub.permissions = [], []
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles:
@@ -1062,8 +1062,31 @@ def _calls_at(fn: ast.AST, callee: str, line: int) -> List[ast.Call]:
     return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.lineno == line and _call_name(n) == callee]
 
 
+_ROLE_WORDS = re.compile(r"(?i)\b\w*(?:role|admin|staff|superuser|owner|permission|perm|scope|privilege)\w*\b")
+# Writes that `body.data_ops` doesn't list: `db.payouts.insert(...)`, SQLAlchemy's `db.add(row)`, `db.delete(row)`, `db.commit()`.
+_WRITE_CALL = re.compile(r"\.(?:insert\w*|add(?:_all)?|delete\w*|save|commit|flush|create\w*|bulk_\w+|upsert\w*)$")
+
+
+def _refuses(stmts: Sequence[ast.stmt]) -> bool:
+    """Whether a branch raises or aborts at its own level."""
+    return any(isinstance(b, ast.Raise) or isinstance(b, ast.Expr) and isinstance(b.value, ast.Call)
+               and _call_name(b.value).split(".")[-1] == "abort" for b in stmts)
+
+
+def _refuses_on_role(target: ast.AST) -> bool:
+    """Whether a helper raises because of a role: ``if user.role != "admin": raise ...``, or ``assert`` on one. A
+    ``raise`` about something else (``if not user: raise 401``) doesn't make its role test a check."""
+    for n in ast.walk(target):
+        if isinstance(n, ast.Assert) and _ROLE_WORDS.search(ast.unparse(n.test)):
+            return True
+        if isinstance(n, ast.If) and _ROLE_WORDS.search(ast.unparse(n.test)) and (_refuses(n.body) or _refuses(n.orelse)):
+            return True
+    return False
+
+
 def _answer_refuses(fn: ast.AST, callee: str, line: int) -> bool:
-    """Whether the handler refuses on a helper's answer: ``if not is_admin(user): raise ...``, or ``assert`` on it."""
+    """Whether the handler refuses when a helper says no: ``if not is_admin(user): raise ...``, or ``assert`` on it.
+    ``if is_admin(user): return ...`` sends the others on to the work."""
     calls = {id(n) for n in _calls_at(fn, callee, line)}
     names = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and id(n.value) in calls or
              isinstance(n, ast.Assign) and isinstance(n.value, ast.Await) and id(n.value.value) in calls
@@ -1072,20 +1095,32 @@ def _answer_refuses(fn: ast.AST, callee: str, line: int) -> bool:
     def about(test: ast.AST) -> bool:
         return any(id(n) in calls or isinstance(n, ast.Name) and n.id in names for n in ast.walk(test))
 
+    def negated(test: ast.AST) -> bool:
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return about(test.operand)
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and about(test):
+            other = test.comparators[0]
+            false = isinstance(other, ast.Constant) and other.value in (False, None)
+            return isinstance(test.ops[0], (ast.Is, ast.Eq)) and false or isinstance(test.ops[0], (ast.IsNot, ast.NotEq)) and not false
+        if isinstance(test, ast.BoolOp):
+            return isinstance(test.op, ast.Or) and any(negated(v) for v in test.values)
+        return False
+
     for n in ast.walk(fn):
         if isinstance(n, ast.Assert) and about(n.test):
             return True
-        if isinstance(n, ast.If) and about(n.test) and any(isinstance(b, (ast.Raise, ast.Return)) or
-                                                           isinstance(b, ast.Expr) and isinstance(b.value, ast.Call) and
-                                                           _call_name(b.value).split(".")[-1] == "abort" for b in n.body):
+        if isinstance(n, ast.If) and negated(n.test) and (_refuses(n.body) or any(isinstance(b, ast.Return) for b in n.body)):
             return True
     return False
 
 
 def _gate_guards(fn: ast.AST, target: ast.AST, callee: str, line: int, body: BodyAnalysis) -> bool:
-    """Whether a gate call can stop the handler before it writes: it is not in a ``try`` that carries on, under an ``if``,
-    after the first write, or an ``async`` gate that is not awaited."""
+    """Whether a gate call can stop the handler before it writes: it is not in a ``try`` or ``with suppress(...)`` that
+    carries on, under an ``if``, in a nested function, after the first write, or an ``async`` gate that is not awaited."""
     if any(op.op in ("create", "update", "delete", "raw") and op.line < line for op in body.data_ops):
+        return False
+    if any(isinstance(n, ast.Call) and getattr(n, "lineno", line) < line and _WRITE_CALL.search(_call_name(n))
+           for n in ast.walk(fn)):
         return False
     parents = {id(child): node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
     for call in _calls_at(fn, callee, line):
@@ -1096,6 +1131,12 @@ def _gate_guards(fn: ast.AST, target: ast.AST, callee: str, line: int, body: Bod
             if isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.IfExp, ast.BoolOp)):
                 if not (isinstance(node, ast.If) and any(id(n) == id(call) for n in ast.walk(node.test))):
                     return False
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                return False
+            if isinstance(node, (ast.With, ast.AsyncWith)) and any(
+                    isinstance(item.context_expr, ast.Call) and _call_name(item.context_expr).split(".")[-1] == "suppress"
+                    for item in node.items):
+                return False
             if isinstance(node, ast.Try) and not all(any(isinstance(b, ast.Raise) for b in ast.walk(h)) for h in node.handlers):
                 return False
             node = parents.get(id(node))
