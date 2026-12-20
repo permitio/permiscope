@@ -863,6 +863,8 @@ app.post("/logout", async (req, res) => {
         "share revoked": ("src/auth.ts", "export async function revokeShare(id) {\n"
                                          "  const revoked = await db.share.update({ where: { id }, data: { revoked_at: new Date() } });\n"
                                          "  return revoked;\n}\n"),
+        "grant revoke": ("app/grants.py", "class Grants:\n    def revoke(self, index):\n        \"\"\"Revoke (forget) one grant.\"\"\"\n"
+                                          "        return self.items.pop(index)\n"),
         "generated route": ("src/routeTree.gen.ts", "const SharedTokenRoute = SharedTokenRouteImport.update({ id: '/shared/$token' });\n"),
         "browser store": ("web/src/stores/auth.ts", "export const useAuth = create((set) => ({ sessionVersion: 0, "
                                                     "logout: () => set((s) => ({ sessionVersion: s.sessionVersion + 1 })) }));\n"),

@@ -1485,7 +1485,7 @@ M005 = _meta(
 # Code that can end a token before it expires. Each shape names a token, a session, or a `jti`, so that unrelated
 # words (`URL.revokeObjectURL(`, an ORM `session.delete(row)`, an IP block-list, a share's `revoked_at`) don't count.
 _TOKEN_REVOCATION = re.compile(
-    r"(?i)\brevoke\s*\(|\brevoke_?\w*?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|"
+    r"(?i)\brevoke_?\w*?(?:tokens?|sessions?|jtis?|refresh)\w*\s*\(|"
     r"\btoken_?version\b|\bsession_?version\b|\b(?:sessions?|tokens?)_?valid_?(?:after|since)\b|"
     r"\b(?:tokens?|jtis?|jwts?|sessions?)_?(?:deny|block|black)_?list\w*|"
     r"\b(?:deny|block|black)_?list(?:ed)?_?(?:tokens?|jtis?|jwts?|sessions?)\w*|\bOutstandingToken\b|"
