@@ -1,5 +1,6 @@
 import pathlib
 import shutil
+import sys
 import textwrap
 import unittest
 
@@ -1782,11 +1783,33 @@ def require_workspace_owner(user):
 def ensure_owner(doc, user):
     if doc.owner_id != user.id:
         raise HTTPException(status_code=404)
+
+def require_user(user):
+    if user.role == "banned":
+        raise HTTPException(status_code=403)
+
+def require_admin_logged(user):
+    try:
+        if user.role != "admin":
+            raise HTTPException(status_code=403)
+    except HTTPException:
+        print("forbidden")
+
+def require_admin_strict(user):
+    if settings.STRICT and user.role != "admin":
+        raise HTTPException(status_code=403)
+
+def require_admin_inner(user):
+    def check():
+        if user.role != "admin":
+            raise HTTPException(status_code=403)
+    return check
 """
 
-    def py_payouts(self, gate, define="def"):
+    def py_payouts(self, gate, define="def", after=""):
         code = self.PY_HELPERS + (f'\n@app.post("/admin/payouts")\n{define} payouts(body: dict, user=Depends(get_current_user)):\n'
-                                  f'{gate}\n    Payout.objects.create(amount=body["amount"])\n    return {{}}\n')
+                                  f'{gate}\n    Payout.objects.create(amount=body["amount"])\n{after}    return {{}}\n'
+                                  '\ndef create_payout(body):\n    Payout.objects.create(amount=body["amount"])\n')
         result = scan_files({"app/main.py": code, "requirements.txt": "fastapi\n"})
         return len(hits(result, "PSC-AUTHZ-003"))
 
@@ -1809,10 +1832,23 @@ def ensure_owner(doc, user):
                      "    with suppress(HTTPException):\n        require_admin(user)",
                      "    def later():\n        require_admin(user)",
                      '    by_admin = is_platform_admin2(user)\n    body["by_admin"] = by_admin',
-                     '    if is_platform_admin(user):\n        return {"ok": True}'):
+                     '    if is_platform_admin(user):\n        return {"ok": True}',
+                     "    require_user(user)", "    require_admin_logged(user)", "    require_admin_strict(user)", "    require_admin_inner(user)",
+                     "    create_payout(body)\n    require_admin(user)",
+                     '    ok = is_platform_admin(user)\n    if body.get("dry"):\n        if not ok:\n            raise HTTPException(status_code=403)',
+                     "    try:\n        x = 1\n    except ValueError:\n        require_admin(user)\n        raise",
+                     '    [require_admin(user) for _ in body.get("x", [])]',
+                     "    if not is_platform_admin(user):\n        return create_payout(body)"):
             with self.subTest(gate=gate):
                 self.assertEqual(1, self.py_payouts(gate))
         self.assertEqual(1, self.py_payouts("    require_admin_async(user)", "async def"))
+        self.assertEqual(1, self.py_payouts("    asyncio.create_task(require_admin_async(user))", "async def"))
+        self.assertEqual(1, self.py_payouts("    ok = is_platform_admin(user)",
+                                            after="    if not ok:\n        raise HTTPException(status_code=403)\n"), "read after the write")
+
+    @unittest.skipIf(sys.version_info < (3, 10), "match needs Python 3.10 to parse")
+    def test_a_python_gate_in_one_case(self):
+        self.assertEqual(1, self.py_payouts('    match body["kind"]:\n        case "big":\n            require_admin(user)'))
 
     def test_python_owner_of_the_callers_own_record(self):
         """`require_workspace_owner(user)` checks the caller's workspace, not the document the handler deletes."""
