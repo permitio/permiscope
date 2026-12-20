@@ -1828,6 +1828,7 @@ def require_admin_inner(user):
                      '    limit = max_amount(user)\n    body["amount"] = min(body["amount"], limit)',
                      "    out = user_out(user)\n    print(out)",
                      "    db.payouts.insert(amount=1)\n    require_admin(user)",
+                     '    requests.post("https://bank.example/pay", json=body)\n    require_admin(user)',
                      "    target = db.get(Payout, 1)\n    db.delete(target)\n    db.commit()\n    require_admin(user)",
                      "    with suppress(HTTPException):\n        require_admin(user)",
                      "    def later():\n        require_admin(user)",

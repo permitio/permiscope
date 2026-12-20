@@ -1070,14 +1070,16 @@ _ROLE_WORDS = re.compile(r"(?i)\b\w*(?:role|admin|staff|superuser|owner|permissi
 _HAS_ROLE = re.compile(
     r"(?i)\b(?:is|has|can|check)_?\w*(?:role|admin|staff|superuser|owner|permission|perm|scope|privilege)\w*|\b(?:admin|superuser|staff)\b")
 _WRITES = ("create", "update", "delete", "raw")
-# Writes that `body.data_ops` doesn't list: `db.payouts.insert(...)`, SQLAlchemy's `db.add(row)`, `db.delete(row)`, `db.commit()`.
-_WRITE_CALL = re.compile(r"\.(?:insert\w*|add(?:_all)?|delete\w*|save|commit|flush|create\w*|bulk_\w+|upsert\w*)$")
+# Writes that `body.data_ops` doesn't list: `db.payouts.insert(...)`, SQLAlchemy's `db.add(row)`, `db.delete(row)`, `db.commit()`,
+# and a request that sends something: `requests.post(...)`.
+_WRITE_CALL = re.compile(r"\.(?:insert\w*|add(?:_all)?|delete\w*|save|commit|flush|create\w*|bulk_\w+|upsert\w*|post|put|patch)$")
 _ANSWER_CALL = re.compile(r"(?:^|\.)(?:\w*Response\w*|jsonify|make_response|redirect|render\w*|abort|url_for)$")
 
 
 def _write_calls(fn: ast.AST) -> List[int]:
-    """Lines of the calls in a function that write, by their names."""
-    return [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call) and _WRITE_CALL.search(_call_name(n))]
+    """Lines of the calls in the body of a function that write, by their names; its decorator ``@app.post(...)`` does not."""
+    body = ast.Module(body=fn.body, type_ignores=[])  # type: ignore[attr-defined]
+    return [n.lineno for n in ast.walk(body) if isinstance(n, ast.Call) and _WRITE_CALL.search(_call_name(n))]
 
 
 def _refuses(stmts: Sequence[ast.stmt], by_value: bool = False) -> bool:
