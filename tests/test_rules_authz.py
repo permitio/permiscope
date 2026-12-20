@@ -1603,12 +1603,12 @@ export async function requireAdmin(session) {
 }
 """
 
-    def payouts(self, gate):
+    def payouts(self, gate, guards=None, write="await db.payout.create({ data: { amount: body.amount } })"):
         route = ('import { auth } from "@/auth";\nimport { adminGate, requireAdmin } from "@/lib/guards";\nimport { db } from "@/db";\n'
                  "export async function POST(req: Request) {\n  const session = await auth();\n"
                  '  if (!session) return new Response(null, { status: 401 });\n' + gate +
-                 "\n  const body = await req.json();\n  return Response.json(await db.payout.create({ data: { amount: body.amount } }));\n}\n")
-        return hits(scan_files({"lib/guards.ts": self.GUARDS, "app/api/admin/payouts/route.ts": route,
+                 f"\n  const body = await req.json();\n  return Response.json({write});\n}}\n")
+        return hits(scan_files({"lib/guards.ts": guards or self.GUARDS, "app/api/admin/payouts/route.ts": route,
                                 "package.json": '{"dependencies": {"next": "15.2.4"}}'}), "PSC-AUTHZ-003")
 
     def test_the_answer_is_dropped(self):
@@ -1621,6 +1621,40 @@ export async function requireAdmin(session) {
                      "  await requireAdmin(session);"):
             with self.subTest(gate=gate):
                 self.assertEqual([], self.payouts(gate))
+
+    def test_helpers_that_refuse(self):
+        helper = "export async function adminGate(session) {\n  %s\n}\n"
+        for body in ('if (session.user.role !== "admin") throwForbidden();',
+                     'if (session.user.role === "admin") return;\n  throwForbidden();',
+                     'if (session.user.role === "admin") return;\n  return Promise.reject(new Error("x"));',
+                     'if (session.user.role !== "admin") return Promise.reject(new Error("forbidden"));',
+                     'if (session.user.role === "admin") return;\n  console.warn("denied");\n  throw new Error("x");',
+                     'for (const r of session.user.roles) { if (r.role === "admin") return; }\n  throw new Error("x");'):
+            with self.subTest(body=body):
+                self.assertEqual([], self.payouts("  await adminGate(session);", helper % body))
+
+    def test_the_answer_of_a_gate_that_finds_the_caller(self):
+        """Any use of the answer counts: what the handler does with it can't be told."""
+        guards = ('import { auth } from "@/auth";\nexport async function adminGate() {\n  const session = await auth();\n'
+                  '  if (!session) throw new Error("unauthorized");\n'
+                  '  if (session.user.role !== "admin") return { ok: false, status: 403 };\n  return { ok: true };\n}\n')
+        gate = "  const gate = await adminGate();"
+        create = "await db.payout.create({ data: { amount: body.amount } })"
+        for used, write in (("\n  assert(gate.ok);", create), ("\n  enforceGate(gate);", create), ("", f"gate.ok ? {create} : null"),
+                            ("\n  switch (gate.ok) { case false: return new Response(null, { status: 403 }); }", create)):
+            with self.subTest(used=used, write=write):
+                self.assertEqual([], self.payouts(gate + used, guards, write))
+        self.assertEqual(1, len(self.payouts(gate, guards)))
+        self.assertEqual(1, len(self.payouts("  const { ok } = await adminGate();", guards, create + ", { ok: true }")), "a key, not the answer")
+
+    def test_role_checks_that_may_not_run(self):
+        roles = 'import { assertRole } from "./roles";\nexport async function adminGate(session, strict) { if (strict) { assertRole(session.user, "admin"); } }\n'
+        for gate, guards in (('  if (req.headers.get("dry")) { requireRole(session.user, "admin"); }', None),
+                             ('  if (req.headers.get("dry")) { await requireRole(session, "admin"); }', None),
+                             ('  const later = () => { requireRole(session.user, "admin"); };', None),
+                             ("  await adminGate(session, false);", roles)):
+            with self.subTest(gate=gate):
+                self.assertEqual(1, len(self.payouts(gate, guards)))
 
     PY = """
 from fastapi import FastAPI, Depends, HTTPException
@@ -1829,11 +1863,15 @@ export async function ownerGate(user, id) {
   if (!call || call.ownerId !== user.id) return { ok: false };
   return { ok: true };
 }
+export async function assertOwner(user, id) {
+  const call = await db.call.findFirst({ where: { id } });
+  if (!call || call.ownerId !== user.id) throw new Error("not found");
+}
 """
 
     def route(self, call):
         route = ('import { auth } from "@/auth";\nimport { db } from "@/db";\n'
-                 'import { requireSpaceAdmin, ring, ownerGate } from "@/lib/guards";\n'
+                 'import { requireSpaceAdmin, ring, ownerGate, assertOwner } from "@/lib/guards";\n'
                  "export async function PATCH(req: Request, { params }) {\n  const user = await auth();\n"
                  "  if (!user) return new Response(null, { status: 401 });\n  const body = await req.json();\n  " + call +
                  "\n  return new Response(null, { status: 204 });\n}\n")
@@ -1850,10 +1888,20 @@ export async function ownerGate(user, id) {
                 self.assertEqual("resource", result.entrypoints[0].authz)
                 self.assertEqual([], hits(result, "PSC-AUTHZ-001"))
 
+    UPDATE = "\n  await db.call.update({ where: { id: params.id }, data: body });"
+
     def test_leaving_with_an_answer_nobody_reads(self):
-        result = self.route("await ownerGate(user, params.id);\n  await db.call.update({ where: { id: params.id }, data: body });")
-        self.assertEqual("none", result.entrypoints[0].authz)
-        self.assertTrue(hits(result, "PSC-AUTHZ-001"))
+        for call in ("ownerGate", "ring"):
+            with self.subTest(call=call):
+                self.assertTrue(hits(self.route(f"await {call}(user, params.id);" + self.UPDATE), "PSC-AUTHZ-001"))
+
+    def test_another_check_covers_the_write(self):
+        own = ("const call = await db.call.findFirst({ where: { id: params.id } });\n"
+               "  if (call.ownerId !== user.id) return new Response(null, { status: 404 });")
+        check, ring = "await assertOwner(user, params.id);", "await ring(user, params.id);"
+        for calls in ((check,), (ring, check), (check, ring), (ring, own)):
+            with self.subTest(calls=calls):
+                self.assertEqual([], hits(self.route("\n  ".join(calls) + self.UPDATE), "PSC-AUTHZ-001"))
 
 
 class RoleChecksInNextMiddleware(unittest.TestCase):

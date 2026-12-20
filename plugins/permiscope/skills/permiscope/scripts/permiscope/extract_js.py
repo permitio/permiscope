@@ -1310,7 +1310,7 @@ class _Project:
         self.procedures_read: Dict[str, List[int]] = {}  # where the procedures that were read start, by file
         self._procedures: Dict[Tuple[str, str], Optional[_Procedure]] = {}
         self._verdicts: Dict[Tuple[str, str, int], _Verdict] = {}
-        self._refusals: Dict[Tuple[str, int, bool], _Refusal] = {}
+        self._refusals: Dict[Tuple[str, int, bool, bool], _Refusal] = {}
         for path in files.paths(JS_LANGS):
             if is_test_path(path) or path.endswith(".d.ts"):
                 continue
@@ -1606,7 +1606,8 @@ class _Project:
             gate = _role_gate(use)
             if gate is not None:
                 body.roles.append(gate)
-            refusal = self._refusal(f, use.callee, throws=not use.leaves)
+            refusal = self._refusal(f, use.callee, throws=not use.leaves,
+                                    unread=not use.leaves and _answer_is_unused(f, fn, use.callee, use.line))
             if refusal.verdict == "enforced" or refusal.identifies and use.denies:
                 body.authn.append(Hit(use.line, use.text))
                 body.roles += [hit for hit in refusal.roles if hit.enforced]
@@ -1616,42 +1617,42 @@ class _Project:
                     use.denies and _is_given_the_request(fn, use) and self.resolve_func(f, use.callee) is None):
                 body.unread_checks.append(Hit(use.line, use.text))
 
-    def _refusal(self, f: JsFile, callee: str, throws: bool = False, depth: int = 0) -> "_Refusal":
-        """Whether a function turns a caller away: by throwing, or (unless ``throws``) by what it returns."""
+    def _refusal(self, f: JsFile, callee: str, throws: bool = False, unread: bool = False, depth: int = 0) -> "_Refusal":
+        """Whether a function turns a caller away: by throwing, or (unless ``throws``) by what it returns, which is dropped when ``unread``."""
         fn = self.resolve_func(f, callee)
         if fn is None:
             return _Refusal("unknown" if _may_be_a_check(f, callee) else "none")
         if depth > _MAX_DELEGATION:
             return _Refusal("unknown", delegated=True)
-        key = (fn.file, fn.start, throws)
+        key = (fn.file, fn.start, throws, unread)
         if key not in self._refusals:
             self._refusals[key] = _Refusal("none")  # what a function that calls itself sees
-            self._refusals[key] = self._read_refusal(fn, throws, depth)
+            self._refusals[key] = self._read_refusal(fn, throws, unread, depth)
         return self._refusals[key]
 
-    def _read_refusal(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
-        refusal = self._read_checks(fn, throws, depth)
+    def _read_refusal(self, fn: Func, throws: bool, unread: bool, depth: int) -> "_Refusal":
+        refusal = self._read_checks(fn, throws, unread, depth)
         gates = [hit for hit in map(_role_gate, _guard_uses(self.files[fn.file], fn)) if hit is not None]
         if gates and refusal.verdict != "none":
             return replace(refusal, roles=refusal.roles + gates)
         return refusal
 
-    def _read_checks(self, fn: Func, throws: bool, depth: int) -> "_Refusal":
+    def _read_checks(self, fn: Func, throws: bool, unread: bool, depth: int) -> "_Refusal":
         g = self.files[fn.file]
         sub = analyze_body(g.code[fn.body_start: fn.body_end], "javascript", id_params=[], identity_vars=[],
                            line_offset=g.line(fn.body_start) - 1, config=self.config, helper=throws, by_value=not throws,
-                           result_unread=throws)
+                           result_unread=unread)
         denial = _denial(g, fn, throws)
         if sub.authn or denial == "401" or (denial == "403" and sub.reads_credentials):
             return _Refusal("enforced", sub.roles, sub.permissions, sub.ownership)
-        unread = bool(denial) and not throws
-        uses = [(use.callee, use.leaves) for use in _guard_uses(g, fn)] + [(name, True) for name in sorted(_returned_calls(g, fn))]
-        for callee, by_value in uses:
-            inner = self._refusal(g, callee, throws or not by_value, depth + 1)
+        unknown = bool(denial) and not throws
+        uses = [(use.callee, use.leaves, not use.leaves and _answer_is_unused(g, fn, use.callee, use.line)) for use in _guard_uses(g, fn)]
+        for callee, by_value, dropped in uses + [(name, True, unread) for name in sorted(_returned_calls(g, fn))]:
+            inner = self._refusal(g, callee, throws or not by_value, dropped, depth + 1)
             if inner.verdict == "enforced":
                 return inner
-            unread = unread or (inner.verdict == "unknown" and by_value and not throws)
-        return _Refusal("unknown", delegated=True) if unread else _Refusal("none", identifies=sub.checks_credentials and not throws)
+            unknown = unknown or (inner.verdict == "unknown" and by_value and not throws)
+        return _Refusal("unknown", delegated=True) if unknown else _Refusal("none", identifies=sub.checks_credentials and not throws)
 
 
 @dataclass(frozen=True)
@@ -2310,7 +2311,8 @@ def _answer_is_unused(f: JsFile, fn: Func, name: str, line: int) -> bool:
         if names[0].startswith("{"):  # `const { ok } = await adminGate(session)`, `{ ok: allowed = false }`
             names = [re.split(r"\s*=", part.split(":")[-1])[0].strip().lstrip(".") for part in names[0][1:-1].split(",")]
             names = [n for n in names if re.fullmatch(r"[A-Za-z_$][\w$]*", n)]
-        rest = f.code[fn.body_start + close + 1: fn.body_end]
+        # The key in `{ ok: true }` is no use of `ok`.
+        rest = re.sub(r"([{,]\s*)([\w$]+)(?=\s*:)", lambda m: m.group(1) + " " * len(m.group(2)), f.code[fn.body_start + close + 1: fn.body_end])
         return all(only_logged(close + 1 + use.start()) for n in names
                    for use in re.finditer(r"(?<![\w$.])" + re.escape(n) + r"(?![\w$])", rest))
 
@@ -2468,8 +2470,7 @@ class _Builder:
         unresolved = False
         followed = 0
         request_like = set(id_params) | set(req_vars)
-        # Helpers whose answer is dropped: (call line, hits credited only for leaving early, ownership hits).
-        early: List[Tuple[int, List[Tuple[Hit, bool]], List[Hit]]] = []
+        helpers: List[Tuple[int, BodyAnalysis]] = []
         called_at: Dict[int, int] = {}
         body.changes_nothing = _returns_a_constant(f, fn)
         self.p.credit_guards(f, fn, body)
@@ -2524,22 +2525,11 @@ class _Builder:
                 evidence += sub_evidence
                 unresolved = unresolved or sub_unresolved
             else:
-                unread = _answer_is_unused(f, fn, name, line)
-                helper_code = g.code[target.body_start: target.body_end]
                 sub = analyze_body(
-                    helper_code, "javascript", id_params=id_like, identity_vars=ident_like,
-                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=unread,
+                    g.code[target.body_start: target.body_end], "javascript", id_params=id_like, identity_vars=ident_like,
+                    line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=_answer_is_unused(f, fn, name, line),
                 )
-                if unread:
-                    # Credited only because leaving the helper early skips its own work? Then it guards that work, not
-                    # what the handler writes after it.
-                    strict = analyze_body(
-                        helper_code, "javascript", id_params=id_like, identity_vars=ident_like,
-                        line_offset=g.line(target.body_start) - 1, config=self.config, helper=True, result_unread=True,
-                        early_exit=False,
-                    )
-                    early.append((line, [(h, k.enforced) for h, k in zip(sub.roles + sub.permissions, strict.roles + strict.permissions)
-                                         if h.enforced and not k.enforced], [h for h in sub.ownership if h.enforced]))
+                helpers.append((line, sub))
             if sub.data_ops or sub.permissions or sub.ownership or sub.roles or sub.authn or sub.unread_checks:
                 evidence.append(f"via {target.name} ({target.file}:{target.line})")
                 for op in sub.data_ops:
@@ -2548,14 +2538,17 @@ class _Builder:
                 body.merge(sub)
         for op in body.data_ops:
             op.file = op.file or fn.file
-        for line, hits, owned in early:
+        covered = any(hit.enforced and not hit.early for hit in body.ownership + [hit for hit in body.permissions if hit.resource_level])
+        for line, sub in helpers:
+            # Leaving a helper early guards what the helper does, not what the handler writes after it.
             later = [op for op in body.data_ops if op.op in ("create", "update", "delete", "raw")
                      and called_at.get(id(op), op.line if op.file == fn.file else -1) > line]
-            if later and (hits or owned):
-                for hit, _ in hits:
+            gates = [hit for hit in sub.roles + sub.permissions if hit.early]
+            if later and (gates or any(hit.early for hit in sub.ownership)):
+                for hit in gates:
                     hit.enforced = False
                 for op in later:
-                    op.unguarded_mutation = True
+                    op.unguarded_mutation = op.unguarded_mutation or not covered
         return body, evidence, unresolved
 
     def make(self, *, kind: str, method: str, path: str, framework: str, file: str, line: int, end_line: int,

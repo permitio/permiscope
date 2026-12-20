@@ -143,6 +143,21 @@ class Time(unittest.TestCase):
             with self.subTest(path=path, text=text[:24]):
                 self.assert_quick({path: text})
 
+    def test_many_checks_in_a_gate(self):
+        refuse = "return NextResponse.json({}, { status: 403 });"
+        head = ('import { NextResponse } from "next/server";\nimport { auth } from "@/auth";\nexport default auth((req) => {\n'
+                "  const pathname = req.nextUrl.pathname;\n  const role = req.auth?.user.role;\n")
+        write = "  return Response.json(await db.payout.create({ data: {} }));\n}\n"
+        for checks in (f'  if (pathname.startsWith("/z") && role !== "admin") {{ {refuse} }}\n' * 1500,
+                       f'  try {{ if (role !== "admin") {{ {refuse} }} }} catch (e) {{ log(e); }}\n' * 1500,
+                       f'  if (role !== "admin" && q) {{ {refuse} }} else\n' * 1500 + "  x();\n"):
+            with self.subTest(checks=checks[:60]):
+                self.assert_quick({"middleware.ts": head + checks + "});\n", "app/api/admin/x/route.ts": "export async function POST(req) {\n" + write,
+                                   "package.json": '{"dependencies": {"next": "15.2.4"}}'}, 2)
+        gate = "export async function gate(session) {\n" + '  if (session.user.role !== "a") return;\n  if (x) {\n    throw 1;\n  }\n' * 400 + "}\n"
+        self.assert_quick({"lib/guards.ts": gate, "package.json": '{"dependencies": {"next": "15.2.4"}}', "app/api/admin/x/route.ts": (
+            'import { gate } from "@/lib/guards";\nexport async function POST(req) {\n  const session = await auth();\n  await gate(session);\n' + write)}, 2)
+
     def test_many_routes(self):
         n = 1000
         source = "from fastapi import FastAPI\napp = FastAPI()\n" + "".join(
