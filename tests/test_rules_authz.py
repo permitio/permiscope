@@ -1626,6 +1626,7 @@ export async function requireAdmin(session) {
     def test_helpers_that_refuse(self):
         helper = "export async function adminGate(session) {\n  %s\n}\n"
         for body in ('if (session.user.role !== "admin") throwForbidden();',
+                     'if (session.user.role !== "admin") handleForbidden();',
                      'if (session.user.role === "admin") return;\n  throwForbidden();',
                      'if (session.user.role === "admin") return;\n  return Promise.reject(new Error("x"));',
                      'if (session.user.role !== "admin") return Promise.reject(new Error("forbidden"));',

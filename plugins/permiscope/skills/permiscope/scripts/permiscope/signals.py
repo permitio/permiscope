@@ -1717,7 +1717,7 @@ def _holds(skel: str, open_idx: int, at: int) -> bool:
 # Ends the request whatever the caller does with a helper's answer: a throw, a rejected promise, or a call made as a statement
 # that throws by its name (`throwForbidden()`, `http.forbidden()`).
 _ENDS_UNREAD = (_ENDS_REQUEST.pattern + r"|\braise\b|\bPromise\s*\.\s*reject\s*\(|"
-                r"(?P<lead>(?:^|[;{})]|\belse\b|[\w$\]'\"`][ \t]*\n)\s*(?:await\s+)?)(?:[\w$]+\s*\.\s*){0,4}(?i:throw|raise|deny|reject|fail|forbid)\w*\s*\(")
+                r"(?P<lead>(?:^|[;{})]|\belse\b|[\w$\]'\"`][ \t]*\n)\s*(?:await\s+)?)(?:[\w$]+\s*\.\s*){0,4}(?i:throw|raise|deny|reject|fail|(?:handle_?)?(?:forbid|unauthori[sz]))\w*\s*\(")
 _REFUSES_UNREAD = re.compile(_ENDS_UNREAD)
 # Work that a helper does: a write or a query by its name, or a call that it awaits as a statement or returns
 # (`` await sql`UPDATE ...` ``, `return calls.markRinging(id)`), other than a response.
