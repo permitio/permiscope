@@ -52,6 +52,7 @@ Scan verdicts change in both directions: tools that were skipped are now assesse
 - `PSC-AUTHN-011` deduplicates MCP HTTP/SSE transport routes (`/mcp`, `/messages`, `/sse`) already covered by `PSC-MCP-001`
 - `PSC-AGENT-001` requires a database/file receiver or SQL `TRUNCATE TABLE` for `.truncate()` calls instead of matching string-truncation helpers like `truncateHead()`
 - Added contextual screening signals `no-cookie-auth`, `localhost-bind`, `unbounded-range`, and `django-dev-settings` to `screening.py`
+- Added empirically fitted screening-signal weights in `calibration.py` for 11 previously unweighted signals (`no-cookie-auth`, `denial-tests`, `django-dev-settings`, `authz-call-nearby`, `unbounded-range`, `service-layer-nearby`, `rls`, `localhost-bind`, `placeholder-value`, `dev-guard`, `parent-scoped-lookup`) and strengthened `non-production-path` and `verify-in-module` from 314 zero-context Goldfish judgments across 271 OSS repositories, cutting Critical/High false positives by 23.9% across 20,000 OSS repositories while preserving 99.4% example recall and 0 secure-twin findings
 
 ### Security of the scanner
 
