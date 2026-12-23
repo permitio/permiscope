@@ -944,7 +944,7 @@ const server = new McpServer({ name: "demo", version: "1.0.0" });
 server.tool("listDropboxFolders", async () => ({ content: [] }));
 server.tool("get_recent_charges", async () => ({ content: [] }));
 server.tool("read_file", async ({ path }) => {
-  const out = truncateText(await fs.readFile(path, "utf8"), 1000);
+  const out = truncateHead(await fs.readFile(path, "utf8"), 1000);
   return { content: [{ type: "text", text: out }] };
 });
 server.tool("delete_user", async ({ id }) => {

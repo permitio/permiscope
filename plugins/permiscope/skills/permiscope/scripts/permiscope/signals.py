@@ -212,7 +212,7 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"(?:delete|destroy|purge|wipe|erase|deactivate|terminate|revoke|ban)\w*"
         r"|remove(?!(?:prefix|suffix|whitespace|spaces|trailing|leading|ansi|color|quotes|comments|duplicates|empty|html|markdown|tags|newlines|punctuation|formatting|eventlistener|listener)\w*)\w*"
         r"|drop(?!(?:na|_?duplicates|_?levels|box|down|zone)\w*)\w*"
-        r"|truncate(?!(?:text|str|string|output|content|lines?|preview|message|body|result|snippet|title|summary|path|name|prompt|context|tokens?|chars?|bytes?)\w*)\w*"
+        r"|(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*\s*\.\s*truncate\w*"
         r")\s*\("
     ),
     "payments": re.compile(r"(?i)\b(?:refund|charge|payout|transfer|capture)s?\b\w*\s*[.(]|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),

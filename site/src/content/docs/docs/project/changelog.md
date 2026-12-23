@@ -52,6 +52,11 @@ Scan verdicts change in both directions: tools that were skipped are now assesse
 - `PSC-AGENT-001` and `PSC-AGENT-003` avoid substring false positives in tool names (`listDropboxFolders`, `drag_and_drop`, `get_recent_charges`, `execution_summary`, `evaluate_plans`) and ignore string/collection formatting helpers (`truncateText`, `dropna`, `removeprefix`)
 - Non-production path screening (`files.py`) now recognizes `evals/`, `evaluation/`, `testproj/`, `test_data/`, `dev-scripts/`, `tutorials/`, `mock-*.js`, and `.env.example` / `.env-example` files
 - `assess._grep_into` builds `LineIndex` lazily on first match to speed up scans of large repositories
+- `PSC-AUTHN-001` skips Python format-only `is_jwt()` predicates, private `_decode_*` / `**kwargs` verifier follow-ups (`flask-jwt-extended`), opt-in unsecured-JWT config guards (`mozilla-django-oidc`), and JS key-lookup helpers (`koa-jwt`'s `lib/get-secret.js`), and downgrades OIDC back-channel `/token` decodes and client-side browser `.tsx`/`.jsx` UI decodes to low severity/confidence
+- `PSC-AUTHN-005` ignores AWS presigned S3 URLs (`X-Amz-Credential=`), accurately labels Helicone (`sk-helicone-`) and OpenRouter (`sk-or-v1-`) API keys, and lowers browser-public Google Maps/Firebase/CrUX API keys to low confidence
+- `PSC-AUTHN-011` deduplicates MCP HTTP/SSE transport routes (`/mcp`, `/messages`, `/sse`) already covered by `PSC-MCP-001`
+- `PSC-AGENT-001` requires a database/file receiver or SQL `TRUNCATE TABLE` for `.truncate()` calls instead of matching string-truncation helpers like `truncateHead()`
+- Added contextual screening signals `no-cookie-auth`, `localhost-bind`, `unbounded-range`, and `django-dev-settings` to `screening.py`
 
 ### Security of the scanner
 

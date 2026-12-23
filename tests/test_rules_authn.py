@@ -1903,3 +1903,83 @@ class RealWorldSecretFalsePositives(unittest.TestCase):
         self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-005"))
         real_pem = "const k = `-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" + "-----END PRIVATE KEY-----`;\n"
         self.assertEqual(1, len(hits(scan_files({"src/key.ts": real_pem}), "PSC-AUTHN-005")))
+
+    def test_presigned_s3_url_and_browser_google_keys(self):
+        s3 = 'screenshot: "https://example.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAVCODYLSA53PQK4ZA%2F20241220"\n'
+        self.assertEqual([], hits(scan_files({"app.yaml": s3}), "PSC-AUTHN-005"))
+        crux = "const url = 'https://chromeuxreport.googleapis.com/v1/records?key=AIza" + "SyBn5gimNjhiEyA_euicSKko6IlD3HdgUfk';\n"
+        found = hits(scan_files({"src/perf.ts": crux}), "PSC-AUTHN-005")
+        self.assertEqual(["low"], [f.confidence for f in found])
+        helicone = 'const h = "Bearer sk-helicone-' + 'utidjzi-eprey7i-tvjl25y-yl7mosi";\n'
+        h_found = hits(scan_files({"src/agent.ts": helicone}), "PSC-AUTHN-005")
+        self.assertEqual(1, len(h_found))
+        self.assertIn("Helicone API key", h_found[0].message)
+
+    def test_jwt_format_check_key_lookup_opt_in_and_backchannel_are_not_critical(self):
+        py_files = {
+            "app/jwt_helper.py": """
+import jwt
+def is_jwt(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+
+def decode_with_key_lookup(encoded_token: str):
+    unverified = jwt.decode(encoded_token, options={"verify_signature": False})
+    secret = lookup_key(unverified)
+    kwargs = {"encoded_token": encoded_token, "secret": secret}
+    return _decode_jwt(**kwargs)
+
+def opt_in_unsecured(self, token, key):
+    if self.get_settings("OIDC_ALLOW_UNSECURED_JWT", False):
+        return jwt.decode(token, options={"verify_signature": False})
+    return self._verify_jws(token, key)
+""",
+            "app/oidc_cb.py": """
+import jwt
+def callback(token_response):
+    token_data = token_response.json()
+    access_token = token_data["access_token"]
+    return jwt.decode(access_token, options={"verify_signature": False})
+""",
+            "lib/get-secret.js": """
+const { decode } = require('jsonwebtoken');
+module.exports = async (provider, token) => {
+  const decoded = decode(token, { complete: true });
+  return provider(decoded.header, decoded.payload);
+};
+""",
+            "client/pages/_app.tsx": """
+import jwt from 'jsonwebtoken';
+export default function App({ token }) {
+  return <div>{jwt.decode(token)?.sub}</div>;
+}
+""",
+        }
+        found = hits(scan_files(py_files), "PSC-AUTHN-001")
+        self.assertEqual([], [f for f in found if f.severity == "critical"], [(f.location.path, f.location.line, f.severity) for f in found])
+
+    def test_mcp_transport_routes_are_not_double_counted_by_authn_011(self):
+        files = {
+            "package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import express from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+const app = express();
+const server = new McpServer({ name: 'demo', version: '1.0.0' });
+app.post('/mcp', async (req, res) => {
+  const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(t);
+  await t.handleRequest(req, res, req.body);
+});
+app.delete('/mcp', async (req, res) => { res.sendStatus(200); });
+""",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-011"))
+
+    def test_secrets_volume_config_field_is_not_a_hardcoded_secret(self):
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = '/var/run/secrets'\n"}), "PSC-AUTHN-004"))
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = 'my-secrets-vol'\n"}), "PSC-AUTHN-004"))

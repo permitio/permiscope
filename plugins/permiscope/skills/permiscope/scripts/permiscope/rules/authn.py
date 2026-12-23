@@ -287,15 +287,27 @@ class _Body:
                 self.returns.append(node.value)
             elif runs and isinstance(node, ast.Call) and self._verifies(mod, node):
                 inputs = [n for arg in [*node.args, *(k.value for k in node.keywords)] for n in ast.walk(arg)]
-                self.verifies.append(((node.lineno, node.col_offset), {
-                    ast.unparse(n) for n in inputs if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript))}))
+                names_used = {ast.unparse(n) for n in inputs if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript))}
+                # Follow `kwargs = {"encoded_token": encoded_token}; _decode_jwt(**kwargs)`
+                for kw in node.keywords:
+                    if kw.arg is None and isinstance(kw.value, ast.Name):
+                        for val in py_assigned(mod, fn).get(kw.value.id, ()):
+                            if isinstance(val, ast.Dict):
+                                for dv in val.values:
+                                    for n in ast.walk(dv):
+                                        if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)):
+                                            names_used.add(ast.unparse(n))
+                self.verifies.append(((node.lineno, node.col_offset), names_used))
 
     @staticmethod
     def _verifies(mod: Any, call: ast.Call) -> bool:
         """A call named for verifying, or another library's decode that also takes a key."""
         name = (_call_name(call) or "").split(".")[-1]
         return _VERIFIES.search(name) is not None or (
-            name.startswith("decode") and len(call.args) + len(call.keywords) > 1 and py_jwt_callee(mod, call) is None)
+            name.lstrip("_").startswith("decode")
+            and (len(call.args) + len(call.keywords) > 1 or any(kw.arg is None for kw in call.keywords))
+            and py_jwt_callee(mod, call) is None
+        )
 
 
 def _py_body(mod: Any, fn: ast.AST) -> _Body:
@@ -418,6 +430,68 @@ def _py_verified_after(mod: Any, call: ast.Call) -> bool:
     return verified and all(claim in _ROUTING_CLAIMS or how in ("compared", "passed") for how, claim in _claim_flows(mod, fn, call))
 
 
+_JS_CLIENT_UI_PATH = re.compile(r"(?i)(?:^|/)(?:client|frontend|components|hooks|pages)/|\.[jt]sx$")
+_JS_SERVER_IMPORT = re.compile(r"(?i)\b(?:express|fastify|koa|hono|@nestjs|next/server|http|https)\b")
+_JS_KEY_LOOKUP_FILE = re.compile(r"(?i)(?:^|/)get[-_]?secret\.[cm]?[jt]s$")
+_PY_OPT_IN_UNSECURED = re.compile(r"(?i)ALLOW_UNSECURED_JWT|allow_unsecured|unsecured_jwt")
+_PY_BACKCHANNEL_TOKEN = re.compile(r"(?i)(?:token_?response|token_?data|oidc_?response|oauth_?response|token_?res)\s*(?:\.\s*json\s*\(\s*\)|\[)")
+
+
+def _js_key_lookup_helper(f: Any, offset: int, close: int) -> bool:
+    """A key-lookup helper (like `koa-jwt`'s `lib/get-secret.js`) that passes decoded header+payload to a secret provider."""
+    if _JS_KEY_LOOKUP_FILE.search(f.path):
+        return True
+    end = js_scopes(f, offset)[0][1]
+    tail = f.code[close:min(end, close + 400)]
+    return bool(re.search(r"(?i)\breturn\s+(?:await\s+)?(?:provider|secretProvider|getSecret|keyProvider)\s*\(", tail))
+
+
+def _js_browser_ui_decode(f: Any) -> bool:
+    """Client-side browser code decoding a JWT for UI/telemetry display cannot verify server signing secrets."""
+    if CLIENT_DIRECTIVE.match(f.code):
+        return True
+    if "/api/" in f.path or _JS_SERVER_IMPORT.search(f.code[:1500]):
+        return False
+    return bool(_JS_CLIENT_UI_PATH.search(f.path))
+
+
+def _py_format_check_only(mod: Any, call: ast.Call) -> bool:
+    """`jwt.decode(token, options={'verify_signature': False})` used purely as a format predicate whose value is discarded."""
+    fn = py_function_at(mod, call.lineno)
+    if fn is None or _PROVES.search(fn.name):
+        return False
+    body = _py_body(mod, fn)
+    if not isinstance(body.parents.get(call), ast.Expr):
+        return False
+    returns = body.returns
+    declared = fn.returns is not None and ast.unparse(fn.returns).strip("'\"") == "bool"
+    return declared or (bool(returns) and all(_is_truth(mod, fn, v) for v in returns))
+
+
+def _py_opt_in_unsecured(mod: Any, call: ast.Call) -> bool:
+    """Guarded behind an explicit default-off opt-in config flag (`OIDC_ALLOW_UNSECURED_JWT`) with verification elsewhere."""
+    fn = py_function_at(mod, call.lineno)
+    if fn is None:
+        return False
+    src = mod.seg(fn)
+    if not _PY_OPT_IN_UNSECURED.search(src):
+        return False
+    return bool(_py_body(mod, fn).verifies)
+
+
+def _py_oidc_backchannel(mod: Any, call: ast.Call) -> bool:
+    """Token decoded directly from an OIDC back-channel `/token` response over TLS (OIDC Core 1.0 §3.1.3.7)."""
+    fn = py_function_at(mod, call.lineno)
+    if fn is None:
+        return False
+    src = mod.seg(fn)
+    token = call.args[0] if call.args else _kw(call, "token") or _kw(call, "jwt")
+    if not isinstance(token, ast.Name):
+        return False
+    before = "\n".join(src.splitlines()[:max(0, call.lineno - fn.lineno + 1)])
+    return bool(_PY_BACKCHANNEL_TOKEN.search(before) and re.search(rf"\b{re.escape(token.id)}\s*=\s*\w+\s*(?:\[|\.\s*get\s*\()", before))
+
+
 @rule(M001)
 def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
     def peek(path: str, line: int, times: bool) -> Finding:
@@ -430,12 +504,22 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
     for f in js_files(ctx):
         decodes = list(_js_decodes(f)) if imports(f, "jsonwebtoken", "jose") else []
         for offset, close, args in decodes + list(_js_decode_library(f)):
-            if _js_reads_header_only(f, offset, close) or _js_verifies_elsewhere(f, offset, args[0] if args else ""):
+            if (_js_reads_header_only(f, offset, close)
+                    or _js_verifies_elsewhere(f, offset, args[0] if args else "")
+                    or _js_key_lookup_helper(f, offset, close)):
                 continue
             line = f.line(offset)
             times = _js_only_times(f, offset, close)
             if times or _js_only_routes(f, offset, close):
                 yield peek(f.path, line, times)
+                continue
+            if _js_browser_ui_decode(f):
+                yield ctx.finding(
+                    M001, f.path, line,
+                    "JWT is decoded without signature verification in client-side code; safe for UI display only if the backend verifies every request.",
+                    confidence="low", severity="low",
+                    assumptions=["Client-side browser code cannot hold signing secrets; confirm the server verifies the token."],
+                )
                 continue
             yield ctx.finding(
                 M001, f.path, line,
@@ -456,11 +540,20 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             line, message, confidence = node.lineno, "", "medium"
         else:
             continue
-        if _py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node):
+        if (_py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node)
+                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)):
             continue
         times = _py_only_times(mod, node)
         if times or _py_only_routes(mod, node):
             yield peek(mod.path, line, times)
+            continue
+        if _py_oidc_backchannel(mod, node):
+            yield ctx.finding(
+                M001, mod.path, line,
+                "The JWT is decoded without signature verification after a back-channel token exchange; verify TLS and issuer checks on the token endpoint.",
+                confidence="low", severity="low",
+                assumptions=["OIDC Core 1.0 §3.1.3.7 permits skipping signature verification on tokens received directly over TLS from the IdP token endpoint."],
+            )
             continue
         yield ctx.finding(M001, mod.path, line, f"{message}, so any client can forge the token's claims." if message else
                           "Claims are read with `get_unverified_claims` and no verified decode follows in this function.",
@@ -666,7 +759,7 @@ _NOT_SECRET_NAME = re.compile(
     r"help|error|pattern|regex|format|cache|backend|class|engine|hasher|validator|storage|scheme|policy|provider|"
     r"(?:secret|key|token)_?(?:id|ref)s?$|"
     r"manager|service|client_?id|var$|key_?id|placeholder|description|title|dir$|_dirs?$|directory|folder|mask|sentinel|"
-    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash|"
+    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash|volume|mount|bucket|namespace|cluster|"
     r"guardrail|prompt|(?:bos|eos|pad|unk|sep|cls|mask|eot|fim|start|end|stop|special|im_start|im_end)_?token"
 )
 _JS_ENV_FALLBACK = re.compile(
@@ -915,10 +1008,16 @@ def _is_real_private_key(matched: str, line_text: str) -> bool:
     return len(body_chars) >= 24
 
 
+_PRESIGNED_AWS_URL = re.compile(r"(?i)X-Amz-Credential=|X-Amz-Algorithm=AWS4-HMAC-SHA256")
+_BROWSER_GOOGLE_KEY = re.compile(r"(?i)chromeuxreport\.googleapis\.com|maps\.googleapis\.com|googleMap|firebaseConfig|firebase|\.[jt]sx$|app\.module\.ts$")
+
+
 def _is_synthetic_secret(label: str, matched: str, path: str, line_text: str) -> bool:
     if label == "private key" and not _is_real_private_key(matched, line_text):
         return True
     if _REGEX_LITERAL_LINE.search(line_text) and label != "private key":
+        return True
+    if label == "AWS access key ID" and _PRESIGNED_AWS_URL.search(line_text):
         return True
     if _ENV_TEMPLATE_FILE.search(path) and _SYNTHETIC_CRED.search(matched):
         return True
@@ -944,12 +1043,23 @@ def _authn_005(ctx: ScanContext) -> Iterator[Finding]:
                     continue
                 seen.add(line)
                 placeholder = _PLACEHOLDER.search(m.group(0)) or _PLACEHOLDER.search(path)
+                browser_google = (
+                    label == "Google API key"
+                    and "/api/" not in path
+                    and bool(_BROWSER_GOOGLE_KEY.search(line_text) or _BROWSER_GOOGLE_KEY.search(path))
+                )
+                confidence = "low" if browser_google else ("medium" if placeholder else "high")
+                assumptions = (
+                    ["Google Maps, Firebase, and CrUX API keys are often intentionally public client keys restricted by HTTP referrer; confirm no unrestricted server APIs are enabled."]
+                    if browser_google else
+                    (["The value looks like a documentation/example key; confirm it was never live."] if placeholder else ())
+                )
                 yield ctx.finding(
                     M005, path, line,
                     f"{label} committed to source. Treat it as compromised: revoke it at the provider and rotate it.",
-                    confidence="medium" if placeholder else "high", secret=f"{label}:{m.group(0)}",
+                    confidence=confidence, secret=f"{label}:{m.group(0)}",
                     severity="critical" if label == "Stripe live key" else None,
-                    assumptions=["The value looks like a documentation/example key; confirm it was never live."] if placeholder else (),
+                    assumptions=assumptions,
                 )
 
 
@@ -1637,6 +1747,8 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
         if not tags & {"state-changing", "sensitive", "admin"}:
             continue
         if any(tf == ep.file and ep.line <= tl <= max(ep.line, ep.end_line) for tf, tl in transports):
+            continue
+        if ctx.mcp_servers and re.fullmatch(r"/?(?:api/)?(?:mcp|messages|sse)/?", (ep.path or "").lower()):
             continue
         if is_stub_handler(ctx, ep):
             continue

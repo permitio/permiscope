@@ -70,6 +70,9 @@ DEV_GUARD = re.compile(
     r"|\b(?:isDev|isDevelopment|IS_DEV|__DEV__|isTest|IS_TEST)\b|import\.meta\.env\.DEV"
 )
 CLIENT_PATH = re.compile(r"(?i)(^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
+LOCALHOST_BIND = re.compile(r"""(?i)\b(?:host|hostname|bind)\s*[:=]\s*['"](?:127\.0\.0\.1|localhost)['"]|\.listen\s*\([^)\n]*['"](?:127\.0\.0\.1|localhost)['"]""")
+DJANGO_DEV_DEBUG = re.compile(r"^\s*DEBUG\s*=\s*True\b", re.M)
+UNBOUNDED_RANGE = re.compile(r"^\s*>=?\s*\d")
 _ACCESS_CATEGORIES = ("authorization", "policy", "agentic", "mcp")
 SECRET_RULES = ("PSC-AUTHN-004", "PSC-AUTHN-005")
 _CONFIG_RULES = SECRET_RULES + ("PSC-AUTHN-006", "PSC-AUTHN-007", "PSC-AUTHN-014", "PSC-AUTHN-019")
@@ -210,6 +213,26 @@ def signals_for(f: Finding, ep: Optional[Entrypoint], project: ProjectSignals, f
     if f.rule_id == "PSC-AUTHZ-012" and ep is not None:
         if any("session" in e.lower() or "getServerSession" in e or "auth()" in e for e in ep.authn_evidence):
             out.append(signal("handler-session", AGAINST, "Handler-level session evidence also present"))
+
+    if f.rule_id == "PSC-AUTHN-019" and not project.identity_mechanisms:
+        out.append(signal("no-cookie-auth", INTENT,
+                          "No authentication, session, or cookie library was detected in this repository; verify "
+                          "whether browser credentials are sent to this API"))
+    if f.rule_id == "PSC-AUTHN-020" and f.confidence == "medium" and readable:
+        line_text = files.lines(path)[f.location.line - 1] if 0 < f.location.line <= len(files.lines(path)) else ""
+        if ">=" in line_text and "<" not in line_text:
+            out.append(signal("unbounded-range", INTENT,
+                              "Unbounded lower-bound version specifier (`>=`) installs the latest patched release "
+                              "unless pinned by a lockfile"))
+    if f.rule_id in ("PSC-MCP-001", "PSC-AUTHN-011", "PSC-AUTHN-019") and readable:
+        if LOCALHOST_BIND.search(files.text(path)):
+            out.append(signal("localhost-bind", INTENT,
+                              f"`{path}` binds to `127.0.0.1`/`localhost`, limiting exposure to the local machine"))
+    if f.rule_id == "PSC-AUTHN-004" and readable and "settings" in path.lower() and path.endswith(".py"):
+        file_text = files.text(path)
+        if DJANGO_DEV_DEBUG.search(file_text) and "django-insecure-" in (files.lines(path)[f.location.line - 1] if 0 < f.location.line <= len(files.lines(path)) else ""):
+            out.append(signal("django-dev-settings", INTENT,
+                              "Django starter `django-insecure-` key inside a settings file with `DEBUG = True`"))
 
     out.extend(_intent_signals(f, files if readable else None))
     return out
