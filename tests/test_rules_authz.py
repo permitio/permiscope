@@ -2145,5 +2145,81 @@ export const config = {{ matcher: ["/api/:path*"] }};
         self.assertIn("in middleware (optimistic", " ".join(found[0].evidence))
 
 
+class RealWorldAuthzFalsePositives(unittest.TestCase):
+    def test_verify_access_to_resource_helper_counts_as_authz(self):
+        route = """
+import { db } from "@/db";
+export async function DELETE(req: Request, { params }: { params: { postId: string } }) {
+  if (!(await verifyCurrentUserHasAccessToPost(params.postId))) {
+    return new Response(null, { status: 403 });
+  }
+  await db.post.delete({ where: { id: params.postId } });
+  return new Response(null, { status: 204 });
+}
+"""
+        self.assertEqual([], hits(scan_files({"app/api/posts/[postId]/route.ts": route}), "PSC-AUTHZ-001"))
+
+    def test_server_action_with_user_wrapper_scopes_caller(self):
+        action = """
+'use server';
+import { db } from '@/db';
+export const updateAccount = validatedActionWithUser(schema, async (data, _, user) => {
+  await db.update(users).set({ name: data.name }).where(eq(users.id, user.id));
+  return { ok: true };
+});
+"""
+        self.assertEqual([], hits(scan_files({"app/actions.ts": action}), "PSC-AUTHZ-001"))
+
+    def test_admin_login_and_session_routes_are_not_bfla(self):
+        code = """
+import express from 'express';
+const router = express.Router();
+router.post('/api/admin/auth/login', requireAuth, (req, res) => res.json({ ok: true }));
+router.post('/api/auth/admin/sessions', requireAuth, (req, res) => res.json({ ok: true }));
+router.post('/api/admin/users/ban', requireAuth, (req, res) => res.json({ ok: true }));
+"""
+        found = hits(scan_files({"src/admin.ts": code}), "PSC-AUTHZ-003")
+        self.assertEqual(1, len(found))
+        self.assertIn("/api/admin/users/ban", found[0].entrypoint)
+
+    def test_pydantic_request_constructors_are_not_persistence_mass_assignment(self):
+        code = """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.post("/v1/messages")
+async def create_message(request: Request):
+    body = await request.json()
+    req = AnthropicRequest(**body)
+    return req
+"""
+        self.assertEqual([], hits(scan_files({"app/server.py": code}), "PSC-AUTHZ-004"))
+
+    def test_chat_message_role_is_not_user_privilege_assignment(self):
+        code = """
+def post_chat(body):
+    return add_chat(body.msg, role=body.role)
+"""
+        self.assertEqual([], hits(scan_files({"app/chat.py": code}), "PSC-AUTHZ-006"))
+
+    def test_python_control_flow_try_helpers_are_not_fail_open_authz(self):
+        code = """
+import ipaddress
+def _proxy_can_reach(host):
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return True
+"""
+        self.assertEqual([], hits(scan_files({"app/helpers.py": code}), "PSC-AUTHZ-009"))
+        real_fail_open = """
+def can_access(user, doc):
+    try:
+        return policy.check(user, doc)
+    except Exception:
+        return True
+"""
+        self.assertEqual(1, len(hits(scan_files({"app/authz.py": real_fail_open}), "PSC-AUTHZ-009")))
+
+
 if __name__ == "__main__":
     unittest.main()

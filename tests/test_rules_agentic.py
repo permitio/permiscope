@@ -934,5 +934,44 @@ class RemoveCustomer(BaseTool):
                 self.assertEqual(1, self.py_found(param, body))
 
 
+class RealWorldAgentCapabilityFalsePositives(unittest.TestCase):
+    def test_read_only_and_string_truncate_tools_are_not_destructive(self):
+        files = {
+            "package.json": '{"dependencies": {"@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+server.tool("listDropboxFolders", async () => ({ content: [] }));
+server.tool("get_recent_charges", async () => ({ content: [] }));
+server.tool("read_file", async ({ path }) => {
+  const out = truncateText(await fs.readFile(path, "utf8"), 1000);
+  return { content: [{ type: "text", text: out }] };
+});
+server.tool("delete_user", async ({ id }) => {
+  await db.user.delete({ where: { id } });
+  return { content: [] };
+});
+""",
+        }
+        found = hits(scan_files(files), "PSC-AGENT-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
+        self.assertIn("delete_user", found[0].message)
+
+    def test_execution_summary_and_evaluate_plans_are_not_code_execution(self):
+        files = {
+            "package.json": '{"dependencies": {"@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+server.tool("execution_summary", async () => ({ content: [] }));
+server.tool("evaluate_plans", async () => ({ content: [] }));
+server.tool("run_shell", async ({ cmd }) => ({ content: [execSync(cmd)] }));
+""",
+        }
+        found = hits(scan_files(files), "PSC-AGENT-003")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
+        self.assertIn("run_shell", found[0].message)
+
+
 if __name__ == "__main__":
     unittest.main()

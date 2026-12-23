@@ -666,7 +666,8 @@ _NOT_SECRET_NAME = re.compile(
     r"help|error|pattern|regex|format|cache|backend|class|engine|hasher|validator|storage|scheme|policy|provider|"
     r"(?:secret|key|token)_?(?:id|ref)s?$|"
     r"manager|service|client_?id|var$|key_?id|placeholder|description|title|dir$|_dirs?$|directory|folder|mask|sentinel|"
-    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash"
+    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash|"
+    r"guardrail|prompt|(?:bos|eos|pad|unk|sep|cls|mask|eot|fim|start|end|stop|special|im_start|im_end)_?token"
 )
 _JS_ENV_FALLBACK = re.compile(
     r"(?:process\.env|import\.meta\.env)\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])\s*"
@@ -715,8 +716,11 @@ def _secret_value(value: str, strength: str) -> bool:
         return False
     if re.fullmatch(r"[\d.]+", v) or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", v):
         return False
-    # Key prefixes (`fbocs_`), filesystem paths, URLs, and stored password hashes are not signing secrets.
-    if (len(v) <= 12 and v[-1] in "_-") or v.startswith("/") or "://" in v or re.match(r"\$2[aby]?\$|\$argon2|pbkdf2_", v):
+    # Key prefixes (`fbocs_`), filesystem paths, URLs, LLM special tokens, call expressions, and stored password hashes.
+    if ((len(v) <= 12 and v[-1] in "_-") or v.startswith("/") or "://" in v
+            or re.match(r"\$2[aby]?\$|\$argon2|pbkdf2_", v)
+            or re.fullmatch(r"<\|[^|\n]{1,40}\|>", v)
+            or re.fullmatch(r"[A-Za-z_$][\w$.]*\(\)", v)):
         return False
     # Names of entries in a secret store.
     if v.startswith("arn:") or re.fullmatch(r"[a-z0-9._-]+(?:/[a-z0-9._-]+)+", v):
@@ -896,6 +900,29 @@ _LOCKFILE = re.compile(r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\
                        r"Pipfile\.lock|uv\.lock|composer\.lock|Cargo\.lock)$")
 _SKIP_SECRET_LABELS = {"Stripe test key", "JSON Web Token"}
 _PLACEHOLDER = re.compile(r"(?i)example|dummy|fake|sample|placeholder|xxxx|your[_-]")
+_ENV_TEMPLATE_FILE = re.compile(r"(?i)(?:^|/)\.env[.-](?:example|sample|template|dist)(?:\.[\w.-]+)?$")
+_SYNTHETIC_CRED = re.compile(r"(?i)^AKIAIOSFODNN7EXAMPLE$|your[_-]|placeholder|example|dummy|fake|xxxx|00000000|12345678")
+_PEM_HEADER_END = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
+_REGEX_LITERAL_LINE = re.compile(r"(?:^|[=:(,\s])/(?:\\.|[^/\n])+/|re\.compile\s*\(|new\s+RegExp\s*\(")
+
+
+def _is_real_private_key(matched: str, line_text: str) -> bool:
+    """A committed private key must carry key body material, not just a PEM header constant or regex."""
+    if _REGEX_LITERAL_LINE.search(line_text):
+        return False
+    after = _PEM_HEADER_END.sub("", matched, count=1)
+    body_chars = re.sub(r"\s+", "", after)
+    return len(body_chars) >= 24
+
+
+def _is_synthetic_secret(label: str, matched: str, path: str, line_text: str) -> bool:
+    if label == "private key" and not _is_real_private_key(matched, line_text):
+        return True
+    if _REGEX_LITERAL_LINE.search(line_text) and label != "private key":
+        return True
+    if _ENV_TEMPLATE_FILE.search(path) and _SYNTHETIC_CRED.search(matched):
+        return True
+    return False
 
 
 @rule(M005)
@@ -911,6 +938,9 @@ def _authn_005(ctx: ScanContext) -> Iterator[Finding]:
             for m in pat.finditer(text):
                 line = ctx.line_of(path, m.start())
                 if line in seen:
+                    continue
+                line_text = ctx.code_line(path, line)
+                if _is_synthetic_secret(label, m.group(0), path, line_text):
                     continue
                 seen.add(line)
                 placeholder = _PLACEHOLDER.search(m.group(0)) or _PLACEHOLDER.search(path)

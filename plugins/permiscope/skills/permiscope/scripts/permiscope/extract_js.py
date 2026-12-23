@@ -3791,8 +3791,17 @@ def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
         if name in seen:
             continue
         seen.add(name)
-        ids = [x for x in fn.params if ID_NAME.match(x)]
-        body, via, unresolved = b.analyze_handler(fn, id_params=ids, request_vars=fn.params)
+        auth_wrapped = any(
+            re.search(r"(?i)with_?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user", w.name)
+            for w in wrappers
+        )
+        id_vars = [
+            x for x in fn.params
+            if auth_wrapped and re.fullmatch(r"(?i)(?:current_?)?user|session|auth|actor|principal|caller|identity", x)
+        ]
+        req_vars = [x for x in fn.params if x not in id_vars]
+        ids = [x for x in req_vars if ID_NAME.match(x)]
+        body, via, unresolved = b.analyze_handler(fn, id_params=ids, identity_vars=id_vars, request_vars=req_vars)
         ep = b.make(
             kind="server-action", method="POST", path=name, framework="nextjs", file=path, line=fn.line,
             end_line=fn.end_line, handler=name, mws=wrappers, body=body, via=via, unresolved_calls=unresolved,

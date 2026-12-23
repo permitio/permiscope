@@ -161,8 +161,8 @@ _PERM_FN = (
     r"require_permissions?|assertCan\w*|assert_can\w*|ensureCan\w*|ensure_can\w*|isAllowed|is_allowed|isPermitted|"
     r"is_permitted|checkAccess|check_access|assertAccess|assert_access|enforce|checkResources?|check_resources?|"
     r"bulkCheck|bulk_check|batchCheck|batch_check|requireScopes?|require_scopes?|hasScope|has_scope|"
-    r"assert\w*Access|require\w*Access|ensure\w*Access|verify\w*Access|check\w*Access|assert\w*Permission|"
-    r"require\w*Permission|check\w*Permission|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
+    r"assert\w*Access\w*|require\w*Access\w*|ensure\w*Access\w*|verify\w*Access\w*|check\w*Access\w*|has\w*Access\w*|"
+    r"assert\w*Permission\w*|require\w*Permission\w*|check\w*Permission\w*|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
 )
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
 PERMISSION_CALL = re.compile(
@@ -208,7 +208,12 @@ APPROVAL = re.compile(
 )
 CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
     "destructive": re.compile(
-        r"(?i)\b(?:delete|remove|destroy|drop|truncate|revoke|ban|purge|wipe|erase|deactivate|terminate)\w*\s*\("
+        r"(?i)\b(?:"
+        r"(?:delete|destroy|purge|wipe|erase|deactivate|terminate|revoke|ban)\w*"
+        r"|remove(?!(?:prefix|suffix|whitespace|spaces|trailing|leading|ansi|color|quotes|comments|duplicates|empty|html|markdown|tags|newlines|punctuation|formatting|eventlistener|listener)\w*)\w*"
+        r"|drop(?!(?:na|_?duplicates|_?levels|box|down|zone)\w*)\w*"
+        r"|truncate(?!(?:text|str|string|output|content|lines?|preview|message|body|result|snippet|title|summary|path|name|prompt|context|tokens?|chars?|bytes?)\w*)\w*"
+        r")\s*\("
     ),
     "payments": re.compile(r"(?i)\b(?:refund|charge|payout|transfer|capture)s?\b\w*\s*[.(]|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),
     "code-execution": re.compile(
@@ -1269,7 +1274,10 @@ def _data_ops_py(code: str, skel: str, lines: lexer.LineIndex, taint: _Taint, id
                     continue
                 verb, model = _sql_verb(sql)
             elif kind == "ctor":
-                if m.group(1) in _NOT_MODELS or not re.search(r"\*\*", stmt):
+                if (m.group(1) in _NOT_MODELS or not re.search(r"\*\*", stmt)
+                        or re.search(r"(?:Request|Response|Schema|Input|Output|Params|Payload|Query|Filter|"
+                                     r"Options|Config|Settings|DTO|Dto|Args|Command|Event|Message|Headers|"
+                                     r"Context|State|Metadata)$", m.group(1))):
                     continue
                 model, verb = m.group(1), "create"
             elif kind == "orm-model":

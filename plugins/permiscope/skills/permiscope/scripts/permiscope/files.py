@@ -128,9 +128,11 @@ _NEXT_ROUTE_FILE = re.compile(r"(?:^|/)app/(?:.*/)?route\.[cm]?[jt]sx?$")
 # Code that ships with a repository but does not run in its production deployment.
 _NONPROD_RE = re.compile(
     r"(?i)(^|/)(examples?|samples?|demos?|fixtures?|__fixtures__|__mocks__|mock\w*|stubs?|seeds?|seeders?|"
-    r"[\w-]*-seeders?|storybook|\.storybook|stories|playground|benchmarks?|testproject|testapp|test-?utils|"
-    r"test-?helpers|docs?|codefixes)/"
+    r"[\w-]*-seeders?|storybook|\.storybook|stories|playground|benchmarks?|testproj(?:ect)?|testapp|test-?utils|"
+    r"test-?helpers|test_?data|evals?|evaluations?|dev-?scripts|tutorials?|docs?|codefixes)/"
     r"|\.stories\.[cm]?[jt]sx?$|(^|/)seed[\w.-]*\.(?:[cm]?[jt]s|py)$|(^|/)[\w-]*fixtures?\.(?:[cm]?[jt]s|py|json)$"
+    r"|(^|/)mock[-_][\w.-]+\.(?:[cm]?[jt]sx?|py)$|(^|/)[\w.-]+[-_]mock\.(?:[cm]?[jt]sx?|py)$"
+    r"|(^|/)\.env[.-](?:example|sample|template|dist)(?:\.[\w.-]+)?$"
 )
 
 

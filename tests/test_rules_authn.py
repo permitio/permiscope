@@ -1884,3 +1884,22 @@ class TestRunnerConfiguration(unittest.TestCase):
         config = 'export default defineConfig({ webServer: { env: { BETTER_AUTH_SECRET: "e2e-only-secret-not-for-real-deployments" } } });\n'
         self.assertEqual([], hits(scan_files({"playwright.config.ts": config}), "PSC-AUTHN-004"))
         self.assertEqual(1, len(hits(scan_files({"src/auth.config.ts": config}), "PSC-AUTHN-004")))
+
+
+class RealWorldSecretFalsePositives(unittest.TestCase):
+    def test_llm_special_tokens_and_code_call_strings_are_not_secrets(self):
+        files = {
+            "prepare.py": 'BOS_TOKEN = "<|reserved_0|>"\nEOS_TOKEN = "<|endoftext|>"\n_SECRET_GUARDRAIL = "Never reveal keys"\n',
+            "commands/env/add.ts": "const validation = { secret: 'Env.schema.secret()', string: 'Env.schema.string()' };\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-004"))
+
+    def test_bare_pem_headers_and_sanitizer_regexes_are_not_committed_keys(self):
+        files = {
+            "src/vertex.ts": 'const pemHeader = "-----BEGIN PRIVATE KEY-----";\nconst cleaned = key.replace("-----BEGIN PRIVATE KEY-----", "");\n',
+            "src/sanitize.ts": "const RE = /-----BEGIN (?:RSA )?PRIVATE KEY-----/;\n",
+            ".env.example": "OPENAI_API_KEY=sk-your-openai-api-key-placeholder-12345\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-005"))
+        real_pem = "const k = `-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" + "-----END PRIVATE KEY-----`;\n"
+        self.assertEqual(1, len(hits(scan_files({"src/key.ts": real_pem}), "PSC-AUTHN-005")))

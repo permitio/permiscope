@@ -380,3 +380,14 @@ class TestRunnerConfigs(unittest.TestCase):
         for path in ("next.config.ts", "src/config.ts", "src/playwright-config.ts", "tailwind.config.js"):
             with self.subTest(path):
                 self.assertFalse(is_test_path(path))
+
+    def test_nonproduction_paths_cover_evals_mocks_and_env_templates(self):
+        from permiscope.files import nonproduction_dir
+        for path in ("tools/evals/manifest.py", "evaluation/servers/grep_server.py", "frontend/mock-backend.js",
+                     "testproj/users/views.py", "test_data/config.yaml", "dev-scripts/postman.json",
+                     ".env.example", ".env-example"):
+            with self.subTest(path):
+                self.assertIsNotNone(nonproduction_dir(path))
+        for path in ("src/app.ts", ".env", ".env.production", "app/routes/users.py"):
+            with self.subTest(path):
+                self.assertIsNone(nonproduction_dir(path))

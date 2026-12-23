@@ -35,6 +35,19 @@ Scan verdicts change in both directions: tools that were skipped are now assesse
 - PSC-TOKEN-002 cites only server code that names an access token, a session, or a `jti`. Code that may revoke but names none (`revokeAccess(user.id)`, `blacklist.check(raw)`) only keeps PSC-TOKEN-005 quiet, as before. API keys, personal access, reset, invite, and verification tokens, payment, chat, and training sessions, a provider's OAuth tokens, certificates, IP and stop-word lists, shares and roles, `URL.revokeObjectURL(...)`, an ORM's `session.delete(row)`, and front-end code no longer do either. A logout counts as server-side when it revokes, also in SQL (`UPDATE users SET token_version = ...`), but not when it only says so (`res.json({ revoked: true })`)
 - A chat message's `role` compared with `"assistant"`, `"tool"`, or `"function"` is not a role check on the caller, and neither is one compared with `"system"` or `"developer"` on a message (`m.role`, `lastMessage.role`). Only the comparison that was matched is read, and a role on the caller (`user.role`, `session.user.role`) always counts
 
+### Scan fixes from 20,000-repository OSS benchmark
+
+- `PSC-AUTHN-004` skips LLM special tokenizer tokens (`BOS_TOKEN = "<|reserved_0|>"`, `EOS_TOKEN`, etc.), prompt/guardrail constants, and code-generation call expressions (`'Env.schema.secret()'`)
+- `PSC-AUTHN-005` requires actual key body material after `-----BEGIN ... PRIVATE KEY-----` headers (skipping bare header constants, `.replace(...)` strippers, and sanitizer regex literals) and skips obvious synthetic placeholder credentials inside `.env.example` / `.env.sample` / `.env.template` files
+- `PSC-AUTHZ-001` recognizes `verify*Access*` / `check*Access*` / `has*Access*` helpers (e.g., `verifyCurrentUserHasAccessToPost`) and treats caller parameters injected by Next.js server-action auth wrappers (`validatedActionWithUser`, `withAuth`, `withUser`) as caller identity rather than untrusted request input
+- `PSC-AUTHZ-003` excludes admin authentication endpoints (`/admin/login`, `/admin/auth/login`, `/api/auth/admin/sessions`, `/manage/auth/.../callback`) from missing-role alerts
+- `PSC-AUTHZ-004` excludes Pydantic/DTO request validation constructors (`*Request(**body)`, `*Schema(**body)`, `*Payload(**body)`) from ORM persistence mass-assignment alerts
+- `PSC-AUTHZ-006` skips LLM chat-message `role` assignments (`add_chat(..., role=body.role)`), client-side UI code, and local variable reads
+- `PSC-AUTHZ-009` in Python requires an authorization/permission check inside the `try` block and skips non-auth control-flow exceptions (`ValueError`, `FileNotFoundError`, etc.); in JS/TS it ignores Playwright/DOM locator `.evaluate()` calls
+- `PSC-AGENT-001` and `PSC-AGENT-003` avoid substring false positives in tool names (`listDropboxFolders`, `drag_and_drop`, `get_recent_charges`, `execution_summary`, `evaluate_plans`) and ignore string/collection formatting helpers (`truncateText`, `dropna`, `removeprefix`)
+- Non-production path screening (`files.py`) now recognizes `evals/`, `evaluation/`, `testproj/`, `test_data/`, `dev-scripts/`, `tutorials/`, `mock-*.js`, and `.env.example` / `.env-example` files
+- `assess._grep_into` builds `LineIndex` lazily on first match to speed up scans of large repositories
+
 ### Security of the scanner
 
 - A crafted version number or a long run of escapes in a scanned file no longer makes a scan hang
