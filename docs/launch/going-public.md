@@ -17,7 +17,7 @@ Made on 2026-11-18.
 | **Design documents** | Trim `docs/design/design.md` | Its go-to-market sections were removed; the rest is implementation history. |
 | **Site address** | `permiscope.permit.io` | Needs a DNS record at permit.io (section 3). Listings, PyPI, and the manifests link to it, so changing it later means a release and a resubmission everywhere. |
 | **Contribution terms** | Inbound under Apache-2.0 | As `CONTRIBUTING.md` says today; no DCO or CLA. |
-| **Security commitments** | As written in `SECURITY.md` | An acknowledgement within 5 business days, and coordinated disclosure normally within 90 days. |
+| **Security commitments** | As written in `SECURITY.md` | An acknowledgement within 7 days, and coordinated disclosure normally within 90 days. |
 
 ## 2. Tidy the history
 
