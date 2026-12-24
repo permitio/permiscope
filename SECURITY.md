@@ -32,7 +32,7 @@ A useful report says which component is affected, which version or commit, how t
 
 ## What to expect
 
-- We acknowledge reports within 5 business days.
+- We acknowledge reports within 7 days.
 - We confirm or rule out the issue and agree on a disclosure date with you, normally within 90 days of the report.
 - We credit you in the advisory and the release notes, unless you prefer not to be named.
 
