@@ -127,10 +127,13 @@ _TEST_RE = re.compile(
 _NEXT_ROUTE_FILE = re.compile(r"(?:^|/)app/(?:.*/)?route\.[cm]?[jt]sx?$")
 # Code that ships with a repository but does not run in its production deployment.
 _NONPROD_RE = re.compile(
-    r"(?i)(^|/)(examples?|samples?|demos?|fixtures?|__fixtures__|__mocks__|mock\w*|stubs?|seeds?|seeders?|"
-    r"[\w-]*-seeders?|storybook|\.storybook|stories|playground|benchmarks?|testproj(?:ect)?|testapp|test-?utils|"
-    r"test-?helpers|test_?data|evals?|evaluations?|dev-?scripts|tutorials?|docs?|codefixes)/"
+    r"(?i)(^|/)(examples?|example[-_]?project|samples?|sample[-_]?project|demos?|demo[-_]?project|_demo(?:\([^/]*\))?|"
+    r"fixtures?|__fixtures__|__mocks__|mock\w*|stubs?|seeds?|seeders?|[\w-]*-seeders?|storybook|\.storybook|stories|"
+    r"playground|benchmarks?|testproj(?:ect)?|test[-_]?project|testapp|test-?utils|test-?helpers|test_?data|"
+    r"adapter[-_]?tests?|e2e[-_]?compat|sim|challenges|evals?|evaluations?|dev-?scripts|tutorials?|docs?|codefixes|"
+    r"\{\{cookiecutter[^/]*\}\})/"
     r"|\.stories\.[cm]?[jt]sx?$|(^|/)seed[\w.-]*\.(?:[cm]?[jt]s|py)$|(^|/)[\w-]*fixtures?\.(?:[cm]?[jt]s|py|json)$"
+    r"|(^|/)test[-_]?helpers?\.(?:[cm]?[jt]sx?|py)$"
     r"|(^|/)mock[-_][\w.-]+\.(?:[cm]?[jt]sx?|py)$|(^|/)[\w.-]+[-_]mock\.(?:[cm]?[jt]sx?|py)$"
     r"|(^|/)\.env[.-](?:example|sample|template|dist)(?:\.[\w.-]+)?$"
 )

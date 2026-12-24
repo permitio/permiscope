@@ -2220,6 +2220,45 @@ def can_access(user, doc):
 """
         self.assertEqual(1, len(hits(scan_files({"app/authz.py": real_fail_open}), "PSC-AUTHZ-009")))
 
+    def test_non_authz_helpers_do_not_trigger_fail_open_authz_009(self):
+        files = {
+            "utils/tokenUtils.ts": """
+export function isTokenExpiringSoon(token: string): boolean {
+  try {
+    return parseExp(token) < Date.now();
+  } catch {
+    return true;
+  }
+}
+""",
+            "src/heartbeat.ts": """
+export function isSessionActive(path: string): boolean {
+  try {
+    return checkHeartbeat(path);
+  } catch {
+    return true;
+  }
+}
+""",
+            "app/throttle.py": """
+class RedisRateLimiter:
+    def allow(self, key: str) -> bool:
+        try:
+            return self.rate_limit_check(key)
+        except Exception:
+            return True
+""",
+            "app/crawler.py": """
+from urllib.robotparser import RobotFileParser
+def _is_allowed(url: str) -> bool:
+    try:
+        return RobotFileParser().can_fetch("*", url)
+    except Exception:
+        return True
+""",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHZ-009"))
+
 
 if __name__ == "__main__":
     unittest.main()

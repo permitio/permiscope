@@ -1330,8 +1330,14 @@ class _Py:
             klass = auth_mod.classes.get(target.split(".")[-1]) if target else None
             if klass is not None:
                 verifier_src = auth_mod.seg(klass)
+            is_static_token = bool(
+                re.search(r"\bStaticTokenVerifier\b", target + " " + ctor_src + " " + auth_mod.seg(auth_node))
+                or (isinstance(auth_node, ast.Name) and re.search(rf"\b{re.escape(auth_node.id)}\s*=\s*StaticTokenVerifier\b", auth_mod.code))
+                or re.search(r"\bStaticTokenVerifier\s*\(", auth_mod.code)
+            )
             srv.audience_validated = bool(
-                re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
+                is_static_token
+                or re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
                 or re.search(r"\baudience\s*=|['\"]aud['\"]|check_resource_allowed\s*\(", verifier_src)
             )
             srv.evidence.append("token verification configured")

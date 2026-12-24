@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import base64
+import json
 import re
 from bisect import bisect_left
 from collections import Counter
@@ -452,7 +454,20 @@ def _js_browser_ui_decode(f: Any) -> bool:
         return True
     if "/api/" in f.path or _JS_SERVER_IMPORT.search(f.code[:1500]):
         return False
+    if re.search(r"\b(?:localStorage|sessionStorage)\b", f.code):
+        return True
     return bool(_JS_CLIENT_UI_PATH.search(f.path))
+
+
+_PY_UNVERIFIED_HELPER_NAME = re.compile(r"(?i)^_?(?:get|log|debug|inspect)_unverified_(?:claims|header|payload|token)")
+
+
+def _py_explicit_unverified_helper(mod: Any, call: ast.Call) -> bool:
+    """Explicitly named auth-library unverified-claim inspector or verification-failure logger."""
+    fn = py_function_at(mod, call.lineno)
+    if fn is None:
+        return False
+    return bool(_PY_UNVERIFIED_HELPER_NAME.match(fn.name))
 
 
 def _py_format_check_only(mod: Any, call: ast.Call) -> bool:
@@ -503,7 +518,11 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
 
     for f in js_files(ctx):
         decodes = list(_js_decodes(f)) if imports(f, "jsonwebtoken", "jose") else []
-        for offset, close, args in decodes + list(_js_decode_library(f)):
+        all_decodes = decodes + list(_js_decode_library(f))
+        if not all_decodes:
+            continue
+        browser_ui = _js_browser_ui_decode(f)
+        for offset, close, args in all_decodes:
             if (_js_reads_header_only(f, offset, close)
                     or _js_verifies_elsewhere(f, offset, args[0] if args else "")
                     or _js_key_lookup_helper(f, offset, close)):
@@ -513,7 +532,7 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             if times or _js_only_routes(f, offset, close):
                 yield peek(f.path, line, times)
                 continue
-            if _js_browser_ui_decode(f):
+            if browser_ui:
                 yield ctx.finding(
                     M001, f.path, line,
                     "JWT is decoded without signature verification in client-side code; safe for UI display only if the backend verifies every request.",
@@ -541,7 +560,8 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
         else:
             continue
         if (_py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node)
-                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)):
+                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)
+                or _py_explicit_unverified_helper(mod, node)):
             continue
         times = _py_only_times(mod, node)
         if times or _py_only_routes(mod, node):
@@ -803,9 +823,26 @@ def _secret_strength(name: str) -> Optional[str]:
     return None
 
 
+def _is_supabase_anon_jwt(value: str) -> bool:
+    """Supabase intentionally publishes its client-side `role: "anon"` JWT in browser code."""
+    if not value.startswith("eyJ") or value.count(".") != 2:
+        return False
+    try:
+        payload_b64 = value.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        return isinstance(payload, dict) and payload.get("role") == "anon" and (
+            payload.get("iss") == "supabase" or "ref" in payload
+        )
+    except Exception:
+        return False
+
+
 def _secret_value(value: str, strength: str) -> bool:
     v = value.strip()
     if len(v) < 3 or "${" in v or "{{" in v or v.lower() in ("true", "false", "none", "null", "undefined"):
+        return False
+    if _is_supabase_anon_jwt(v):
         return False
     if re.fullmatch(r"[\d.]+", v) or re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", v):
         return False
@@ -995,6 +1032,10 @@ _SKIP_SECRET_LABELS = {"Stripe test key", "JSON Web Token"}
 _PLACEHOLDER = re.compile(r"(?i)example|dummy|fake|sample|placeholder|xxxx|your[_-]")
 _ENV_TEMPLATE_FILE = re.compile(r"(?i)(?:^|/)\.env[.-](?:example|sample|template|dist)(?:\.[\w.-]+)?$")
 _SYNTHETIC_CRED = re.compile(r"(?i)^AKIAIOSFODNN7EXAMPLE$|your[_-]|placeholder|example|dummy|fake|xxxx|00000000|12345678")
+_SYNTHETIC_ANYWHERE = re.compile(
+    r"(?i)sk-(?:ant-|proj-|live-|test-)?(?:your[-_]|placeholder|dummy|fake|example|must[-_]not[-_]echo)"
+    r"|YOUR_[A-Z0-9_]*(?:API_)?KEY"
+)
 _PEM_HEADER_END = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
 _REGEX_LITERAL_LINE = re.compile(r"(?:^|[=:(,\s])/(?:\\.|[^/\n])+/|re\.compile\s*\(|new\s+RegExp\s*\(")
 
@@ -1009,7 +1050,10 @@ def _is_real_private_key(matched: str, line_text: str) -> bool:
 
 
 _PRESIGNED_AWS_URL = re.compile(r"(?i)X-Amz-Credential=|X-Amz-Algorithm=AWS4-HMAC-SHA256")
-_BROWSER_GOOGLE_KEY = re.compile(r"(?i)chromeuxreport\.googleapis\.com|maps\.googleapis\.com|googleMap|firebaseConfig|firebase|\.[jt]sx$|app\.module\.ts$")
+_BROWSER_GOOGLE_KEY = re.compile(
+    r"(?i)chromeuxreport\.googleapis\.com|maps\.googleapis\.com|googleMap|firebaseConfig|firebase|"
+    r"\b(?:EXPO_PUBLIC|NEXT_PUBLIC|VITE|REACT_APP)_[\w]*GOOGLE|\.[jt]sx$|app\.module\.ts$"
+)
 
 
 def _is_synthetic_secret(label: str, matched: str, path: str, line_text: str) -> bool:
@@ -1018,6 +1062,8 @@ def _is_synthetic_secret(label: str, matched: str, path: str, line_text: str) ->
     if _REGEX_LITERAL_LINE.search(line_text) and label != "private key":
         return True
     if label == "AWS access key ID" and _PRESIGNED_AWS_URL.search(line_text):
+        return True
+    if _SYNTHETIC_ANYWHERE.search(matched):
         return True
     if _ENV_TEMPLATE_FILE.search(path) and _SYNTHETIC_CRED.search(matched):
         return True
@@ -1346,7 +1392,9 @@ _HASH_WORD = re.compile(r"(?i)hash|bcrypt|argon|scrypt|pbkdf2|encrypt|digest|der
 _JS_HASH_HOOK = re.compile(r"(?:pre\s*\(\s*['\"]save|(?i:before)(?:Create|Save|Insert|Update)|\bset\s*\(|\$extends|\$use)"
                            r"[\s\S]{0,600}?(?i:bcrypt|argon2|scrypt|hash)")
 _PY_HASH_HOOK = re.compile(r"@password\.setter|@validates\s*\(\s*['\"]password|@hybrid_property\s+def\s+password")
-_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned")
+_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|k_?anonymity|breach_?check|timingSafeEqual|compare_digest|\$apr1\$|htpasswd|apache_?md5")
+_SYMMETRIC_CRYPTO = re.compile(r"(?i)fernet|\baes\b|cipher|decipher|decrypt|encrypt_?file|filecrypto")
+_MODULE_SLOW_KDF = re.compile(r"(?i)\b(?:pbkdf2\w*|scrypt\w*|argon2\w*|bcrypt\w*)\b")
 _PWD = r"(?:password|passwd|pwd)"
 _JS_RECORD_CALL = re.compile(
     r"\bnew\s+(?P<ctor>[A-Z][\w$]*)\s*\(|(?<![\w$.])(?:[A-Z][\w$]*|(?:prisma|db|tx)\s*\.\s*\w+|\w*[rR]epo(?:sitory)?|\w*Model)\s*\.\s*"
@@ -1544,6 +1592,8 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
                 fn = py_function_at(mod, line)
                 if (pattern is _PY_HASHLIB_NEW and m.group(1).lower().startswith(("scrypt", "argon"))) or found_between(
                         _BREACH_CHECK, mod.code, *py_func_span(mod, line)):
+                    continue
+                if found_between(_SYMMETRIC_CRYPTO, mod.code, *py_func_span(mod, line)) and _MODULE_SLOW_KDF.search(mod.code):
                     continue
                 if not _names_password(_PASSWORDISH, m.group(2)) and (fn is None or not _names_password(_HASHES_PASSWORDS, fn.name)):
                     continue
@@ -1750,6 +1800,18 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
             continue
         if ctx.mcp_servers and re.fullmatch(r"/?(?:api/)?(?:mcp|messages|sse)/?", (ep.path or "").lower()):
             continue
+        # Auth provider catch-all mounts (Better-Auth, NextAuth, OAuth authorize), tRPC transport adapters,
+        # logout/signOut actions, and static admin HTML shells do not need a user session guard on the mount itself.
+        ep_path_low = (ep.path or "").lower()
+        ep_handler_low = (ep.handler or "").lower()
+        if re.search(r"/api/auth/(?:\*|:|\[\[?\.\.\.)|/api/trpc/(?:\[|:|\*)|(?:^|/)authorize/?$", ep_path_low):
+            continue
+        if re.search(r"\b(?:sign_?out|log_?out)\b", ep_handler_low) or re.search(r"sign-?out|log-?out", ep_path_low):
+            continue
+        if ep.method == "GET" and "admin" in tags and not ep.data_ops:
+            ep_code = ctx.entrypoint_code(ep)
+            if re.search(r"\b(?:HTMLResponse|FileResponse|sendFile|send_file|render_template)\b", ep_code):
+                continue
         if is_stub_handler(ctx, ep):
             continue
         groups.setdefault((ep.file, ep.line), []).append(ep)

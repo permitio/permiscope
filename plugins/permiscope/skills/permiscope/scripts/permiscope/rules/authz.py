@@ -1206,8 +1206,12 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es|ation)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
+_NON_AUTHZ_FAILOPEN = re.compile(
+    r"(?i)RobotFileParser|can_fetch|robots\.txt|RateLimiter|rate_?limit|throttle|heartbeat|"
+    r"check_environment_permissions|os\.access|\b[WRX]_OK\b"
+)
 _CHECKS = re.compile(r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|jwt|session|token|role|access")
 _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
@@ -1225,6 +1229,8 @@ def _decides(name: str) -> bool:
 
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
     """Offset of the statement in the catch block that lets the request through."""
+    if _NON_AUTHZ_FAILOPEN.search(try_body) or _NON_AUTHZ_FAILOPEN.search(name):
+        return None
     hit = _FAIL_OPEN_JS.search(f.code, *catch)
     if hit is None:
         return None
@@ -1282,6 +1288,8 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                     try_start = node.body[0].lineno - 1
                     try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
                     try_src = "\n".join(py_lines[try_start:try_end])
+                    if _NON_AUTHZ_FAILOPEN.search(fn.name) or _NON_AUTHZ_FAILOPEN.search(try_src):
+                        continue
                     if not (_CHECKS.search(try_src) or PERMISSION_CALL.search(try_src)):
                         continue
                     for stmt in _py_fails_open(fn, node):

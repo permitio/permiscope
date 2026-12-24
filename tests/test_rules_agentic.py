@@ -972,6 +972,29 @@ server.tool("run_shell", async ({ cmd }) => ({ content: [execSync(cmd)] }));
         self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
         self.assertIn("run_shell", found[0].message)
 
+    def test_root_directory_paths_are_not_privileged_credentials_and_static_token_verifier_skips_mcp_003(self):
+        files = {
+            "requirements.txt": "fastmcp\n",
+            "app/server.py": """
+import os
+from fastmcp import FastMCP
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
+
+verifier = StaticTokenVerifier(tokens={"tok": {"client_id": "cli"}})
+mcp = FastMCP("local", auth=verifier)
+
+@mcp.tool()
+def list_videos(name: str) -> str:
+    root = os.environ["ROOT_VIDEO_FOLDER"]
+    proj = os.environ["PROJECT_ROOT"]
+    data = os.environ["DATA_ROOT"]
+    return f"{root}/{proj}/{data}/{name}"
+""",
+        }
+        res = scan_files(files)
+        self.assertEqual([], hits(res, "PSC-AGENT-002"))
+        self.assertEqual([], hits(res, "PSC-MCP-003"))
+
 
 if __name__ == "__main__":
     unittest.main()

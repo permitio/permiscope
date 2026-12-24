@@ -215,7 +215,7 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"|(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*\s*\.\s*truncate\w*"
         r")\s*\("
     ),
-    "payments": re.compile(r"(?i)\b(?:refund|charge|payout|transfer|capture)s?\b\w*\s*[.(]|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),
+    "payments": re.compile(r"(?i)\b(?:refund|charge|payout|capture)s?\b\w*\s*[.(]|\b(?:transfer_?funds|fund_?transfer|money_?transfer|wire_?transfer|bank_?transfer)\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),
     "code-execution": re.compile(
         r"\bchild_process\b|\bexec(?:Sync|File|FileSync)\s*\(|\b(?:child_process|childProcess|cp|shell\w*|ssh\w*|docker\w*|container)\s*\.\s*exec\s*\("
         r"|\bspawn(?:Sync)?\s*\(|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*)\s*\("
@@ -240,7 +240,10 @@ CREDENTIAL_ENV = re.compile(
 )
 CREDENTIAL_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DATABASE_URL|DB_URL|SERVICE_ROLE|ADMIN|ROOT|MASTER|PRIVATE")
 PRIVILEGED_CREDENTIAL = re.compile(
-    r"ADMIN|SERVICE_ROLE|SERVICE_KEY|SERVICE_ACCOUNT|ROOT|MASTER|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
+    r"ADMIN|SERVICE_ROLE|SERVICE_KEY|SERVICE_ACCOUNT|"
+    r"ROOT_(?:PASSWORD|PASSWD|PASS|KEY|SECRET|TOKEN|CREDENTIAL|USER|AUTH)|"
+    r"(?:MYSQL|DB|MONGO|MINIO|POSTGRES|REDIS)_[\w_]*ROOT|"
+    r"MASTER_(?:KEY|SECRET|PASSWORD|TOKEN)|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
     r"SECRET_KEY|PRIVATE_KEY|API_SECRET"
 )
 VALIDATION_CALL = re.compile(
