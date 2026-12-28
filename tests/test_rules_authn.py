@@ -2370,6 +2370,8 @@ def NAME(token: str) -> bool:
                 (".env", "KEY=" + "%0A".join([first, body, last])),
                 (".env", "KEY=" + "%0d%0a".join([first, *fields, body, last])),
                 (".env", "KEY=" + " ".join([first, *fields, body, last])),
+                (".env", "KEY=" + "|".join([first, "q83v" + body[4:].lower(), last])),
+                ("key.js", "const key = '" + "<br>".join([first, "q83v" + body[4:].lower(), last]) + "';"),
                 ("key.yaml", f'key:\n  - "{first}"\n  - "{body}"\n'),
                 ("key.js", f"const body = '{body}';\nconst pem = '{first}' + wrap(body) + '{last}';\n"),
             ):
@@ -2499,12 +2501,16 @@ def NAME(token: str) -> bool:
               await server.connect(t);
               await t.handleRequest(req, res, req.body);
             });
-            app.delete('/mcp', async (req, res) => { await prisma.session.delete({ where: { id: req.headers['mcp-session-id'] } }); res.end(); });
+            app.delete('/mcp', async (req, res) => { await prisma.MODEL.delete({ where: { id: ID } }); res.end(); });
             """
-        for guard, authn, mcp in (("", [], 1), ("requireAuth,", [("high", "high")], 0)):
-            with self.subTest(guard=guard):
+        session, user = ("session", "req.headers['mcp-session-id']"), ("user", "req.body.id")
+        for guard, (model, row), authn, mcp in (
+            ("", session, [], 1), ("", user, [("high", "medium")], 1), ("requireAuth,", session, [("high", "high")], 0),
+        ):
+            with self.subTest(guard=guard, model=model):
+                source = server.replace("GUARD", guard).replace("MODEL", model).replace("ID", row)
                 result = scan_files({"package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
-                                     "src/server.ts": textwrap.dedent(server.replace("GUARD", guard))})
+                                     "src/server.ts": textwrap.dedent(source)})
                 self.assertEqual(authn, [(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")])
                 self.assertEqual(mcp, len(hits(result, "PSC-MCP-001")))
 

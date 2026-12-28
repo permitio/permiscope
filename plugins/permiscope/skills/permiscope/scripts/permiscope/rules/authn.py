@@ -1235,7 +1235,7 @@ _PEM_BREAK = re.compile(r"\\+[nrt]|%0[ADad]|&#(?:10|13|x0?[aAdD]);")
 # `Proc-Type: 4,ENCRYPTED` and its like (RFC 1421) stand between the first line and the key.
 _PEM_FIELD = re.compile(r"Proc-Type:\s*\d\s*,\s*[A-Z-]+|DEK-Info:\s*[\w-]+\s*,\s*[0-9A-Fa-f]+"
                         r"|(?m:^)[\s'\"`+,-]*(?:Comment|Subject|[A-Za-z]+(?:-[A-Za-z0-9]+)+):.*")
-_PEM_FILLER = re.compile(r"(?m:^)[ \t]*(?:[-#*]|//)[ \t]|['\"`\s+,\\]+")
+_PEM_FILLER = re.compile(r"(?m:^)[ \t]*(?:[-#*]|//)[ \t]|<br\s*/?>|['\"`\s+,|\\]+")
 # How the encoded forms of a private key begin: RSA and PKCS#8, EC, Ed25519, encrypted PKCS#8, and OpenSSH.
 _KEY_BODY = re.compile(r"(?<![A-Za-z0-9+/])(?:MII[\w+/]{3}IBA|MI[GH][\w+/]AgE[AB]|MHcCAQEE|MC4CAQAw|MII[\w+/]{5,8}BgkqhkiG9w0BBQ"
                        r"|b3BlbnNzaC1rZXkt)[A-Za-z0-9+/]{24}")
@@ -1999,6 +1999,7 @@ _SIGN_OUT_ACTION = re.compile(r"(?i)(?:handle_?|on_?|do_?)?(?:sign_?out|log_?out
 # Where the caller goes next is all that such a parameter can choose.
 _GOES_TO = re.compile(r"(?i)(?:redirect|return|callback|next)_?(?:to|url|path)?|path(?:name)?|locale")
 _SOMEONES_ID = re.compile(r"(?i)(?:user|member|account|customer|employee)_?(?:id|name|email)\b")
+_MCP_SESSION = re.compile(r"(?i)mcp[-_]?session")
 
 
 def _hands_over_to_library(ctx: ScanContext, ep: Entrypoint) -> bool:
@@ -2028,7 +2029,7 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
     unresolved = sum(e.authn == "unknown" for e in eps)
     first_calls = Counter(_first_call(ctx, e) for e in eps if e.authn == "none")
     transports = [(s.transport_file, s.transport_line) for s in ctx.mcp_servers if s.transport_file and s.transport_line]
-    # An open MCP route is reported by the MCP rules, together with the other methods of its path.
+    # An open MCP route is reported by the MCP rules; the other methods of its path only end or resume a session of the protocol.
     open_mcp_paths = {
         (e.file, (e.path or "").rstrip("/").lower())
         for e in eps
@@ -2043,8 +2044,8 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
             continue
         if any(tf == ep.file and ep.line <= tl <= max(ep.line, ep.end_line) for tf, tl in transports):
             continue
-        ep_path_low = (ep.path or "").lower()
-        if (ep.file, ep_path_low.rstrip("/")) in open_mcp_paths:
+        if (ep.file, (ep.path or "").rstrip("/").lower()) in open_mcp_paths and all(
+                op.op in ("read", "list") or _MCP_SESSION.search(op.text) for op in ep.data_ops):
             continue
         if _hands_over_to_library(ctx, ep) or _signs_caller_out(ctx, ep) or is_stub_handler(ctx, ep) or (
                 "admin" in tags and is_static_page(ctx, ep)):
