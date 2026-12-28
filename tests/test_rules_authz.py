@@ -2383,12 +2383,33 @@ export async function DELETE(req: Request, { params }: { params: { postId: strin
         action = """
 'use server';
 import { db } from '@/db';
+import { validatedActionWithUser } from '../lib/auth';
 export const updateAccount = validatedActionWithUser(schema, async (data, _, user) => {
   await db.update(users).set({ name: data.name }).where(eq(users.id, user.id));
   return { ok: true };
 });
 """
-        self.assertEqual([], hits(scan_files({"app/actions.ts": action}), "PSC-AUTHZ-001"))
+        wrapper = """
+import { auth } from '@/auth';
+export function validatedActionWithUser<S extends z.ZodType<any, any>, T>(schema: S, action: Action<S, T>) {
+  return async (prevState: State, formData: FormData) => {
+    const session = await auth();
+    if (!session) throw new Error('Unauthorized');
+    const result = schema.safeParse(Object.fromEntries(formData));
+    if (!result.success) return { error: result.error.message };
+    return action(result.data, formData, session.user);
+  };
+}
+"""
+        arrow = wrapper.replace("function validatedActionWithUser<", "const validatedActionWithUser = <").replace("Action<S, T>) {", "Action<S, T>) => {")
+        for definition in (wrapper, arrow):
+            files = {"app/actions.ts": action, "lib/auth.ts": definition}
+            self.assertEqual([], self.found(files, "PSC-AUTHZ-001"))
+            files["lib/auth.ts"] = definition.replace("formData, session.user", "formData, formData.get('user')")
+            self.assertEqual([("high", "high")], self.found(files, "PSC-AUTHZ-001"))
+        self.assertEqual([("high", "low")], self.found({"app/actions.ts": action}, "PSC-AUTHZ-001"))
+        logged = action.replace("validatedActionWithUser(schema, ", "withLogging(actionWithUser(").replace("\n});", "\n}));")
+        self.assertEqual([("high", "low")], self.found({"app/actions.ts": logged}, "PSC-AUTHZ-001"))
 
     def test_wrapper_tells_which_parameter_of_a_server_action_is_the_caller(self):
         wrapper = """
@@ -2420,7 +2441,9 @@ export const closeAccount = WRAPPER(async (PARAMS) => {
             ("withAuth", None, None, "reason, user"): ("high", "low"),
             ("withAuth", None, None, "session, user"): ("high", "high"),
             ("actionWithUser", None, None, "ctx, user"): ("high", "medium"),
-            ("actionWithUser", None, None, "reason, user"): None,
+            ("actionWithUser", None, None, "reason, user"): ("high", "low"),
+            ("withUser", None, None, "reason, user"): ("high", "low"),
+            ("withCurrentUser", None, None, "reason, currentUser, user"): ("high", "low"),
             ("actionWithUser", None, None, "{ reason, user }"): ("high", "low"),
         }
         for (name, given, passed, params), expected in cases.items():

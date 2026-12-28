@@ -73,9 +73,10 @@ _REQUIRE = re.compile(
     r"(?:const|let|var)\s+(\{[^{}]*\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)(\s*\.\s*[\w$]+)?"
 )
 _FUNC_DECL = re.compile(
-    r"(?:export\s+(?:default\s+)?)?(?:async\s+)?\bfunction\b\s*(?:\*\s*)?(?:([A-Za-z_$][\w$]*)\s*)?(?:<[^>(]{0,300}>\s*)?\(")
+    r"(?:export\s+(?:default\s+)?)?(?:async\s+)?\bfunction\b\s*(?:\*\s*)?(?:([A-Za-z_$][\w$]*)\s*)?" + _GENERICS + r"\(")
 _ARROW_DECL = re.compile(
-    r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,400}?)?=\s*(?:[\w$.]+\s*\(\s*)?(?:async\s+)?(?:function\s*[\w$]*\s*)?(\(|[A-Za-z_$][\w$]*\s*=>)"
+    r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,400}?)?=\s*(?:[\w$.]+\s*\(\s*)?(?:async\s+)?(?:function\s*[\w$]*\s*)?"
+    + _GENERICS + r"(\(|[A-Za-z_$][\w$]*\s*=>)"
 )
 _EXPORTS_ASSIGN = re.compile(r"(?<![\w$.])(?:module\s*\.\s*)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*")
 _CONST_WRAPPER = re.compile(r"=\s*([\w$.]+)\s*\(\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?$")
@@ -3903,16 +3904,15 @@ def _next_api_page(p: _Project, b: _Builder, path: str, f: JsFile, route_path: s
 
 
 _CALLER_PARAM = re.compile(r"(?i)(?:current_?)?(?:user|session|auth|actor|principal|caller|viewer|identity)")
-_WRAPPER_PASSES_A_USER = re.compile(r"(?i)\w*with_?(?:current_?)?user")
-_WRAPPER_CHECKS_A_USER = re.compile(r"(?i)with_?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user")
+_WRAPPER_CHECKS_A_USER = re.compile(r"(?i)with_?(?:current_?)?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user")
 _CALLBACK_NAME = re.compile(r"(?i)\w*(?:action|handler|callback|function)|fn|func|cb|run|next")
 
 
 def _caller_params(p: _Project, fn: Func, wrappers: Sequence[Mw]) -> Tuple[List[str], List[str]]:
     """The parameters of a wrapped action that hold the caller, and those that may: ``withUser(async (input, user) => ...)``.
 
-    The wrapper's own code tells which arguments come from the session. When that cannot be read, the last parameter is the
-    caller if the wrapper is named for passing a user, and may be the caller if it is named for a check of the user."""
+    The wrapper's own code tells which arguments come from the session. When that cannot be read, the last parameter may be the
+    caller if the wrapper is named for a check of the user: a name alone doesn't show what it passes on."""
     wrapper = wrappers[-1] if wrappers else None
     if wrapper is None:
         return [], []
@@ -3925,9 +3925,6 @@ def _caller_params(p: _Project, fn: Func, wrappers: Sequence[Mw]) -> Tuple[List[
     last = fn.params[-1] if len(fn.params) > 1 else ""
     if not _CALLER_PARAM.fullmatch(last) or any(re.fullmatch(r"(?i)session|ctx|context|auth", x) for x in fn.params[:-1]):
         return [], []
-    if target is None and _WRAPPER_PASSES_A_USER.fullmatch(name):
-        # `({ orgId, user }) => ...` takes one argument, and that may be what the client sent.
-        return ([last], []) if len(fn.param_specs or fn.params) > 1 else ([], [last])
     return [], [last] if _WRAPPER_CHECKS_A_USER.search(name) else []
 
 
