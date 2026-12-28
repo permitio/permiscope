@@ -2200,6 +2200,83 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
             with self.subTest(check):
                 self.assertEqual([] if counts else [("high", "high")], self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
 
+    def test_context_tenant_counts_when_it_is_the_callers(self):
+        context = "export const createContext = async (opts: { headers: Headers }) => {\n  const session = await getServerSession();\n  %s\n};\n"
+        procedure = "export const orgProcedure = protectedProcedure.input(z.object({ orgId: z.string() })).use(async ({ ctx, input, getRawInput, next }) => {\n  %s\n});\n"
+        member = "const member = await ctx.prisma.member.findFirst({ where: { orgId: input.orgId, userId: ctx.session.user.id } });\n  "
+        refuse = "if (!member) throw new TRPCError({ code: 'FORBIDDEN' });\n  "
+        client, unread = [("high", "high")], [("high", "low")]
+        sources = {
+            "the session": (context % "return { session, orgId: session?.user.orgId };", []),
+            "Clerk": (context % "const { userId, orgId } = await auth();\n  return { userId, orgId };", []),
+            "the caller's membership": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: member.orgId } });"), []),
+            "input that the membership allows": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
+            "input": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId } });", client),
+            "input before the session": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId ?? ctx.session.user.orgId } });", client),
+            "raw input": (procedure % "const { orgId } = await getRawInput();\n  return next({ ctx: { ...ctx, orgId } });", client),
+            "input that no membership allows": (procedure % (
+                "const org = await ctx.prisma.org.findFirst({ where: { id: input.orgId } });\n  if (!org) throw new TRPCError({ code: 'NOT_FOUND' });\n  "
+                "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a header": (context % "const orgId = opts.headers.get('x-org-id');\n  return { session, orgId };", client),
+            "a cookie": (context % "return { session, orgId: cookies().get('org')?.value };", client),
+            "a header, assigned": (context % "const ctx = { session };\n  ctx.orgId = opts.headers.get('x-org-id');\n  return ctx;", client),
+            "a header, through another function": (
+                "export const createInnerContext = (opts) => ({ session: opts.session, orgId: opts.orgId });\n"
+                + context % "return createInnerContext({ session, orgId: opts.headers.get('x-org-id') });", client),
+            "nowhere": ("export const db = drizzle();\n", unread),
+            "a function that cannot be read": (context % "return { session, orgId: await currentOrg() };", unread),
+        }
+        router = """
+export const docRouter = createTRPCRouter({
+  remove: orgProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    return ctx.prisma.document.delete({ where: { id: input.id, orgId: ctx.orgId } });
+  }),
+});
+"""
+        for name, (source, expected) in sources.items():
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"src/server/trpc.ts": source, "src/server/routers/doc.ts": router}, "PSC-AUTHZ-001"))
+        both = sources["the session"][0] + sources["input"][0]
+        self.assertEqual(client, self.found({"src/server/trpc.ts": both, "src/server/routers/doc.ts": router}, "PSC-AUTHZ-001"))
+        invoices = router.replace("mutation", "query").replace("document.delete({ where: { id: input.id, orgId", "invoice.findMany({ where: { orgId")
+        for name, expected in {"the session": [], "a header": client, "nowhere": unread}.items():
+            with self.subTest(name, rule="PSC-AUTHZ-002"):
+                self.assertEqual(expected, self.found({"src/server/trpc.ts": sources[name][0], "src/server/routers/doc.ts": invoices}, "PSC-AUTHZ-002"))
+
+    def test_session_that_the_path_names_is_a_record_not_the_caller(self):
+        route = """
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const body = await req.json();
+  const session = await SESSION;
+  if (session.userId !== CALLER) return NextResponse.json({}, { status: 403 });
+  await prisma.chat.delete({ where: { id: params.id } });
+  return NextResponse.json({ ok: true });
+}
+"""
+        python = """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.delete("/chats/{chat_id}")
+async def remove(chat_id: str, body: DeleteBody, request: Request):
+    session = SESSION
+    if session.user_id != CALLER:
+        raise HTTPException(403)
+    db.query(Chat).filter(Chat.id == chat_id).delete()
+    return {"ok": True}
+"""
+        cases = {
+            "a chat session": ("app/api/chats/[id]/route.ts", route, "prisma.chatSession.findUnique({ where: { id: params.id } })", "body.userId", True),
+            "a session that a helper loads": ("app/api/chats/[id]/route.ts", route, "loadChatSession(params.id)", "body.userId", True),
+            "a login": ("app/api/chats/[id]/route.ts", route, "getSession(req)", "(await prisma.chat.findUnique({ where: { id: params.id } })).userId", False),
+            "a chat session in Python": ("app/main.py", python, "db.query(ChatSession).filter(ChatSession.id == chat_id).first()", "body.user_id", True),
+            "a login in Python": ("app/main.py", python, "verify_session(request)", "db.query(Chat).filter(Chat.id == chat_id).first().user_id", False),
+        }
+        for name, (path, source, session, caller, record) in cases.items():
+            result = scan_files({path: source.replace("SESSION", session).replace("CALLER", caller)})
+            with self.subTest(name):
+                self.assertEqual({("high", "medium")} if record else set(), {(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")})
+                self.assertEqual({("high", "high")} if record else set(), {(f.severity, f.confidence) for f in hits(result, "PSC-AUTHZ-001")})
+
     def test_verify_access_to_resource_helper_counts_as_authz(self):
         route = """
 import { db } from "@/db";
@@ -2349,6 +2426,12 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   await db.delete(posts).where(and(eq(posts.id, params.id), eq(posts.orgId, String(session.session.activeOrganizationId))));
   return Response.json({ ok: true });
 }
+""",
+            "src/server/trpc/context.ts": """
+export const createTRPCContext = async (opts: { headers: Headers }) => {
+  const session = await auth.api.getSession({ headers: opts.headers });
+  return { db, session, orgId: session?.session.activeOrganizationId };
+};
 """,
             "src/server/trpc/routers/doc.ts": """
 import { and, eq } from 'drizzle-orm';

@@ -26,14 +26,17 @@ from .signals import (
     ID_NAME,
     OTHER_PURPOSE,
     SENSITIVE_MODEL,
+    REQUEST_SOURCE_JS,
     BodyAnalysis,
     Hit,
     _names_in_pattern,
+    _tokens,
     _value_of,
     analyze_body,
     classify_name,
     classify_names,
     name_words,
+    names_one_of,
     path_tags,
     summarize_authz,
 )
@@ -277,11 +280,10 @@ def _classify_arg_expr(expr: str, body: BodyAnalysis, request_like: Set[str]) ->
     s = expr.strip()
     if not s:
         return ""
-    roots = set(re.findall(r"(?<![\w$.])[A-Za-z_$][\w$]*", s))
     if (IDENTITY_TOKEN.search(s)
             or re.search(r"\b(?:req|request)\s*\.\s*(?:user|auth|session)\b|\b(?:user|session)\b", s)
             or s == "ctx"
-            or (roots & body.identity_names)):
+            or names_one_of(s, body.identity_names)):
         return "identity"
     if re.search(r"\b(?:req|request|params|input|body|query)\b", s) or (set(re.findall(r"[\w$]+", s)) & request_like):
         return "request"
@@ -1311,6 +1313,7 @@ class _Project:
         self._procedures: Dict[Tuple[str, str], Optional[_Procedure]] = {}
         self._verdicts: Dict[Tuple[str, str, int], _Verdict] = {}
         self._refusals: Dict[Tuple[str, int, bool, bool], _Refusal] = {}
+        self._tenants: Optional[Dict[str, str]] = None
         for path in files.paths(JS_LANGS):
             if is_test_path(path) or path.endswith(".d.ts"):
                 continue
@@ -1460,6 +1463,14 @@ class _Project:
         if not strict and not named and len(g.routers) == 1:
             return g.path, next(iter(g.routers))
         return None, None
+
+    # -- the tenant on the request context ----------------------------------
+    def tenants(self, code: str) -> Dict[str, str]:
+        """Who chose each tenant that ``code`` reads from the context: ``caller``, ``client``, or "" when the scan has no source."""
+        read = {m.group(1) for m in _TENANT_KEY.finditer(code)} if re.search(r"\bctx\b", code) else set()
+        if read and self._tenants is None:
+            self._tenants = _context_tenants(self)
+        return {key: (self._tenants or {}).get(key, "") for key in sorted(read)}
 
     # -- middleware classification ----------------------------------------
     def classify_mw(self, f: JsFile, mws: Sequence[Mw]) -> Tuple[str, str, List[str], List[str]]:
@@ -2452,6 +2463,86 @@ def _returns_a_constant(f: JsFile, fn: Func) -> bool:
 _AUDIT_ENTRY = re.compile(r"(?i)(?:^|\.)audit(?:_?(?:logs?|logger|trail|events?))?\.\s*(?:record|log|write|create|add|append|emit|track)\w*$|(?:^|\.)(?:record|log|write|emit)_?audit\w*$")
 
 
+# `ctx.orgId` is what the project puts there: the caller's own tenant, or whatever the client sent.
+_TENANT_KEY = re.compile(r"(?<![\w$])(orgId|tenantId)(?![\w$])")
+_CONTEXT_OBJECT = re.compile(r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\()\s*$")
+_GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
+_ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
+_CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
+_LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
+_ONE_CALL = re.compile(r"\s*(?:await\s+)?[\w$.\s]+\(")
+_TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
+_MAX_TENANT_KEYS = 200
+
+
+def _context_tenants(p: _Project) -> Dict[str, str]:
+    """Who chose the tenant that the project puts on its request context, for each key. A single place that takes it from the
+    client decides, then a single one that could not be read."""
+    found: Dict[str, Set[str]] = {}
+    for f in p.files.values():
+        for m in list(_TENANT_KEY.finditer(f.skel))[:_MAX_TENANT_KEYS]:
+            value = _context_value(f, m)
+            if value and not _NO_VALUE.fullmatch(value) and not _TYPE.fullmatch(value):
+                found.setdefault(m.group(1), set()).add(_who_chose(p, f, value, m.start()))
+    return {key: next(who for who in ("client", "", "caller") if who in chosen) for key, chosen in found.items()}
+
+
+def _context_value(f: JsFile, m: "re.Match[str]") -> str:
+    """What is assigned where a tenant key is a property of the request context; "" when it is something else."""
+    if _ON_CONTEXT.search(f.skel, max(0, m.start() - 20), m.start()):
+        equals = re.compile(r"\s*(?:\?\?)?=(?![=>])\s*").match(f.skel, m.end())
+        return f.code[equals.end(): _value_end(f.skel, equals.end(), len(f.skel))].strip() if equals else ""
+    colon = re.compile(r"\s*:\s*").match(f.skel, m.end())
+    if not re.search(r"[{,]\s*$", f.skel[max(0, m.start() - 200): m.start()]) or not (colon or re.compile(r"\s*[,}]").match(f.skel, m.end())):
+        return ""
+    opened = next(iter(lexer.openers(f.skel, m.start(), 1)), 0)
+    before = f.skel[max(0, opened - 80): opened]
+    if f.skel[opened] != "{" or re.search(r"\b(?:type|interface)\s[^;{}]*$", before) or not (_CONTEXT_OBJECT.search(before) or _GIVEN_BACK.search(before) and any(
+            fn.body_start <= opened < fn.body_end and "context" in fn.name.lower() for fn in f.funcs.values())):
+        return ""
+    return f.code[colon.end(): _value_end(f.skel, colon.end(), len(f.skel))].strip() if colon else m.group(1)
+
+
+def _who_chose(p: _Project, f: JsFile, expr: str, at: int) -> str:
+    """``caller`` when a value comes from the session, or from a record found by it; ``client`` when the request holds it."""
+    floor = min((k for k in lexer.openers(f.skel, at, 20) if f.skel[k] == "{" and re.search(r"(?:=>|\))\s*$", f.skel[max(0, k - 80): k])), default=0)
+    code, skel = f.code[floor:at], f.skel[floor:at]
+
+    def origins(text: str, before: int, depth: int = 0) -> Set[str]:
+        shape = lexer.skeleton_js(text)
+        looked_up = _LOOKS_UP.search(shape)
+        out: Set[str] = set()
+        for pattern in (AUTHN_CALL, IDENTITY_TOKEN):
+            for m in pattern.finditer(text):
+                close = lexer.find_matching(shape, m.end() - 1) if shape[m.end() - 1] == "(" else m.end() - 1
+                out.add("caller")
+                text = text[: m.start()] + " " * (close + 1 - m.start()) + text[close + 1:] if close > 0 else text
+        if _CLIENT_SENT.search(text) or REQUEST_SOURCE_JS.search(text):
+            out.add("client")
+        for name in _tokens(text) if depth < 4 else ():
+            value = _value_of(code, skel, name, before)
+            if value and value != text:
+                out |= origins(value, code.rfind(value, 0, before), depth + 1)
+        if out == {"caller", "client"}:
+            # A record found by the caller's ID is theirs. What another function makes of both isn't known.
+            called = _ONE_CALL.match(shape)
+            return {"caller"} if looked_up else {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
+        return out
+
+    found = origins(expr, len(skel))
+    if "client" in found and _is_checked_for_caller(p, code, expr):
+        return "caller"
+    return next((who for who in ("client", "", "caller") if who in found), "")
+
+
+def _is_checked_for_caller(p: _Project, code: str, expr: str) -> bool:
+    """Whether the code before looks up the caller's membership in the tenant that the client names, and refuses without one."""
+    body = analyze_body(code, "javascript", id_params=[], identity_vars=[], line_offset=0, config=p.config, request_vars=["input"])
+    wanted = re.compile(rf"(?<![\w$.]){re.escape(expr)}(?![\w$])")
+    return body.rejects and any(op.scoped and wanted.search(op.text) for op in body.data_ops) or any(
+        hit.enforced and wanted.search(hit.text) for hit in body.permissions + body.ownership)
+
+
 class _Builder:
     def __init__(self, p: _Project) -> None:
         self.p = p
@@ -2468,10 +2559,21 @@ class _Builder:
         f = self.p.files[fn.file]
         req_vars = list(request_vars)
         code = f.code[fn.body_start: fn.body_end]
-        body = analyze_body(
-            code, "javascript", id_params=id_params, identity_vars=identity_vars, line_offset=f.line(fn.body_start) - 1,
-            config=self.config, request_vars=req_vars, validated_vars=validated_vars, credential_vars=credential_vars,
-        )
+        tenants = self.p.tenants(code)
+        known = [*identity_vars, *(f"ctx.{key}" for key, who in tenants.items() if who == "caller")]
+        assumed = [f"ctx.{key}" for key, who in tenants.items() if not who]
+
+        def analyze(callers: Sequence[str]) -> BodyAnalysis:
+            return analyze_body(
+                code, "javascript", id_params=id_params, identity_vars=callers, line_offset=f.line(fn.body_start) - 1,
+                config=self.config, request_vars=req_vars, validated_vars=validated_vars, credential_vars=credential_vars,
+            )
+
+        body = analyze(known)
+        if assumed and body.data_ops:
+            scoped = {(op.line, op.op, op.text) for op in analyze([*known, *assumed]).data_ops if op.scoped}
+            for op in body.data_ops:
+                op.scope_unread = not op.scoped and (op.line, op.op, op.text) in scoped
         evidence: List[str] = []
         unresolved = False
         followed = 0

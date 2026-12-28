@@ -113,10 +113,10 @@ IDENTITY_TOKEN = re.compile(
     r"state\s*\.\s*(?:user|auth)|locals\s*\.\s*(?:user|auth))\b"
     r"|\bres\s*\.\s*locals\s*\.\s*(?:user|auth|session|principal|membership|member|tenant|org|organization|workspace|"
     r"account|team|actor|viewer)\b"
-    r"|\bsession\s*[?!]?\.\s*(?:user|userId|user_id|session\s*[?!]?\.\s*(?:userId|activeOrganizationId))\b"
+    r"|\bsession\s*[?!]?\.\s*(?:user|session\s*[?!]?\.\s*(?:userId|activeOrganizationId))\b"
     r"|\bsession\s*(?:\[\s*|\.\s*get\s*\(\s*)['\"](?:id|user_?id|account_?id|org_?id|tenant_?id|member_?id)['\"]\s*[\])]"
     r"|\bcurrent_?user\b|\bcurrentUser\b|\bg\s*\.\s*user\b|\bself\s*\.\s*request\s*\.\s*user\b"
-    r"|\bctx\s*\.\s*(?:user|session|auth|userId|orgId|tenantId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
+    r"|\bctx\s*\.\s*(?:user|session|auth|userId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
     r"|\bc\s*\.\s*var\s*\.\s*(?:user|session|auth)\b|\bauthInfo\b|\bget_access_token\s*\(\s*\)|\bauth\s*\(\s*\)"
     r"|\bgetAuth\s*\(\s*(?:req|request)\s*\)|\bwithAuth\s*\("
     r"|\bget_(?:jwt_identity|current_user)\s*\(\s*\)"  # Flask-JWT-Extended; get_jwt() holds every claim, so only these count
@@ -409,10 +409,14 @@ def _has_request(text: str, lang: str, taint: _Taint) -> bool:
 def _has_identity(text: str, taint: _Taint) -> bool:
     if IDENTITY_TOKEN.search(text):
         return True
-    bare = {n for n in taint.identity if "." not in n}
-    if bare and (_tokens(text) & bare):
+    return names_one_of(text, taint.identity)
+
+
+def names_one_of(text: str, names: Set[str]) -> bool:
+    """Whether an expression reads one of ``names``: a variable (`orgId`), or a property of one (`ctx.orgId`)."""
+    if _tokens(text) & names:
         return True
-    for dotted in taint.identity:
+    for dotted in names:
         if "." in dotted:
             obj, prop = dotted.split(".", 1)
             if re.search(rf"(?<![\w$.]){re.escape(obj)}\s*[?!]?\.\s*{re.escape(prop)}\b", text):

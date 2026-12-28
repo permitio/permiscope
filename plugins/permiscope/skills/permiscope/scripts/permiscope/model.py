@@ -86,6 +86,8 @@ class DataOp(_Dict):
     raw_body: bool = False
     guarded: bool = False
     unguarded_mutation: bool = False
+    # Filtered by a tenant on the request context that nothing in the scan puts there.
+    scope_unread: bool = False
     # Set when the operation sits in a helper the handler calls, in another file than the entrypoint.
     file: Optional[str] = None
 
