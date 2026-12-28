@@ -556,7 +556,7 @@ def _py_only_describes(mod: Any, fn: ast.AST, call: ast.Call) -> bool:
             up = body.parents.get(up)
         if isinstance(up, ast.Assign) and all(isinstance(t, ast.Name) for t in up.targets):
             names = {t.id for t in up.targets if isinstance(t, ast.Name)} - followed
-            followed |= names
+            followed.update(names)
             pending.extend(use for name in names for use in body.uses.get(name, ()))
         elif not (isinstance(up, ast.If) and all(harmless(step) for step in [*up.body, *up.orelse])
                   or isinstance(up, ast.IfExp) and word(up.body) and word(up.orelse)
