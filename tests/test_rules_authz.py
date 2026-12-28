@@ -2531,6 +2531,27 @@ async def create(request: Request):
             ("logout", "delete", "/admin/logout", "req.session.destroy();", []),
             ("callback", "get", "/admin/sso/callback", "await sso.finish(req.query.code);", []),
             ("login with all that was sent", "post", "/admin/login", "await auth.login(req.body);", []),
+            ("login by a code", "post", "/admin/login",
+             "const { email, otp, rememberMe = false, redirectTo } = schema.parse(req.body);\n  await auth.login(email, otp, rememberMe, redirectTo);", []),
+            ("login that answers", "post", "/admin/login", "const found = await auth.login(req.body);\n  audit(found.plan);", []),
+            ("callback with a state", "get", "/admin/sso/callback",
+             "const { code, state } = req.query;\n  await sso.finish(code, state);\n  res.redirect(req.query.returnTo);", []),
+            ("callback that reads an answer", "get", "/admin/sso/callback",
+             "const answer = await fetch(tokenUrl(req.query.code));\n  const body = await answer.json();\n  await link(body.user.email);", []),
+            ("logout of the caller's own ID", "post", "/admin/logout", "const userId = req.user.id;\n  await sessionService.end(userId);", []),
+            ("logout with a token", "post", "/admin/logout", "const { refreshToken } = schema.parse(req.body);\n  await tokens.revoke(refreshToken);", []),
+            # Something else than a credential or a place to go next.
+            ("login as a subject", "post", "/admin/login", "const { subject } = req.body;\n  await tokens.mint(subject);", [("high", "low")]),
+            ("login as a renamed subject", "post", "/admin/login", "const { subject: code } = req.body;\n  await tokens.mint(code);", [("high", "low")]),
+            ("login as a subject with a password", "post", "/admin/login", "await tokens.mint(req.body.password, req.body?.['subject']);", [("high", "low")]),
+            ("login as a parsed subject", "post", "/admin/login", "const found = schema.safeParse(req.body);\n  await tokens.mint(found.data.subject);",
+             [("high", "low")]),
+            ("login as a header says", "post", "/admin/login", "await tokens.mint(req.headers['x-subject']);", [("high", "low")]),
+            ("a session for a target", "post", "/admin/sessions", "await tokens.mint(req.body.target);", [("high", "low")]),
+            ("a session for all that was sent", "post", "/admin/sessions", "const wanted = req.body;\n  await tokens.mint(wanted);", [("high", "high")]),
+            ("callback for a plugin", "get", "/admin/plugins/callback", "await plugins.enable(req.query.plugin);", [("high", "low")]),
+            ("logout of a session", "post", "/admin/logout", "await sessionService.end(req.body.sessionId);", [("high", "low")]),
+            ("logout that ends all", "delete", "/admin/logout", "await sessionService.revokeAll();", [("high", "low")]),
             ("a session for a user", "post", "/admin/sessions", "await impersonation.start(req.body.userId);", [("high", "high")]),
             ("login by an address alone", "post", "/admin/login", "await tokens.issueFor(req.body.email);", [("high", "high")]),
             ("login as somebody", "post", "/admin/impersonate/login", "await tokens.issueFor(req.body.target);", [("high", "high")]),
@@ -2549,6 +2570,35 @@ async def create(request: Request):
                 route = (f"const app = require('express')();\napp.{method}('{path}', requireAuth, async (req, res) => {{\n"
                          f"  {code}\n  res.json({{ ok: true }});\n}});\n")
                 self.assertEqual(expected, self.found({"app.js": route}, "PSC-AUTHZ-003"))
+
+    def test_the_handler_of_an_admin_login_is_read_where_it_stands(self):
+        head = "const app = require('express')();\nconst login = require('./login');\n"
+        route = head + "app.post('/admin/login', requireAuth, login.start);\n"
+        handler = "exports.start = async (req, res) => {\n  res.json(await tokens.start(FIELDS));\n};\n"
+        instance = route.replace("const login", "const { AuthController }").replace("app.post", "const auth = new AuthController();\napp.post").replace(
+            "login.start", "auth.start")
+        methods = "class AuthController {\n  async start(req, res) {\n    res.json(await tokens.start(FIELDS));\n  }\n}\nmodule.exports = { AuthController };\n"
+        fastapi = ("from fastapi import FastAPI, Depends\napp = FastAPI()\n@app.post('/admin/login')\n"
+                   "def start(PARAMS, user=Depends(get_current_user)):\n    CODE\n")
+        django = {"app/urls.py": "from django.urls import path\nfrom app import views\nurlpatterns = [path('admin/login', views.start)]\n"}
+        view = "@login_required\ndef start(request):\n    form = LoginForm(request.POST)\n    return JsonResponse(tokens.start(FIELDS))\n"
+        low, high = [("high", "low")], [("high", "high")]
+        for files, expected in (
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.email, req.body.password")}, []),
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.subject")}, low),
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.userId")}, high),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.email, req.body.password")}, []),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.subject")}, low),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.email, req.body.password") + methods.replace("AuthC", "C")}, low),  # which one runs?
+            ({"app/main.py": fastapi.replace("PARAMS", "email: str, password: str").replace("CODE", "return tokens.start(email, password)")}, []),
+            ({"app/main.py": fastapi.replace("PARAMS", "request: Request, wanted: Login").replace("CODE", "return tokens.start(wanted.email, wanted.password)")}, []),
+            ({"app/main.py": fastapi.replace("PARAMS", "subject: str").replace("CODE", "return tokens.start(subject)")}, low),
+            ({"app/main.py": fastapi.replace("PARAMS", "wanted: Login").replace("CODE", "return tokens.start(wanted.subject)")}, low),
+            ({**django, "app/views.py": view.replace("FIELDS", "form.cleaned_data['username'], form.cleaned_data['password']")}, []),
+            ({**django, "app/views.py": view.replace("FIELDS", "request.POST.get('subject')")}, low),
+        ):
+            with self.subTest(files=files):
+                self.assertEqual(expected, self.found(files, "PSC-AUTHZ-003"))
 
     def test_chat_message_role_is_not_user_privilege_assignment(self):
         python = "def handle(body, data, payload, msg):\n    CALL\n"

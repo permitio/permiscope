@@ -7,7 +7,7 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .. import lexer
 from ..extract_py import _call_name
@@ -366,20 +366,130 @@ _ROLE_ASSIGN = re.compile(r"\.\s*(?:role|roles|is_admin|isAdmin|is_superuser|is_
 _SIGNS_CALLER_IN_OR_OUT = re.compile(
     r"(?i)^(?!.*/(?:users|members|accounts|customers|all|impersonat\w*)/)(?:(?!PUT|PATCH|DELETE)\w+ [^:{<\[(*]*/(?:log-?in|sign-?in|callback)|"
     r"(?!PUT|PATCH)\w+ [^:{<\[(*]*/(?:log-?out|sign-?out)|POST [^:{<\[(*]*/sessions?)/?$")
-# A handler that names a person without a password, or hands on all that it was sent, may work on somebody else.
-_NAMES_SOMEONE = re.compile(
-    r"(?i)(?:(?<![\w$.])|\b(?:body|query|params|form|json|input|data|payload)\s*\??\.\s*)"
-    r"(?:(?:user|member|account|customer|employee|target)_?(?:id|name)|e_?mail)\b(?!\s*=(?!=))|every_?(?:body|one)|all_?(?:users|sessions)")
-_HANDS_ON_BODY = re.compile(r"(?i)[(,]\s*(?:await\s+)?(?:req|request)\s*\.\s*(?:body|json(?:\s*\(\s*\))?)\s*[,)]")
-_PASSWORD = re.compile(r"(?i)password|passcode|passwd")
+# All that a handler is sent: `req.body`, `(await request.json())`, `c.req.valid("json")`, `request.form`.
+_SENT = (r"(?:(?<![\w$.])(?:(?:c\s*\.\s*)?req|request|ctx(?:\s*\.\s*request)?|event)\s*[?!]?\s*\.\s*(?:nextUrl\s*\.\s*)?"
+         r"(?:body|query\w*|params?|json|get_json|form(?:Data)?|args|values|data|payload|headers?|get|GET|POST|valid|parseBody|searchParams)\b"
+         r"|(?<![\w$.])(?:searchParams|readBody\s*\(\s*\w+\s*\)|getQuery\s*\(\s*\w+\s*\)))(?:\s*\(\s*(?:['\"](?:json|form|query)['\"]|\w+\s*=\s*\w+)?\s*\))?")
+# What only checks or converts it, before it gets a name: `schema.parse(await req.json())`, `LoginForm(request.POST)`.
+_CONVERTED = (r"\s*(?:(?:await\b|new\b)\s*)?(?:(?:[\w$.]{0,80}(?:[pP]arse|[vV]alidate|fromEntries|cast|load|dict)\w{0,20}|[A-Z]\w{0,80})?\s?\(\s*"
+              r"(?:\*\*\s*)?(?:await\b\s*)?){0,3}")
+_NAMED = re.compile(r"(?m)(?:\b(?:const|let|var)\s+|^[ \t]*)(\{[^;()]{0,400}?\}|[\w$]+)[ \t]*(?::[^=\n]{1,80})?=(?![=>])")
+_SENT_PATTERN = re.compile(r"\b(?:body|query|params)\s*:\s*(\{[^{}]*\})[^{}]*\}\s*(?:=\s*(?:req|request|ctx)\b|(?:,[^()]{0,200})?\)[^=;{}]{0,80}=>)")
+_NEST_FIELD = re.compile(r"@(?:Body|Query)\(\s*['\"](\w+)['\"]")
+_NEST_BODY = re.compile(r"@(?:Body|Query)\([^()'\"]*\)\s*(\w+)")
+_PATTERN_KEY = re.compile(r"(?<=[{,\s])(\.\.\.)?['\"]?([\w$-]+)['\"]?\s*(?::\s*([\w$]+)\s*)?(?:=[^,{}]*)?(?=[,:=}])")
+# Where a validated body, query, or form is kept: `parsed.data`, `form.cleaned_data`.
+_PART = r"(?:data|value|output|body|query|params|cleaned_data|validated_data)"
+_HOLDER = rf"(?:{_SENT}|(?<![\w$.])([A-Za-z_$][\w$]*)\b)(?:\s*[?!]?\s*\.\s*{_PART}\b(?!\s*\())?"
+_SENT_VALUE = re.compile(_CONVERTED + _HOLDER + r"(?!\s*\()[ \t)]*(?=$|[\n;,]|\|\||\?\?|\bas\b|\bor\b)")
+_SENT_FIELD = re.compile(
+    _HOLDER + r"\s*\)?\s*(?:(?:[?!]?\s*\.\s*(?:get\w*|pop)\s*\(|(?:\?\.\s*)?\[|\()\s*['\"]([\w-]+)['\"]|[?!]?\s*\.\s*([A-Za-z_$][\w$]*)\b(?!\s*\())")
+_HANDED_ON = re.compile(r"[(,]\s*(?:await\s+)?(?:(?:req|request)\s*\.\s*(?:body|json(?:\s*\(\s*\))?)|([A-Za-z_$][\w$]*))(?=\s*[,)])")
+_NOT_SENT = re.compile(r"\b(?:Depends|Security|Request|Response|BackgroundTasks|Session|AsyncSession|Cookie)\b")
+_ONE_VALUE = re.compile(r"(?:Optional\[)?(?:str|int|float|bool|EmailStr|SecretStr|UUID)\b")
+# The fields of a sign-in: what proves who signs in, whom it is about, and the rest, such as where to go next.
+_PROOF = re.compile(r"(?i)(?!csrf|xsrf|device|push|fcm)\w*(?:pass(?:word|wd|code|phrase)|pwd|otp|token|secret|credentials?|assertion|samlresponse)|pass|pin|ticket|"
+                    r"(?:auth\w*|login|verif\w*|mfa|sms|e?mail|one_?time|security|recovery|backup|access)?_?code")
+_PERSON = re.compile(r"(?i)e_?mail(?:_?address)?|login|identifier|(?:user|member|account|customer|employee)(?:_?(?:id|name))?|name|phone(?:_?number)?|mobile|"
+                     r"(?:org|organization|tenant|workspace|company|domain|realm)(?:_?(?:id|name|slug))?")
+_BESIDE = re.compile(
+    r"(?i)[\w-]*(?:redirect|return|callback|next|captcha|csrf|xsrf|remember|error|device)[\w-]*|url|path(?:name)?|from|to|locale|lang(?:uage)?|time_?zone|"
+    r"(?:relay_?|session_?)?state|nonce|scope|iss|code_?(?:challenge|verifier)\w*|keep_?\w*|trust_?\w*|provider|client_?id|grant_?type|response_?type|"
+    r"method|submit|success|ok|length|x-forwarded-\w+|x-real-ip|x-request-id|user-agent|accept[\w-]*|content-type|origin|referer|host|cookie|authorization")
+_EVERYONE = re.compile(r"(?i)every_?(?:body|one)|all_?(?:users|sessions)")
+_ALL_OF_THEM = re.compile(r"(?i)\w_?all\s*\(\s*\)")
 
 
-def _signs_caller_in_or_out(ctx: ScanContext, ep: Entrypoint) -> bool:
+def _py_handler(ctx: ScanContext, ep: Entrypoint) -> Optional[Any]:
+    mod, name = ctx.py_modules.get(ep.file), (ep.handler or "").rpartition(".")[2]
+    functions = (py_function_at(mod, line) for line in range(ep.line, ep.end_line + 1)) if mod is not None else ()
+    return next((fn for fn in functions if fn is not None and fn.name == name), None)
+
+
+def _js_functions(ctx: ScanContext, paths: Iterable[Optional[str]], name: str) -> Dict[Tuple[str, int], str]:
+    """(file, line) -> code of the functions and methods called ``name`` in some files."""
+    files = (ctx.js_files.get(path or "") for path in paths)
+    return {(fn.file, fn.line): f.code[fn.start: fn.body_end] for f in files if f is not None
+            for key, fn in f.funcs.items() if key.rpartition(".")[2] == name}
+
+
+def _handler_code(ctx: ScanContext, ep: Entrypoint) -> Optional[str]:
+    """The code of a route with that of its handler, or None when the handler stands elsewhere and is not found."""
+    code, name = ctx.entrypoint_code(ep), (ep.handler or "").rpartition(".")[2]
+    f = ctx.js_files.get(ep.file)
+    if f is None:
+        return code if _py_handler(ctx, ep) is not None else None
+    found = _js_functions(ctx, [ep.file], name)
+    if not name or any(ep.line <= line <= ep.end_line for _, line in found):
+        return code
+    holder, _, method = (ep.handler or "").partition(".")
+    target, exported = f.imports.get(holder, (None, name))
+    # `auth.start` of `const auth = new AuthController()` is a method in one of the imported files.
+    paths = [target] if target or not method else [path for path, _ in f.imports.values()]
+    found = found or _js_functions(ctx, paths, name if method else exported)
+    return "\n".join([code, *found.values()]) if len(found) == 1 else None
+
+
+def _py_sent_params(fn: Any) -> Tuple[Set[str], Set[str]]:
+    """The parameters of a FastAPI handler that hold one field of the request, and those that hold a model of it."""
+    args = fn.args
+    given = [*args.posonlyargs, *args.args]
+    defaults = dict(zip((a.arg for a in reversed(given)), reversed(args.defaults)))
+    defaults.update((a.arg, value) for a, value in zip(args.kwonlyargs, args.kw_defaults) if value is not None)
+    fields: Set[str] = set()
+    models: Set[str] = set()
+    for arg in [*given, *args.kwonlyargs]:
+        kind = ast.unparse(arg.annotation) if arg.annotation is not None else ""
+        if kind and not _NOT_SENT.search(kind + " " + (ast.unparse(defaults[arg.arg]) if arg.arg in defaults else "")):
+            (fields if _ONE_VALUE.match(kind) else models).add(arg.arg)
+    return fields, models
+
+
+def _what_it_is_sent(code: str, fields: Set[str], models: Set[str]) -> Tuple[Set[str], bool]:
+    """The fields of the request that a handler reads, and whether it hands on the body as a whole."""
+    code = re.sub(r"\s+", lambda m: "\n" if "\n" in m.group() else " ", code)
+    named = list(_NAMED.finditer(code))
+    # Variables that hold a whole body, query, or form. `({ body }, res) =>` and `form = LoginForm()` don't say where they come from.
+    held = {"body", "form"} - {m.group(1) for m in named if m.group(1) != "form"}
+    held.update(models, _NEST_BODY.findall(code))
+    fields = fields | set(_NEST_FIELD.findall(code))
+    patterns, plain = _SENT_PATTERN.findall(code), code
+    for _ in range(3):  # `raw = await req.json()`, `parsed = schema.parse(raw)`, `const { email } = parsed.data`
+        known = len(held)
+        for m in named:
+            value = _SENT_VALUE.match(code, m.end())
+            if value and (value.group(1) is None or value.group(1) in held):
+                (patterns.append if m.group(1).startswith("{") else held.add)(m.group(1))
+                plain = plain[:m.start()] + " " * (value.end() - m.start()) + plain[value.end():]
+        for spread, key, local in (found for pattern in patterns for found in _PATTERN_KEY.findall(pattern)):
+            if spread or re.fullmatch(_PART, key):
+                held.add(local or key)
+            else:
+                fields.add(key)
+        if len(held) == known:
+            break
+    fields |= {a or b for holder, a, b in _SENT_FIELD.findall(plain) if not holder or holder in held}
+    return fields, any(not holder or holder in held for holder in _HANDED_ON.findall(plain))
+
+
+def _signs_caller_in_or_out(ctx: ScanContext, ep: Entrypoint) -> str:
+    """Whether a route only signs the one who calls it in or out: "sure", "maybe", or "" when it is about somebody else.
+
+    "maybe" is for a handler that is not found, and for one that takes more from the request than what proves who signs in and
+    where to go next, as in ``const { subject } = req.body; tokens.mint(subject)``."""
     if ep.data_ops or not _SIGNS_CALLER_IN_OR_OUT.match(f"{ep.method} {ep.path}"):
-        return False
-    code = ctx.entrypoint_code(ep)
-    handed_on = _HANDS_ON_BODY.search(code) and not re.search(r"(?i)in/?$", ep.path)  # `login(req.body)` takes a name and a password
-    return _PASSWORD.search(code) is not None or not (handed_on or _NAMES_SOMEONE.search(code))
+        return ""
+    code = _handler_code(ctx, ep)
+    if code is None:
+        return "maybe"
+    fn = _py_handler(ctx, ep)
+    fields, handed_on = _what_it_is_sent(code, *(_py_sent_params(fn) if fn is not None else (set(), set())))
+    proven = any(map(_PROOF.fullmatch, fields))
+    if _EVERYONE.search(code) or (any(map(_PERSON.fullmatch, fields)) and not proven) or (
+            handed_on and not proven and not re.search(r"(?i)in/?$", ep.path)):  # `login(req.body)` takes a name and a password
+        return ""
+    others = [x for x in fields if not any(p.fullmatch(x) for p in (_PROOF, _PERSON, _BESIDE))]
+    return "maybe" if others or _ALL_OF_THEM.search(code) else "sure"
 
 
 def _written_text(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> str:
@@ -398,8 +508,9 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
             continue
         # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role,
         # and one that signs an administrator in or out has no role to ask for yet.
-        admin = ("admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
-                 and not _signs_caller_in_or_out(ctx, ep))
+        admin = "admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+        signs_in = _signs_caller_in_or_out(ctx, ep) if admin else ""
+        admin = admin and signs_in != "sure"
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):
@@ -410,7 +521,8 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
         else:
             message = (f"`{ep.id}` is an admin operation but only requires a signed-in user; no role or permission check "
                        "runs, so any user can call it.")
-        yield ctx.finding(M003, ep.file, ep.line, message, confidence="high" if admin else "medium",
+        yield ctx.finding(M003, ep.file, ep.line, message,
+                          confidence="medium" if not admin else "low" if signs_in and not writes_role else "high",
                           evidence=ep.authn_evidence[:2], entrypoint=ep.id)
 
 
