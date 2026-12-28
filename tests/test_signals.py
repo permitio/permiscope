@@ -178,6 +178,7 @@ class ScopeComesFromTheFilter(unittest.TestCase):
         "db.query('UPDATE orders SET x = ? WHERE id = ? AND user_id = ?', [1, req.params.id, req.user.id]);",
         "db.query(`SELECT * FROM orders WHERE id = ${req.params.id} AND user_id = ${req.user.id}`);",
         "db.update(orders).set({ x: 1 }).where(and(eq(orders.id, req.params.id), eq(orders.userId, req.user.id)));",
+        "db.delete(orders).where(and(\n  eq(orders.id, Number((await params).id)),\n  eq(\n    orders.userId,\n    String(String(req.user.id)),\n  ),\n));",
         "Order.update({ x: 1 }, { where: { id: req.params.id, userId: req.user.id } });",
     )
     PY_UNSCOPED = (
@@ -220,7 +221,12 @@ class DataAccessForms(unittest.TestCase):
         "sql": ["pool.query('SELECT * FROM orders WHERE id = $1', [req.params.id])", "pool.query(`SELECT * FROM orders WHERE id = ${req.params.id}`)"],
         "model": ["Order.findById(req.params.id)"], "repo": ["orderRepository.findOneBy({ id: req.params.id })"],
         "drizzle-query": ["db.query.orders.findFirst({ where: eq(orders.id, req.params.id) })"],
-        "drizzle": ["db.select().from(orders).where(eq(orders.id, req.params.id))"], "supabase": ["supabase.from('orders').select().eq('id', req.params.id).single()"],
+        "drizzle": ["db.select().from(orders).where(eq(orders.id, req.params.id))", "db.delete(orders).where(\n  eq(\n    orders.id,\n    req.params.id,\n  ),\n)",
+                    "db.delete(orders).where(eq(orders.id, Number((await params).id)))", "db.delete(orders).where(eq(orders.id, parseInt(c.req.param('id'), 10)))",
+                    "db.delete(orders).where(eq(orders.id, Number(req.nextUrl.searchParams.get('id'))))", "db.delete(orders).where(eq(orders.id, `o_${req.params.id}`))",
+                    "db.delete(orders).where(inArray(orders.id, [String(Number(req.params.id))]))", "db.delete(orders).where(eq(orders.id, toId({ raw: req.params.id })))",
+                    "db.delete(orders).where(and(\n  isNull(orders.deletedAt),\n  eq(orders.id, Number(String(req.params.id).trim())),\n))"],
+        "supabase": ["supabase.from('orders').select().eq('id', req.params.id).single()"],
     }
     PY = {
         "mongo": ['db["orders"].find_one({"_id": ObjectId(oid)})', 'db.orders.find_one({"_id": ObjectId(oid)})', 'mongo.db.orders.delete_one({"_id": ObjectId(oid)})'],

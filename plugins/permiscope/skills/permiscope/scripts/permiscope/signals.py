@@ -936,9 +936,9 @@ _SLOT_PATTERNS = [
     re.compile(r"(?<![\w$.])['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:\s*([^,{}\n)\s][^,{}\n)]*)"),  # key: value
     re.compile(r"(?<![\w$.=!<>])([A-Za-z_][\w]*)\s*=(?!=)\s*([^,)\n]+)"),  # Python kwarg
     re.compile(r"\.\s*([A-Za-z_][\w]*)\s*(?:===?|!=|is)\s*([^,)\n&|]+)"),  # SQLAlchemy / generic compare
-    re.compile(r"\b(?:eq|ne|inArray)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^()\n]+(?:\([^()\n]*\)[^()\n]*)?)\)"),  # drizzle eq/inArray(col, v)
     re.compile(r"\.\s*(?:eq|match|(?:and|or)?[wW]here|filter)\s*\(\s*['\"](?:\w+\.)?(\w+)['\"]\s*,\s*(?:['\"]=+['\"]\s*,\s*)?([^)]+)\)"),  # .eq('id', v)
 ]
+_DRIZZLE_FILTER = re.compile(r"\b(?:eq|ne|inArray)\s*(\()\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,")  # eq(table.column, value)
 _SHORTHAND = re.compile(r"[{,]\s*([A-Za-z_$][\w$]*)\s*(?=[,}])")
 
 
@@ -947,6 +947,12 @@ def _slots(text: str) -> List[Tuple[str, str]]:
     for pat in _SLOT_PATTERNS:
         for m in pat.finditer(text):
             out.append((m.group(1), m.group(2)))
+    drizzle = list(_DRIZZLE_FILTER.finditer(text))
+    skel = lexer.skeleton_js(text) if drizzle else ""
+    for m in drizzle:
+        close = lexer.find_matching(skel, m.start(1))
+        if close > m.end():
+            out.append((m.group(2), text[m.end():close].strip()))
     for m in _SHORTHAND.finditer(text):
         out.append((m.group(1), m.group(1)))
     return out
