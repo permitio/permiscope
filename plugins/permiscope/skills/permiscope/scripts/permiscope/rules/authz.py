@@ -684,10 +684,12 @@ def _body_parsed(ctx: ScanContext, ep: Optional[Entrypoint], path: str, line: in
 
 @rule(M004)
 def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
-    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str) -> Iterator[Finding]:
+    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str, unsaved: bool = False) -> Iterator[Finding]:
         parsed = _body_parsed(ctx, ep, path, line)
         if parsed == "yes":
             return
+        assumed = (["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else []) + (
+            [f"Assumes that `{model}` is stored: its class is not in the scan, and nothing here saves it."] if unsaved else [])
         fields = _privileged_fields(ctx.code(ep.file if ep else path))
         privileged = bool(_PRIV_MODEL.search(model) or _PRIV_MODEL.search(where) or fields)
         extra = f" (this code base has fields such as {', '.join(f'`{x}`' for x in fields)})" if fields else ""
@@ -696,9 +698,8 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             M004, path, line,
             f"{who} the raw request body into `{model or 'the record'}`, so callers can set any column, "
             f"including ownership, tenant, and privilege fields{extra}.",
-            confidence="low" if parsed else "high", severity=None if privileged else "medium", evidence=[evidence],
-            entrypoint=ep.id if ep else None,
-            assumptions=["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else (),
+            confidence="low" if assumed else "high", severity=None if privileged else "medium", evidence=[evidence],
+            entrypoint=ep.id if ep else None, assumptions=assumed,
         )
 
     for ep in request_entrypoints(ctx):
@@ -706,7 +707,7 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             path = op.file or ep.file
             f = ctx.js_files.get(path)
             if op.op in ("create", "update") and (_op_writes_body(f, op) if f is not None else op.raw_body):
-                yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
+                yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op), op.unsaved)
     for path, line, view, serializer, columns in ctx.py_settings.get("user_serializer_writes", []):
         yield ctx.finding(
             M004, path, line,

@@ -88,6 +88,8 @@ class DataOp(_Dict):
     unguarded_mutation: bool = False
     # Filtered by a tenant on the request context that nothing in the scan puts there.
     scope_unread: bool = False
+    # An object named like a message (`QuoteRequest(**data)`) that nothing in the scan is seen to save.
+    unsaved: bool = False
     # Set when the operation sits in a helper the handler calls, in another file than the entrypoint.
     file: Optional[str] = None
 

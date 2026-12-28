@@ -1305,8 +1305,7 @@ def _data_ops_py(code: str, skel: str, lines: lexer.LineIndex, taint: _Taint, id
                     continue
                 verb, model = _sql_verb(sql)
             elif kind == "ctor":
-                if (m.group(1) in _NOT_MODELS or not re.search(r"\*\*", stmt)
-                        or re.search(r"(?:Request|Response|Schema|Input|Output|Params|Payload|DTO|Dto|Args|Headers)$", m.group(1))):
+                if m.group(1) in _NOT_MODELS or not re.search(r"\*\*", stmt):
                     continue
                 model, verb = m.group(1), "create"
             elif kind == "orm-model":

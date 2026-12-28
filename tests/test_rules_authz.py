@@ -2388,6 +2388,48 @@ async def create_message(request: Request):
 """
         self.assertEqual([], hits(scan_files({"app/server.py": code}), "PSC-AUTHZ-004"))
 
+    def test_object_named_like_a_message_is_a_record_when_it_is_saved(self):
+        handler = """
+from fastapi import FastAPI, Request
+from app.models import LeaveRequest
+app = FastAPI()
+@app.post("/leave")
+async def create(request: Request):
+    data = await request.json()
+    USE
+    return {"ok": True}
+"""
+        saves = (
+            "db.add(LeaveRequest(**data))", "row = LeaveRequest(**data)\n    db.add(row)", "session.merge(LeaveRequest(**data))",
+            "rows = []\n    rows.append(LeaveRequest(**data))\n    session.add_all(rows)", "session.bulk_save_objects([LeaveRequest(**data)])",
+            "await LeaveRequest(**data).insert()", "row = LeaveRequest(**data)\n    row.save()", "await leave_repo.create(LeaveRequest(**data))",
+            "await leave_repository.track(LeaveRequest(**data))", "persist_leave(LeaveRequest(**data))",
+        )
+        for use in saves:
+            with self.subTest(use):
+                self.assertEqual([("medium", "high")], self.found({"app/main.py": handler.replace("USE", use)}, "PSC-AUTHZ-004"))
+        handed_on = "process(LeaveRequest(**data))"
+        classes = {
+            "a column": ("class LeaveRequest(Base):\n    __tablename__ = 'leave'\n", handed_on, [("medium", "high")]),
+            "a Django model": ("class LeaveRequest(models.Model):\n    days = models.IntegerField()\n", handed_on, [("medium", "high")]),
+            "a SQLModel table": ("class LeaveRequest(SQLModel, table=True):\n    days: int\n", handed_on, [("medium", "high")]),
+            "a document": ("from beanie import Document\nclass LeaveRequest(Document):\n    days: int\n", handed_on, [("medium", "high")]),
+            "a base of the project": (
+                "class Record(DeclarativeBase):\n    pass\nclass LeaveRequest(Record):\n    days = None\n", handed_on, [("medium", "high")]),
+            "a schema that keeps other fields": (
+                "class LeaveRequest(BaseModel):\n    model_config = ConfigDict(extra='allow')\n", saves[0], [("medium", "high")]),
+            "nothing that says so": ("LeaveRequest = load('LeaveRequest')\n", handed_on, [("medium", "low")]),
+            "not in the scan": ("", handed_on, [("medium", "low")]),
+            "a schema": ("class LeaveRequest(BaseModel):\n    days: int\n", "await leave_repo.create(LeaveRequest(**data))", []),
+            "a schema through a base named Base": ("class Base(BaseModel):\n    pass\nclass LeaveRequest(Base):\n    days: int\n", handed_on, []),
+            "a dataclass": ("@dataclass\nclass LeaveRequest:\n    days: int\n", handed_on, []),
+            "a TypedDict": ("class LeaveRequest(TypedDict):\n    days: int\n", handed_on, []),
+            "only read": ("", "ask = LeaveRequest(**data)\n    plan(ask.days, until=ask.until)", []),
+        }
+        for name, (source, use, expected) in classes.items():
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"app/models.py": source, "app/main.py": handler.replace("USE", use)}, "PSC-AUTHZ-004"))
+
     def test_chat_message_role_is_not_user_privilege_assignment(self):
         code = """
 def post_chat(body):
