@@ -259,6 +259,8 @@ _MAY_EDIT_A_TEXT = re.compile(
 _EMPTIES_A_TABLE = re.compile(r"(?i)truncate_?(?:all|\w*(?:table|database|collection|schema))s?\w*")
 _HOLDS_RECORDS = re.compile(r"(?i)(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*|fh?|handle|fd")
 _NAMES_RECORDS = re.compile(r"(?i)(?:db|conn|cursor)\w*|\w*(?:table|collection|model|entity)(?:_?name)?|['\"`][^'\"`]*['\"`]")
+_A_CLASS = re.compile(r"[A-Z]\w*[a-z]\w*")
+_TAKES_A_MARK = re.compile(r"(?i)remove_?(?:all_?|extra_?)?(?:prefix|suffix)")
 _TEXT_TOOLS = re.compile(r"(?i)_|lodash|\w*(?:utils?|helpers?|formatter|tokenizer)")
 # A class (`Message`) and a plural (`messages`) hold records, not a text.
 _HOLDS_A_TEXT = re.compile(
@@ -1519,9 +1521,10 @@ def _values_of(code: str, skel: str, name: str, before: int, window: int = _VALU
 
 
 _CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
-_LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
+_LOOKS_UP = re.compile(r"(?<!\])\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
 # What a row of a query can do without: what is loaded with it, its order, and conditions of which another one may hold instead.
-_NOT_REQUIRED = ("include", "select", "columns", "with", "orderBy", "OR", "or", "NOT", "not", "nor")
+_NOT_REQUIRED = ("include", "select", "columns", "with", "orderBy", "OR", "or", "NOT", "not", "nor", "none", "every", "isNot")
+_CONDITIONS = re.compile(r"\bwhere\s*:\s*")
 _ALTERNATIVES = re.compile(r"\b(?:or|orWhere|not|whereNot)\s*\(")
 _ONE_CALL = re.compile(r"[\w$.\s]+\(")
 _OR_ELSE = re.compile(r"\?\?|\|\||\?(?!\.)|:")
@@ -1589,6 +1592,14 @@ def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Ta
     def has_to_match_caller(query: str) -> bool:
         required = _strip_sections(query, _NOT_REQUIRED, "javascript")
         shape = lexer.skeleton_js(required)
+        conditions = []
+        for m in _CONDITIONS.finditer(shape):
+            around = lexer.openers(shape, m.start(), 1)
+            parts = lexer.split_args(shape, around[0], lexer.find_matching(shape, around[0])) if around else []
+            conditions += [required[m.end():b] for a, b in parts if a <= m.start() < b]
+        if conditions:  # what stands beside them, such as `log: user.id`, matches nothing
+            required = "\n".join(conditions)
+            shape = lexer.skeleton_js(required)
         for m in _ALTERNATIVES.finditer(shape):
             stop = max(m.end(), lexer.find_matching(shape, m.end() - 1))
             required = required[:m.start()] + " " * (stop - m.start()) + required[stop:]
@@ -2099,6 +2110,19 @@ def _parts_of(args: str) -> List[Tuple[str, str]]:
     return out
 
 
+_FROM_REQUEST = r"(?:params|body|input|query)\.\w+"
+_ID_FROM_REQUEST = re.compile(rf"(?:\b(?:id|\w+Id|slug|key)\s*:\s*|\beq\([\w$.]+,\s*)(?:req\.)?({_FROM_REQUEST})(?![\w$.(\[])")
+
+
+def _is_about_another_record(args: str, ops: Sequence[DataOp]) -> bool:
+    """Whether the request names the record that is checked in one field, and the one that is read or written in another:
+    `hasPostAccess(user.id, body.postId)` before a deletion of `params.id`."""
+    asked = [re.fullmatch(rf"(?:req\.)?({_FROM_REQUEST})", value.replace("?", "").replace("!", "")) for _, value in _parts_of(args)]
+    checked = {m.group(1) for m in asked if m}
+    used = [set(_ID_FROM_REQUEST.findall(_strip_sections(op.text, ("data", "update", "create"), "javascript"))) for op in ops if op.by_id]
+    return bool(checked) and any(ids and not ids & checked for ids in used)
+
+
 def _asks_about_caller(code: str, skel: str, m: "re.Match[str]", args: str, taint: "_Taint") -> bool:
     """Whether `userHasPermission({ headers, body: { userId, role, permissions } })` is about the caller, not a user the client names."""
     given = dict(_parts_of(args))
@@ -2106,6 +2130,9 @@ def _asks_about_caller(code: str, skel: str, m: "re.Match[str]", args: str, tain
     if not about:
         return "headers" in given
     return all(who_chose(code, skel, value, m.start(), taint) == "caller" for value in about)
+
+
+_NOT_A_RECORD = re.compile(r"(?i)(?:plan|feature|flag|module|tier|product|price|add_?on)_?(?:id|key|slug|name)$")
 
 
 def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: str, taint: "_Taint") -> bool:
@@ -2117,7 +2144,8 @@ def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: s
             return False
         read = [value, *(_value_of(code, skel, name, m.start()) for name in _tokens(value) & taint.fetched)]
         return any(_has_request(text, lang, taint) and any(
-            name == "params" or ID_NAME.match(name) or TENANT_FIELD.match(name) for name in [key, *_IDENT.findall(text)]) for text in read)
+            name == "params" or ID_NAME.match(name) or TENANT_FIELD.match(name) for name in [key, *_IDENT.findall(text)]
+            if not _NOT_A_RECORD.match(name)) for text in read)
 
     records = [(key, value) for key, value in _parts_of(args) if value and not _has_identity(value, taint) and asked_for(key, value)]
     about_caller = _has_identity(args, taint) or _has_identity(m.group(), taint)
@@ -2274,7 +2302,8 @@ def analyze_body(
             close = lexer.find_matching(skel, open_idx)
             args = code[open_idx + 1: close] if close > 0 else ""
             if pat in (_HAS_ACCESS, _USER_HAS_PERMISSION):
-                if not (_takes_a_record(code, skel, m, args, lang, taint) if pat is _HAS_ACCESS else _asks_about_caller(code, skel, m, args, taint)):
+                if not (_takes_a_record(code, skel, m, args, lang, taint) and (is_py or not _is_about_another_record(args, out.data_ops))
+                        if pat is _HAS_ACCESS else _asks_about_caller(code, skel, m, args, taint)):
                     seen_perm.discard(m.start())
                     continue
                 proven.append(m.start())
@@ -2518,7 +2547,9 @@ def _only_edits_a_value(skel: str, call: "re.Match[str]", is_py: bool) -> bool:
             return False
     elif not shortens:
         given, removes = [arg.rstrip("!").rsplit(".", 1)[-1] for arg in args], name.lower().startswith("remove")
-        if not given or any(_NAMES_RECORDS.fullmatch(arg) or (removes and ID_NAME.match(arg)) for arg in given):
+        if _TAKES_A_MARK.match(name):
+            given = given[:1]  # the second one is the text to take off: `removeSuffix(name, ".md")`
+        if not given or any(_NAMES_RECORDS.fullmatch(arg) or _A_CLASS.fullmatch(arg) or (removes and ID_NAME.match(arg)) for arg in given):
             return False
         # `return removeTags(post)` hands on what a deletion answers as well as a text.
         if _IDENT.fullmatch(given[0]) and not _HOLDS_A_TEXT.fullmatch(given[0]) and _HANDS_ON.search(before):

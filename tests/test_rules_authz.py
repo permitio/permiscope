@@ -2188,6 +2188,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
             # A feature that the request names is no record.
             "hasFeatureAccess(session.user.id, body.feature)": False,
             "hasFeatureAccess(session.user, req.nextUrl.searchParams.get('feature'))": False,
+            "hasPlanAccess(session.user.id, body.planId)": False,
             "hasInvoiceAccess(session.user, req.nextUrl.searchParams.get('invoiceId'))": True,
         }
         for check, counts in checks.items():
@@ -2198,6 +2199,21 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
                 admin = route.replace("  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });\n", "").replace("invoice", "{ ok: true }")
                 with self.subTest(check, admin=True):
                     self.assertEqual([("high", "high")], self.found({"app/api/admin/reports/route.ts": admin}, "PSC-AUTHZ-003"))
+
+    def test_access_check_of_another_record_does_not_count(self):
+        read = "prisma.invoice.findUnique({ where: { id: params.id } })"
+        for asked, used, expected in (
+            ("body.invoiceId", read, [("high", "high")]),
+            ("params.id", read, []),
+            ("params.id", "prisma.invoice.update({ where: { id: params.id }, data: { payerId: body.payerId } })", []),
+            ("body.invoiceId", read.replace("params.id", "body.invoiceId"), []),
+            ("params.id", "db.select().from(invoices).where(eq(invoices.id, params.id))", []),
+            ("params.id", "prisma.note.delete({ where: { id: body.noteId, invoiceId: params.id } })", []),
+        ):
+            with self.subTest(asked=asked, used=used):
+                check = f"const body = await req.json();\n  if (!(await hasInvoiceAccess(session.user.id, {asked}))) {self.REFUSE}"
+                route = self.INVOICE.replace("CHECK", check).replace(read, used)
+                self.assertEqual(expected, self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
 
     def test_access_check_around_a_write_guards_it(self):
         for check, counts in {"hasInvoiceAccess(session.user.id, params.id)": True, "hasPremiumAccess(session.user.id)": False}.items():
@@ -2221,6 +2237,19 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
             "an organization that has the caller or a name": (context % found % f"OR: [{{ {slug} }}, {{ members: {{ some: {{ {me} }} }} }}]", client),
             "an organization with the caller's rows in it": (
                 context % found.replace("%s }", "%s }, include: { members: { where: { userId: session.user.id } } }") % slug, client),
+            "an organization that lacks the caller": (context % found % f"{slug}, members: {{ none: {{ {me} }} }}", client),
+            "an organization of somebody else": (context % found % f"{slug}, owner: {{ isNot: {{ {me} }} }}", client),
+            "an organization that is looked up for the caller": (context % found.replace("%s }", "%s }, log: session.user.id") % slug, client),
+            "an organization that Drizzle finds for the caller": (context % (
+                "const org = await db.query.orgs.findFirst({ where: and(eq(orgs.slug, opts.headers.get('x-org')), eq(orgs.ownerId, session.user.id)) });\n"
+                "  return { session, orgId: org?.id };"), []),
+            "the first of two": (context % "return { session, orgId: [opts.headers.get('x-org'), session.user.orgId].find(Boolean) };", client),
+            "a membership that is only asked for a ban": (
+                procedure % (member + refuse.replace("!member", "member && member.banned") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a membership that may be missing": (
+                procedure % (member + refuse.replace("!member", "member?.banned") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a membership that has to be there": (
+                procedure % (member + refuse.replace("!member", "member == null") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
             "the caller's membership or else the input": (procedure % (
                 "return next({ ctx: { ...ctx, orgId: (await ctx.prisma.member.findFirst({ where: { userId: ctx.session.user.id } }))?.orgId ?? input.orgId } });"), client),
             "a membership that nothing asks about": (procedure % (signed_in + member + "return next({ ctx: { ...ctx, orgId: input.orgId, member } });"), client),
@@ -2513,6 +2542,13 @@ async def create(request: Request):
             "a field that is set before a commit": ("", "row = LeaveRequest(**data)\n    row.owner = request.user\n    db.commit()", [("medium", "low")]),
             "a schema that names the owner": (
                 "class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", "await leave.insert_one(LeaveRequest(**data).model_dump())", [("medium", "high")]),
+            "a schema that names a right": ("class LeaveRequest(BaseModel):\n    days: int\n    is_approved: bool\n", handed_on, [("medium", "low")]),
+            "a schema that names the one who approves": (
+                "class LeaveRequest(BaseModel):\n    approver_id: int\n", "leave.insert_one(LeaveRequest(**data).dict())", [("medium", "high")]),
+            "a schema that names a right, returned": ("class LeaveRequest(BaseModel):\n    is_approved: bool\n", "return LeaveRequest(**data)", []),
+            "a list that is added to": ("", "user.requests += [LeaveRequest(**data)]\n    db.commit()", [("medium", "low")]),
+            "its own method that saves": ("", "row = LeaveRequest(**data)\n    row.validate_and_save()", [("medium", "low")]),
+            "its own method that validates": ("", "row = LeaveRequest(**data)\n    row.validate_dates()\n    return row", []),
             "a schema that names the owner, not saved": ("class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", handed_on, []),
             "sent on as a dictionary": ("", "ask = LeaveRequest(**data)\n    ask.source = 'web'\n    return ask.model_dump()", []),
             "a schema": ("class LeaveRequest(BaseModel):\n    days: int\n", "await leave_repo.create(LeaveRequest(**data))", []),

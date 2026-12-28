@@ -915,20 +915,20 @@ def _join(prefix: str, path: str) -> str:
 
 _MESSAGE_NAME = re.compile(r"(?:Request|Response|Schema|Input|Output|Params|Payload|DTO|Dto|Args|Headers)$")
 _SAVES = re.compile(r"(?i)^(?:add|add_all|merge|(?:save|insert|create|persist|store|upsert|bulk)(?:_?\w+)?|put(?:_item)?|replace_one)$")
-_READS_ITSELF = re.compile(r"(?i)^(?:dict|json|as_?dict|copy|validate\w*|items|keys|values|encode|(?:to|from|is|has|get|model|dump|parse|format|serialize)(?:_\w*)?)$")
+_READS_ITSELF = re.compile(r"(?i)^(?!.*_(?:save|insert|create|store|persist|submit|update|db|database)(?:_|$))(?:dict|json|as_?dict|copy|validate\w*|items|keys|values|encode|(?:to|from|is|has|get|model|dump|parse|format|serialize)(?:_\w*)?)$")
 _STORE = re.compile(r"(?i)(?:repo|repository|repositories|dao|crud|store|storage|table|collection)$")
 _DECLARED_FIELDS_ONLY = {"BaseModel", "RootModel", "GenericModel", "SQLModel", "Struct"}
 _ANY_FIELDS = {"TypedDict", "Schema"}
 _RECORD_BASE = re.compile(r"(?:Base|Model|Document|Entity|User)$")
 _KEEPS_EXTRA = re.compile(r"\bextra\s*=\s*(?:['\"]allow|Extra\s*\.\s*allow)|['\"]extra['\"]\s*:\s*['\"]allow")
-_OWNER_FIELDS = re.compile(r"(?m)^[ \t]+(?:(?:user|owner|author|org|organization|tenant|workspace|account)_?id|roles?|is_(?:admin|superuser|staff|approved)|"
-                           r"approved(?:_by)?|created_by)\s*:")
+_OWNER_FIELDS = re.compile(r"(?m)^[ \t]+(?:(?:user|author|org|organization|workspace|account)_?id|(?:owner|tenant)(?:_?id)?|created_by)\s*:")
+_RIGHTS_FIELDS = re.compile(r"(?m)^[ \t]+(?:roles?|is_(?:admin|superuser|staff|approved)|approved(?:_by)?|approver(?:_?id)?)\s*:")
 _COLUMNS = re.compile(r"__tablename__|\b(?:Column|mapped_column|relationship|ForeignKey|models\s*\.\s*\w+Field)\s*\(")
 
 
 def _message_class(p: _PyProject, mod: PyModule, name: str) -> str:
     """What a class is: ``record`` for a database model, ``message`` for one that takes its declared fields only, ``open`` for one
-    that lets others through or declares who owns a record or what they may do, "" when it is not in the scan or says none of that."""
+    that lets others through or declares who owns a record, "" when it is not in the scan, says none of that, or declares a right."""
     cmod, local = p.resolve_symbol(mod, name)
     klass = cmod.classes.get(local) if cmod is not None and local else None
     if cmod is None or klass is None:
@@ -940,7 +940,9 @@ def _message_class(p: _PyProject, mod: PyModule, name: str) -> str:
     if table or _COLUMNS.search(source) or any(_RECORD_BASE.search(base) for base in bases - _DECLARED_FIELDS_ONLY):
         return "record"
     if bases & _DECLARED_FIELDS_ONLY or any(_call_name(d.func if isinstance(d, ast.Call) else d).split(".")[-1] == "dataclass" for d in klass.decorator_list):
-        return "" if _KEEPS_EXTRA.search(source) else "open" if _OWNER_FIELDS.search(source) else "message"
+        if _KEEPS_EXTRA.search(source) or _RIGHTS_FIELDS.search(source):
+            return ""
+        return "open" if _OWNER_FIELDS.search(source) else "message"
     return "open" if bases & _ANY_FIELDS else ""
 
 
@@ -1003,7 +1005,7 @@ class _Objects:
             node, parent = parent, self.parents.get(id(parent))
         if isinstance(parent, ast.Assign):
             targets += parent.targets
-        elif isinstance(parent, (ast.AnnAssign, ast.For, ast.AsyncFor, ast.comprehension)):
+        elif isinstance(parent, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
             targets.append(parent.target)
         return reached, targets
 

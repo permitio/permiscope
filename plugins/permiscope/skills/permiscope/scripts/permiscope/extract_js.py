@@ -2473,7 +2473,7 @@ _CONTEXT_OBJECT = re.compile(
     r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\(|\bassign\s*\(\s*(?:ctx|context)\s*,)\s*$")
 _ADDS_TO_CONTEXT = re.compile(r"(?<![\w$])(?:ctx|context)\s*:\s*(?=\{)|\bassign\s*\(\s*(?:ctx|context)\s*,\s*")
 _EITHER = re.compile(r"\bOR\s*:|\bor\s*\(")
-_PLAIN_VALUE = re.compile(r"\s*[\w$.?]+\s*")
+_TESTS_ABSENCE = re.compile(r"!|\b(?:null|undefined)\b|[\w$]\s*\(|<\s*1\b|==\s*0\b")
 _GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
 _ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
 _TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
@@ -2536,8 +2536,10 @@ def _is_checked_for_caller(p: _Project, code: str, expr: str) -> bool:
     skel = lexer.skeleton_js(code)
     for start, end, then, then_end in _conditions(code, skel, False) if lookups else ():
         condition = code[start:end]
-        if _REJECT.search(code[then:then_end]) and not _PLAIN_VALUE.fullmatch(condition):
-            tested = [condition, *(_value_of(code, skel, name, start) for name in _tokens(condition))]
+        if _REJECT.search(code[then:then_end]) and _TESTS_ABSENCE.search(condition):
+            # `if (member && member.role !== "admin")` lets in the one who is no member at all.
+            tested = [condition, *(_value_of(code, skel, name, start) for name in _tokens(condition)
+                                   if not re.search(rf"(?<![\w$.!]){re.escape(name)}\s*&&", condition))]
             if any(text in " ".join(value.split()) for value in tested for text in lookups):
                 return True
     return False
