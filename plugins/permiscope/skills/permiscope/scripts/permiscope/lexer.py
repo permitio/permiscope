@@ -454,6 +454,36 @@ def _trim(text: str, a: int, b: int) -> Tuple[int, int]:
     return a, b
 
 
+@lru_cache(maxsize=16)
+def _nesting(skel: str) -> Tuple[List[int], List[int], Dict[int, int]]:
+    """Where the brackets are, the innermost one open after each, and each opening bracket's own (-1 for none)."""
+    places: List[int] = []
+    inner: List[int] = []
+    parent: Dict[int, int] = {}
+    stack: List[int] = []
+    for m in _BRACKETS.finditer(skel):
+        if m.group() in "([{":
+            parent[m.start()] = stack[-1] if stack else -1
+            stack.append(m.start())
+        elif stack:
+            stack.pop()
+        places.append(m.start())
+        inner.append(stack[-1] if stack else -1)
+    return places, inner, parent
+
+
+def openers(skel: str, offset: int, limit: int = 3) -> List[int]:
+    """Indices of the unclosed brackets around ``offset``, innermost first."""
+    places, inner, parent = _nesting(skel)
+    i = bisect.bisect_left(places, offset) - 1
+    at = inner[i] if i >= 0 else -1
+    out: List[int] = []
+    while at >= 0 and len(out) < limit:
+        out.append(at)
+        at = parent[at]
+    return out
+
+
 def split_args(skel: str, open_idx: int, close_idx: int) -> List[Tuple[int, int]]:
     """Split the text between two brackets into top-level comma spans.
 

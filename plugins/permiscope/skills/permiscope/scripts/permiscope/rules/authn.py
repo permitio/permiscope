@@ -21,7 +21,7 @@ from .common import (
     CONFIG_LANGS, JS, MEMBER_QUERY, PY, REQUEST_KINDS, first_between, found_between, imports, is_const, is_stub_handler,
     js_args, js_body_start, js_files, js_function_name, js_names, js_same_flow, js_scopes, js_set_elsewhere, jsonwebtoken_call,
     last_named,
-    named_between, openers, option_present, py_assigned, py_func_span, py_function_at, py_jwt_callee, py_modules,
+    named_between, option_present, py_assigned, py_func_span, py_function_at, py_jwt_callee, py_modules,
 )
 from .tokens import _issues
 
@@ -920,7 +920,7 @@ def _py_label(name: str, value: str) -> bool:
 
 
 def _in_secret_sink(f: Any, offset: int) -> bool:
-    ops = openers(f.skel, offset, 2)
+    ops = lexer.openers(f.skel, offset, 2)
     if not ops or f.skel[ops[0]] != "{":
         return False
     close = lexer.find_matching(f.skel, ops[0])
@@ -1188,7 +1188,7 @@ def _cookie_message(flag: str) -> str:
 def _authn_006(ctx: ScanContext) -> Iterator[Finding]:
     for f in js_files(ctx):
         for m in _JS_COOKIE_FLAG.finditer(f.skel):
-            ops = openers(f.skel, m.start())
+            ops = lexer.openers(f.skel, m.start())
             if not ops or f.skel[ops[0]] != "{":
                 continue
             brace = ops[0]
@@ -1565,7 +1565,7 @@ def _js_feeds_slow_hash(ctx: ScanContext, f: Any, offset: int, follow: bool = Tr
     slow = _js_slow_hashes(ctx, f)
     if not slow:
         return False
-    around = set(openers(f.skel, offset, 4))
+    around = set(lexer.openers(f.skel, offset, 4))
     if any(o in around for _, o, _ in slow):
         return True
     before = f.skel[max(0, offset - 200):offset]
@@ -1982,7 +1982,7 @@ def _authn_013(ctx: ScanContext) -> Iterator[Finding]:
             yield ctx.finding(M013, path, line, message, confidence="high")
     for f in js_files(ctx):
         for m in _NO_STATE.finditer(f.skel):
-            ops = openers(f.skel, m.start(), 2)
+            ops = lexer.openers(f.skel, m.start(), 2)
             if not ops or f.skel[ops[0]] != "{":
                 continue
             close = lexer.find_matching(f.skel, ops[0])
@@ -2544,7 +2544,7 @@ def _authn_019(ctx: ScanContext) -> Iterator[Finding]:
         if not re.search(r"(?i)cors|Access-Control", f.code):
             continue
         for m in _ORIGIN_KEY.finditer(f.skel):
-            ops = openers(f.skel, m.start(), 1)
+            ops = lexer.openers(f.skel, m.start(), 1)
             if not ops or f.skel[ops[0]] != "{":
                 continue
             close = lexer.find_matching(f.skel, ops[0])

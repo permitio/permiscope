@@ -306,39 +306,6 @@ def js_set_elsewhere(f: Any, offset: int, args: List[str], options_at: int = 2) 
     return name is not None and last_named(_JS_OBJECT, f.skel, name.group(0), 0, len(f.skel)) is None
 
 
-_BRACKET = re.compile(r"[()\[\]{}]")
-
-
-@lru_cache(maxsize=16)
-def _nesting(skel: str) -> Tuple[List[int], List[int], Dict[int, int]]:
-    """Where the brackets are, the innermost one open after each, and each opening bracket's own (-1 for none)."""
-    places: List[int] = []
-    inner: List[int] = []
-    parent: Dict[int, int] = {}
-    stack: List[int] = []
-    for m in _BRACKET.finditer(skel):
-        if m.group() in "([{":
-            parent[m.start()] = stack[-1] if stack else -1
-            stack.append(m.start())
-        elif stack:
-            stack.pop()
-        places.append(m.start())
-        inner.append(stack[-1] if stack else -1)
-    return places, inner, parent
-
-
-def openers(skel: str, offset: int, limit: int = 3) -> List[int]:
-    """Indices of the unclosed brackets around ``offset``, innermost first."""
-    places, inner, parent = _nesting(skel)
-    i = bisect_left(places, offset) - 1
-    at = inner[i] if i >= 0 else -1
-    out: List[int] = []
-    while at >= 0 and len(out) < limit:
-        out.append(at)
-        at = parent[at]
-    return out
-
-
 def py_assigned(mod: Any, scope: ast.AST) -> Dict[str, List[ast.AST]]:
     """The values assigned to each variable of a function or module, read once per scope."""
     memo = mod.__dict__.setdefault("_assigned", {})

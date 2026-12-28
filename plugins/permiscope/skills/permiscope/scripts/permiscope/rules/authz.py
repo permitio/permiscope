@@ -19,7 +19,7 @@ from ..signals import (
 from . import RuleMeta, ScanContext, py_function_at, rule
 from .common import (
     CODE, MEMBER_QUERY, found_between, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
-    named_between, openers, py_lines_span, py_modules, request_entrypoints,
+    named_between, py_lines_span, py_modules, request_entrypoints,
 )
 
 _SKIP_TAGS = {"webhook", "public-intent", "auth-flow"}
@@ -1128,11 +1128,11 @@ _PLAIN_RECORD = re.compile(r"findUnique|findFirst|findMany|\.\s*(?:lean|toObject
 def _password_removed(f: Any, op: DataOp, var: str) -> str:
     """The password field that is always taken off the record between the read and the response, if one is."""
     read = f.lines.line_start(op.line)
-    end, blocks = js_scopes(f, read)[0][1], openers(f.skel, read, 12)
+    end, blocks = js_scopes(f, read)[0][1], lexer.openers(f.skel, read, 12)
     for m in _REMOVES_FIELD.finditer(f.code, read, end):
         field = m.group(3) or m.group(4)
         taken = bool(m.group(5)) or (bool(m.group(1)) and _PLAIN_RECORD.search(op.text) is not None)
-        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or openers(f.skel, m.start(), 1) != blocks[:1]:
+        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or lexer.openers(f.skel, m.start(), 1) != blocks[:1]:
             continue
         line_start = f.code.rfind("\n", 0, m.start()) + 1
         if re.search(r"(?:^|[;{}])\s*$", f.code[line_start:m.start()]) and not _returned(f.code[read:m.start()], var):
@@ -1265,7 +1265,7 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
             open_idx = m.end() - 1
             close = lexer.find_matching(f.skel, open_idx)
             end_of_try = f.skel[:m.start()].rstrip()
-            outer = openers(f.skel, len(end_of_try) - 1, 1) if end_of_try.endswith("}") else []
+            outer = lexer.openers(f.skel, len(end_of_try) - 1, 1) if end_of_try.endswith("}") else []
             if close < 0 or not outer:
                 continue
             try_body = f.code[outer[0]:m.start()]
