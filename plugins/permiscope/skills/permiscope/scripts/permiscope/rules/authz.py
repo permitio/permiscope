@@ -1065,7 +1065,7 @@ _TAKES_A_MESSAGE = re.compile(
     r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)"
     r"(?:_?(?:message|msg|chat|turn|prompt|reply|response|one|many|all|async)s?)*)?$")
 _TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile|owner|moderator|operator|staff|employee|person|people|"
-                             r"collaborator|contact|customer|role")
+                             r"collaborator|contact|customer|role|student|teacher|author|patient|doctor")
 _OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
 # The table that a chain of calls writes to: `db.update(users).set(`, `supabase.from('users').update(`, `knex('users').insert(`.
 _CALL_CHAIN = re.compile(r"(?:[\w$.]|\([^()]*\))+$")
@@ -1082,7 +1082,7 @@ def _keys(skel: str, open_idx: int) -> FrozenSet[str]:
 
 def _writes_a_person(code: str, end: int) -> bool:
     """Whether the chain of calls that ends at ``end`` writes to a table of people."""
-    chain = _CALL_CHAIN.search(re.sub(r"\s*\.\s*", ".", code[max(0, end - 160):end].rstrip()))
+    chain = _CALL_CHAIN.search(re.sub(r"\s*(\.)\s*|<[\w$.\[\]]{1,60}>(?=\()", r"\1", code[max(0, end - 160):end].rstrip()))
     return chain is not None and any(_TAKES_A_PERSON.search(table) and not _TAKES_A_MESSAGE.search(table)
                                      for table in _CHAIN_TABLE.findall(chain.group()))
 
@@ -1379,12 +1379,13 @@ _IDENTIFIES_CALLER = re.compile(
     r"(?i)(?<![\w$])\w{0,60}?(?:verif|auth|token(?!_?bucket)|jwt|session|credential|api_?key|role|permi|admin|owner)\w*\s*\(|"
     r"(?<![\w$])(?:sessions|session_?\w+|tokens|auth\w*|jwt|jose|polic(?:y|ies))\s*\.\s*\w+\s*\(|"
     r"\b(?:req|request|ctx|g|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\w*\s*=(?!=)")
-# What may be the check beside a rate limit: a call that does more than answer, log, or convert, a comparison of two values,
-# or a field of the caller that is tested or returned.
+# What may be the check beside a rate limit: a call that does more than answer, log, or convert, a look into a table of what is
+# allowed, a comparison of two values, or a field of the caller that is tested or returned.
 _MAY_CHECK = re.compile(
     r"(?i)(?<![\w$.])(?!(?:if|while|for|switch|return|await|and|or|not|in|next|str|int|float|len|bool|print|number|string|boolean)\s*\(|"
     r"(?:(?:self|this)\s*\.\s*)?_?(?:log|logger|logging|console|metrics?|time|date|datetime|json|math|res|response|reply|nextresponse)\s*\.)"
     r"[\w$][\w$.]*\s*\(|"
+    r"\b\w*(?:allow|permi|grant|polic|role|access)\w*\s*\[|"
     r"[\w$)\]]\s*[!=]==?\s*(?!(?:true|false|null|none|undefined)\b)[A-Za-z_$]|"
     r"(?:\b(?:return|if|and|or|not)\b|[!(]|&&|\|\|)\s*(?:(?:req|request|ctx)\s*\.\s*)?(?:user|caller|principal|member|viewer|actor)\s*\??\.")
 _NAMES_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|uid|caller|principal|member|viewer|actor)(?![a-z])")
@@ -1440,7 +1441,7 @@ _JS_ALLOWED = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)(?=\s*(?::[^=\n]{1,
 # Playwright and Puppeteer ask the page of a browser. Flag and policy clients have methods of the same names.
 _ON_A_PAGE = re.compile(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(")
 _PAGE_CALL = re.compile(r"(?<![\w$.])(?:page|frame|locator)\s*" + _ON_A_PAGE.pattern + r"|\.\s*locator\s*\(")
-_READS_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|caller|principal|member|viewer|actor)\s*[?!]?\.")
+_READS_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:(?:user|caller|principal|member|viewer|actor)\s*[?!]?\.|session\s*[?!]?\.\s*(?:user|account|member))")
 
 
 def _js_default_allow(f: Any, try_open: int, try_body: str, catch: Tuple[int, int]) -> Optional[int]:

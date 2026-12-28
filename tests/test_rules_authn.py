@@ -2276,17 +2276,29 @@ def NAME(token: str) -> bool:
         return False
 """
         gate = "def gate(request):\n    if not is_jwt(request.token):\n        raise Forbidden()\n"
+        kind = "def kind(token):\n    return 'jwt' if is_jwt(token) else 'opaque'\n"
+        admits = "        g.user = user(request)\n    return rows()\n"
         quiet = [
             ("is_jwt", ""), ("looks_like_jwt", ""), ("is_jwt_format", ""), ("is_well_formed", ""),
             ("is_jwt", "def kind(token):\n    return 'jwt' if is_jwt(token) else 'opaque'\n"),
             ("is_jwt", "def kind(token):\n    readable = is_jwt(token)\n    if not readable:\n        log.info('opaque')\n    elif token:\n"
                        "        form = 'jwt'\n    return form\n"),
+            ("is_jwt", kind + "def show(request):\n    return jsonify({'kind': kind(request.token)})\n"),
+            ("is_jwt", kind + "def note(request):\n    if kind(request.token) == 'opaque':\n        log.info('opaque')\n    return page()\n"),
+            ("is_jwt", "def kind(token):\n    return kind(token[1:]) if token else 'jwt' if is_jwt(token) else 'opaque'\n"),
             ("is_jwt", gate + "    return jwt.decode(request.token, KEY, algorithms=['HS256'])\n"),
             ("is_jwt", gate + "    return verify_token(request.token)\n"),
         ]
         reported = [
             ("check_jwt", ""), ("has_jwt", ""), ("require_jwt", ""), ("guard_jwt", ""), ("ensure_jwt", ""), ("valid_jwt", ""), ("jwt_ok", ""),
             ("is_jwt", gate + "    return rows()\n"),
+            # The word that it picks is compared later.
+            ("is_jwt", "def view(request):\n    form = 'jwt' if is_jwt(request.token) else 'opaque'\n    if form == 'jwt':\n" + admits),
+            ("is_jwt", "def view(request):\n    if is_jwt(request.token):\n        form = 'jwt'\n    else:\n        form = 'opaque'\n    if form == 'jwt':\n" + admits),
+            ("is_jwt", "def view(request):\n    form = 'jwt' if is_jwt(request.token) else 'opaque'\n    return ROWS[form]\n"),
+            ("is_jwt", kind + "def view(request):\n    form = kind(request.token)\n    if form != 'opaque':\n" + admits),
+            ("is_jwt", kind + "def outer(token):\n    return kind(token)\ndef view(request):\n    if outer(request.token) == 'jwt':\n" + admits),
+            ("is_jwt", "app.before_request(is_jwt)\n"),
             ("is_jwt", "def may_read(request):\n    return bool(request.token) and is_jwt(request.token)\n"),
             ("is_jwt", "def view(request):\n    return rows() if is_jwt(request.token) else None\n"),
             ("is_jwt", "def view(request):\n    if is_jwt(request.token):\n        return rows()\n"),
@@ -2398,6 +2410,9 @@ def NAME(token: str) -> bool:
             ("app/pw.py", python, "hash_password", "k_anonymity.check(password)", [("high", "high")]),
             ("src/pw.ts", script, "hashPassword", "await breachCheck(password);", [("high", "high")]),
             ("app/pw.py", python, "create_user_after_breach_check", "pass", [("high", "high")]),
+            ("app/pw.py", python, "breach_check_and_save", "pass", [("high", "high")]),
+            ("src/pw.ts", script, "breachCheckAndSave", "", [("high", "high")]),
+            ("app/pw.py", python, "breach_check_password", "pass", []),
             ("src/pw.ts", script, "registerWithBreachCheck", "", [("high", "high")]),
         ):
             with self.subTest(name=name, work=work):
@@ -2460,6 +2475,7 @@ def NAME(token: str) -> bool:
             express("app.get('/admin', (req, res) => { res.sendFile('admin.html'); });"),
             trpc("const handler = (req) => fetchRequestHandler({ req, router });\nexport { handler as GET, handler as POST };\n"),
             action("signOutAction(redirectTo, formData)", "await clearSession(); redirect(redirectTo);"),
+            action("logoutAction(next)", "await prisma.session.deleteMany({ where: { token: (await cookies()).get('session')?.value } }); redirect(next);"),
         ]
         actions = [
             action("deleteBlogOutline(id)", "await prisma.outline.delete({ where: { id } });"),
@@ -2467,6 +2483,9 @@ def NAME(token: str) -> bool:
             action("forceLogoutUser(userId)", write % "userId"),
             action("signOutAction(formData)", write % "formData.get('userId')"),
             action("signOutEveryone()", "await prisma.session.deleteMany({});"),
+            action("logoutAction()", "await prisma.session.deleteMany({});"),
+            action("logoutAction(next)", "await prisma.session.deleteMany({ where: { owner: next } });"),
+            action("logoutAction()", "await prisma.session.delete({ where: { id: (await headers()).get('x-session') } });"),
             action("signOutAction(email)", "await prisma.session.deleteMany({ where: { email } });"),
             action("logoutAction(formData)", "await prisma.session.deleteMany({ where: { owner: formData.get('who') } });"),
             trpc("export async function POST(req) { await prisma.user.update({ where: { id: req.nextUrl.search }, data: { role: 'admin' } });"

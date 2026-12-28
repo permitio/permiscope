@@ -9,7 +9,7 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .. import catalog, discover, lexer
 from ..extract_py import _call_name, _kw, _str
@@ -534,8 +534,10 @@ def _py_refuses(mod: Any, fn: ast.AST) -> bool:
 _PY_LOGS = re.compile(r"(?i)^(?:print|(?:self\.)?_?log(?:ger|ging)?\.\w+)$")
 
 
-def _py_only_describes(mod: Any, fn: ast.AST, call: ast.Call) -> bool:
-    """The answer of a predicate only picks one of two words, or a line for the log: ``'jwt' if is_jwt(token) else 'opaque'``."""
+def _py_only_describes(ctx: ScanContext, mod: Any, fn: ast.AST, call: ast.Call, is_word: bool, seen: Set[str]) -> bool:
+    """The answer of a predicate only picks one of two words, or a line for the log: ``'jwt' if is_jwt(token) else 'opaque'``.
+
+    With ``is_word`` the call answers such a word. A word that is compared later is the predicate's answer again."""
     def word(node: Optional[ast.AST]) -> bool:
         return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != ""
 
@@ -548,35 +550,62 @@ def _py_only_describes(mod: Any, fn: ast.AST, call: ast.Call) -> bool:
             isinstance(step, ast.Expr) and isinstance(step.value, ast.Call) and _PY_LOGS.match(_call_name(step.value) or "") is not None)
 
     body = _py_body(mod, fn)
-    pending: List[ast.AST] = [call]
-    followed: Set[str] = set()
+    pending: List[Tuple[ast.AST, bool]] = [(call, is_word)]
+    followed: Set[Tuple[str, bool]] = set()
+
+    def follow(targets: Sequence[ast.AST], holds_word: bool) -> None:
+        names = {(t.id, holds_word) for t in targets if isinstance(t, ast.Name)} - followed
+        followed.update(names)
+        pending.extend((use, holds_word) for name, _ in names for use in body.uses.get(name, ()))
+
     while pending:
-        up = body.parents.get(pending.pop())
+        node, holds_word = pending.pop()
+        up = body.parents.get(node)
+        if holds_word:
+            while isinstance(up, ast.expr) and not isinstance(up, (ast.Compare, ast.Call)):
+                if isinstance(up, ast.Subscript) and up.slice is node:
+                    return False  # `HANDLERS[kind]`
+                if isinstance(up, ast.NamedExpr):
+                    follow([up.target], True)
+                node, up = up, body.parents.get(up)
+            if isinstance(up, ast.Compare):
+                pending.append((up, False))
+            elif isinstance(up, (ast.Assign, ast.AnnAssign)):
+                follow(up.targets if isinstance(up, ast.Assign) else [up.target], True)
+            elif type(up).__name__ == "Match" or isinstance(up, ast.Return) and _py_answer_admits(ctx, fn.name, True, seen):
+                return False
+            continue
         while isinstance(up, (ast.BoolOp, ast.UnaryOp, ast.Await, ast.Compare)) or (isinstance(up, ast.Call) and _call_name(up) == "bool"):
             up = body.parents.get(up)
         if isinstance(up, ast.Assign) and all(isinstance(t, ast.Name) for t in up.targets):
-            names = {t.id for t in up.targets if isinstance(t, ast.Name)} - followed
-            followed.update(names)
-            pending.extend(use for name in names for use in body.uses.get(name, ()))
-        elif not (isinstance(up, ast.If) and all(harmless(step) for step in [*up.body, *up.orelse])
-                  or isinstance(up, ast.IfExp) and word(up.body) and word(up.orelse)
-                  or isinstance(up, ast.Call) and _PY_LOGS.match(_call_name(up) or "")):
+            follow(up.targets, False)
+        elif isinstance(up, ast.If) and all(harmless(step) for step in [*up.body, *up.orelse]):
+            pending.extend((n.value, True) for step in [*up.body, *up.orelse] for n in ast.walk(step) if isinstance(n, (ast.Return, ast.Assign)))
+        elif isinstance(up, ast.IfExp) and word(up.body) and word(up.orelse):
+            pending.append((up, True))
+        elif not (isinstance(up, ast.Call) and _PY_LOGS.match(_call_name(up) or "")):
             return False
     return True
 
 
-def _py_answer_admits(ctx: ScanContext, name: str) -> bool:
+def _py_answer_admits(ctx: ScanContext, name: str, is_word: bool, seen: Set[str]) -> bool:
     """Whether code that verifies nothing itself may let a request in by what the function ``name`` answers."""
+    if name in seen:
+        return False
+    seen.add(name)
     for mod in py_modules(ctx):
         for node in _py_references(mod).get(name, ()):
             fn = py_function_at(mod, node.lineno)
             if fn is None:
+                if is_word:
+                    continue
                 return True  # `Depends(is_jwt)`, `before_request(is_jwt)`
             body = _py_body(mod, fn)
-            if fn.name == name or body.verifies or _py_keyed_decodes(mod, fn):
-                continue
             call = body.parents.get(node)
-            if not (isinstance(call, ast.Call) and call.func is node) or _py_refuses(mod, fn) or not _py_only_describes(mod, fn, call):
+            called = isinstance(call, ast.Call) and call.func is node
+            if fn.name == name or body.verifies or _py_keyed_decodes(mod, fn) or (is_word and not called):
+                continue
+            if not called or (not is_word and _py_refuses(mod, fn)) or not _py_only_describes(ctx, mod, fn, call, is_word, seen):
                 return True
     return False
 
@@ -594,7 +623,7 @@ def _py_format_check_only(ctx: ScanContext, mod: Any, call: ast.Call) -> bool:
         return False
     memo = ctx.cache.setdefault("answers_that_admit", {})
     if fn.name not in memo:
-        memo[fn.name] = _py_answer_admits(ctx, fn.name)
+        memo[fn.name] = _py_answer_admits(ctx, fn.name, False, set())
     return not memo[fn.name]
 
 
@@ -1597,7 +1626,7 @@ _JS_HASH_HOOK = re.compile(r"(?:pre\s*\(\s*['\"]save|(?i:before)(?:Create|Save|I
 _PY_HASH_HOOK = re.compile(r"@password\.setter|@validates\s*\(\s*['\"]password|@hybrid_property\s+def\s+password")
 _BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|\$apr1\$|apache_?md5")
 # The function is the check: `create_user_after_breach_check` does something else with the hash.
-_IS_BREACH_CHECK = re.compile(r"(?i)^_*(?:(?:is|has|run|do)_?)?(?:password_?|pwd_?)?(?:k_?anonymity|breach_?check)")
+_IS_BREACH_CHECK = re.compile(r"(?i)^(?!.*(?:_and_|_then_|save|store|creat|updat|_set))_*(?:(?:is|has|run|do)_?)?(?:password_?|pwd_?)?(?:k_?anonymity|breach_?check)")
 _SYMMETRIC_CRYPTO = re.compile(r"(?i)fernet|\baes\b|cipher|decipher|decrypt|encrypt_?file|filecrypto")
 _MODULE_SLOW_KDF = re.compile(r"(?i)\b(?:pbkdf2\w*|scrypt\w*|argon2\w*|bcrypt\w*)\b")
 _PWD = r"(?:password|passwd|pwd)"
@@ -1999,6 +2028,8 @@ _SIGN_OUT_ACTION = re.compile(r"(?i)(?:handle_?|on_?|do_?)?(?:sign_?out|log_?out
 # Where the caller goes next is all that such a parameter can choose.
 _GOES_TO = re.compile(r"(?i)(?:redirect|return|callback|next)_?(?:to|url|path)?|path(?:name)?|locale")
 _SOMEONES_ID = re.compile(r"(?i)(?:user|member|account|customer|employee)_?(?:id|name|email)\b")
+_NAMES_A_ROW = re.compile(r"\{\s*[\w$.'\"]|\beq\s*\(")
+_READS_HEADER_VALUE = re.compile(r"\bheaders\s*\(\s*\)\s*\)?\s*\.\s*get\s*\(\s*['\"](?!(?i:x-forwarded|x-real|user-agent|refer|host|origin|accept))")
 _MCP_SESSION = re.compile(r"(?i)mcp[-_]?session")
 
 
@@ -2019,7 +2050,11 @@ def _signs_caller_out(ctx: ScanContext, ep: Entrypoint) -> bool:
     if fn is None or not _SIGN_OUT_ACTION.fullmatch(fn.name) or _SOMEONES_ID.search(ctx.entrypoint_code(ep)):
         return False
     used = set(_JS_NAME.findall(f.skel, fn.body_start, fn.body_end))
-    return all(param not in used or _GOES_TO.fullmatch(param) for param in fn.params)
+    if any(param in used and not _GOES_TO.fullmatch(param) for param in fn.params):
+        return False
+    ended = [op.text for op in ep.data_ops if op.op in ("update", "delete")]
+    return not ended or not _READS_HEADER_VALUE.search(f.code, fn.body_start, fn.body_end) and all(
+        _NAMES_A_ROW.search(text) and not set(fn.params) & set(_JS_NAME.findall(text)) for text in ended)
 
 
 @rule(M011)

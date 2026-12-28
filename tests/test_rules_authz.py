@@ -2676,6 +2676,10 @@ async def create(request: Request):
              [("high", "high")]),
             ("a table named in a string", "await supabase.from('users').update({ role: req.body.role, content: req.body.content });",
              [("high", "high")]),
+            ("a table with a type", "await supabase.from<User>('users').insert({ role: req.body.role, content: req.body.content });",
+             [("high", "high")]),
+            ("a table of messages with a type", "await supabase.from<Message>('messages').insert({ role: req.body.role, content: req.body.content });", []),
+            ("a table of students", "await mongo.collection('students').insertOne({ role: req.body.role, content: req.body.bio });", [("high", "high")]),
             ("a person with content", "await people.insert({ username: req.body.username, role: req.body.role, content });", [("high", "high")]),
         ):
             with self.subTest(name):
@@ -2704,6 +2708,8 @@ async def create(request: Request):
             ("require_auth", "throttle(key)\n        request.user = verify_token(request.token)", sure),
             ("is_admin", "rate_limit(key)\n        return user.role == 'admin'", sure),
             ("is_admin", "rate_limit(key)\n        return flags(key)", unread),
+            ("is_admin", "rate_limit(key)\n        return bool(ALLOWED[path])", unread),
+            ("is_admin", "buckets[key] = 1\n        return rate_limit(key)", []),
             ("is_admin", "return rate_limit(key)", []),
             ("is_admin", "log.info(key)\n        return rate_limit(key)", []),
             ("is_admin", "found = rate_limit(key)\n        return found.success", []),
@@ -2742,6 +2748,8 @@ async def create(request: Request):
         of_caller = ("import { Page } from 'playwright';\nexport async function hasAccess(user, doc) {\n"
                      "  return rules.evaluate(user.role, doc.id).catch(() => true);\n}\n")
         self.assertEqual(sure, self.found({"src/login.ts": of_caller}, "PSC-AUTHZ-009"))
+        of_session = of_caller.replace("rules.evaluate(user.role, doc.id)", "flags.isEnabled('admin', session.userId)")
+        self.assertEqual(sure, self.found({"src/login.ts": of_session}, "PSC-AUTHZ-009"))
 
     def test_python_control_flow_try_helpers_are_not_fail_open_authz(self):
         code = """
