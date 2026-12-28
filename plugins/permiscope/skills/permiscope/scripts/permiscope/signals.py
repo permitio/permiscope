@@ -1719,17 +1719,19 @@ def _catches(skel: str, close: int) -> bool:
     return caught is not None and not re.search(r"\bthrow\b", skel[caught.end(): max(caught.end(), lexer.find_matching(skel, caught.end() - 1))])
 
 
+@lru_cache(maxsize=16)
+def _try_blocks(skel: str) -> List[Tuple[int, int]]:
+    """Where each ``try`` block opens and closes, an inner one after the one around it."""
+    opens = (m.end() - 1 for m in re.finditer(r"\btry\s*\{", skel))
+    return [(at, lexer.find_matching(skel, at)) for at in opens]
+
+
 def _swallowed(code: str, skel: str, offset: int, is_py: bool) -> bool:
     """Whether the call at ``offset`` sits in a ``try`` whose handler carries on, so that its failure rejects nothing."""
     if is_py:
         handler = _py_handler(code, offset)
         return handler is not None and not (_REJECT.search(handler) or re.search(r"\b(?:return|raise|continue|break)\b", handler))
-    enclosing: Optional[Tuple[int, int]] = None
-    for m in re.finditer(r"\btry\s*\{", skel):
-        try_open = m.end() - 1
-        close = lexer.find_matching(skel, try_open)
-        if m.end() <= offset < close:
-            enclosing = (try_open, close)
+    enclosing = next((span for span in reversed(_try_blocks(skel)) if span[0] < offset < span[1]), None)
     if enclosing is None:
         return False
     try_open, close = enclosing

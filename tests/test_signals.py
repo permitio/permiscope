@@ -1,5 +1,6 @@
 import textwrap
 import unittest
+from unittest import mock
 
 import tests.helpers  # noqa: F401  (sys.path setup)
 
@@ -695,6 +696,29 @@ class AuthenticationInTheHandler(unittest.TestCase):
             with self.subTest(open=code):
                 body = py(code + "\nreturn 1\n")
                 self.assertEqual(([], []), (body.authn, body.roles))
+
+    def test_the_innermost_try_around_a_check_decides(self):
+        check, ignored, refused = "jwt.verify(token, key);", "catch (e) { log(e); }", "catch (e) { return res.sendStatus(401); }"
+        for code, enforced in (
+            (f"try {{ {check} }} {refused}", True),
+            (f"try {{ {check} }} {ignored}", False),
+            (f"try {{ try {{ {check} }} {ignored} }} {refused}", False),
+            (f"try {{ try {{ {check} }} {refused} }} {ignored}", True),
+            (f"try {{ try {{ warm(); }} {ignored} {check} }} {refused}", True),
+            (f"try {{ try {{ warm(); }} {refused} {check} }} {ignored}", False),
+            (f"try {{ warm(); }} {ignored}\n{check}\ntry {{ warm(); }} {ignored}", True),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(enforced, bool(js(code + "\nres.json({});").authn))
+
+    def test_try_blocks_are_located_once_for_all_checks(self):
+        def lookups(count):
+            code = "try { await checkAccess(req.user.id, req.params.id); } catch (e) { return res.sendStatus(403); }\n" * count
+            with mock.patch.object(lexer, "find_matching", wraps=lexer.find_matching) as find:
+                js(code)
+            return find.call_count
+
+        self.assertLess(lookups(80), 3 * lookups(40))
 
     def test_role_checks_in_strings_do_not_count(self):
         self.assertEqual([], js("""console.log("user.role === 'admin' is not checked here");""").roles)
