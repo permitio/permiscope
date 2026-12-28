@@ -2183,6 +2183,12 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
             "verifyAccessWithToken(req.headers.get('authorization'))": False,
             "checkPermissionToken(req.headers.get('authorization'))": False,
             "checkAccessControlHeaders(req)": False,
+            "verifyAccessWithPassword(body.password)": False,
+            "checkAccessByIp(req.headers.get('x-real-ip'))": False,
+            # A feature that the request names is no record.
+            "hasFeatureAccess(session.user.id, body.feature)": False,
+            "hasFeatureAccess(session.user, req.nextUrl.searchParams.get('feature'))": False,
+            "hasInvoiceAccess(session.user, req.nextUrl.searchParams.get('invoiceId'))": True,
         }
         for check, counts in checks.items():
             route = self.INVOICE.replace("CHECK", f"if (!(await {check})) {self.REFUSE}")
@@ -2206,7 +2212,22 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
         member = "const member = await ctx.prisma.member.findFirst({ where: { orgId: input.orgId, userId: ctx.session.user.id } });\n  "
         refuse = "if (!member) throw new TRPCError({ code: 'FORBIDDEN' });\n  "
         client, unread = [("high", "high")], [("high", "low")]
+        found = "const org = await prisma.org.findFirst({ where: { %s } });\n  return { session, orgId: org?.id };"
+        slug, me = "slug: opts.headers.get('x-org')", "userId: session.user.id"
+        own = context % "return { session, orgId: session?.user.orgId };"
+        signed_in = "if (!ctx.session) throw new TRPCError({ code: 'UNAUTHORIZED' });\n  "
         sources = {
+            "an organization that has the caller": (context % found % f"{slug}, members: {{ some: {{ {me} }} }}", []),
+            "an organization that has the caller or a name": (context % found % f"OR: [{{ {slug} }}, {{ members: {{ some: {{ {me} }} }} }}]", client),
+            "an organization with the caller's rows in it": (
+                context % found.replace("%s }", "%s }, include: { members: { where: { userId: session.user.id } } }") % slug, client),
+            "the caller's membership or else the input": (procedure % (
+                "return next({ ctx: { ...ctx, orgId: (await ctx.prisma.member.findFirst({ where: { userId: ctx.session.user.id } }))?.orgId ?? input.orgId } });"), client),
+            "a membership that nothing asks about": (procedure % (signed_in + member + "return next({ ctx: { ...ctx, orgId: input.orgId, member } });"), client),
+            "a membership after the sign-in": (procedure % (signed_in + member + refuse + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
+            "input assigned over the session's": (own + procedure % "Object.assign(ctx, { orgId: input.orgId });\n  return next({ ctx });", client),
+            "input spread over the session's": (own + procedure % "return next({ ctx: { ...ctx, ...input } });", unread),
+            "a member next to the session's": (own + procedure % (member + refuse + "return next({ ctx: { ...ctx, member } });"), []),
             "the session": (context % "return { session, orgId: session?.user.orgId };", []),
             "Clerk": (context % "const { userId, orgId } = await auth();\n  return { userId, orgId };", []),
             "the caller's membership": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: member.orgId } });"), []),
@@ -2296,6 +2317,8 @@ export async function POST(req: Request) {
         cases = {
             "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId }, headers: await headers() });": [],
             "await auth.api.createOrganization({\n    headers: req.headers,\n    body: { name: body.name },\n  });": [],
+            "await auth.api.removeMember({ body, headers: req.headers }).catch((error) => { throw new HttpError(401); });": [],
+            "await auth.api.removeMember({ body, headers: req.headers }).catch(() => null);": [("high", "medium")],
             "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId } });": [("high", "medium")],
             "await auth.api.createOrganization({ body: { name: req.headers.get('x-name'), userId: body.userId } });": [("high", "medium")],
             "await auth.api.removeMember({ body, headers: req.headers, asResponse: true });": [("high", "medium")],
@@ -2395,6 +2418,7 @@ export const closeAccount = WRAPPER(async (PARAMS) => {
             ("withAuth", None, None, "session, user"): ("high", "high"),
             ("actionWithUser", None, None, "ctx, user"): ("high", "medium"),
             ("actionWithUser", None, None, "reason, user"): None,
+            ("actionWithUser", None, None, "{ reason, user }"): ("high", "low"),
         }
         for (name, given, passed, params), expected in cases.items():
             files = {"app/actions.ts": action.replace("WRAPPER", name).replace("PARAMS", params)}

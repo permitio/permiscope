@@ -159,8 +159,9 @@ ROLE_CHECK = re.compile(
     r"|\b(?:in_?group|groups\s*\.\s*filter)\s*\()"
 )
 # What may follow `Access` in the name of a check: a word that leads to the resource, not to what proves who the caller is
-# (`verifyAccessJwt`, `checkAccessWithToken`) or to CORS (`checkAccessControlHeaders`).
-_PROVES_IDENTITY = r"\w{0,60}(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request)"
+# (`verifyAccessJwt`, `checkAccessWithPassword`), where they are (`checkAccessByIp`), or to CORS (`checkAccessControlHeaders`).
+_PROVES_IDENTITY = (r"\w{0,60}(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request|Password|Passcode|"
+                    r"(?:Pin|O[Tt][Pp]|Auth|Login|I[Pp])(?![a-z]))")
 _ACCESS_TO = rf"(?:To|For|On)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}}"
 _ACCESS_BY = rf"(?:{_ACCESS_TO}|(?:In|Of|By|With|Level|Rights?|Control|Policy)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}})"
 _PERM_FN = (
@@ -1519,7 +1520,26 @@ def _values_of(code: str, skel: str, name: str, before: int, window: int = _VALU
 
 _CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
 _LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
+# What a row of a query can do without: what is loaded with it, its order, and conditions of which another one may hold instead.
+_NOT_REQUIRED = ("include", "select", "columns", "with", "orderBy", "OR", "or", "NOT", "not", "nor")
+_ALTERNATIVES = re.compile(r"\b(?:or|orWhere|not|whereNot)\s*\(")
 _ONE_CALL = re.compile(r"[\w$.\s]+\(")
+_OR_ELSE = re.compile(r"\?\?|\|\||\?(?!\.)|:")
+
+
+def _choices(text: str, skel: str) -> List[str]:
+    """The operands of ``a ?? b``, ``a || b``, and ``test ? a : b``, outside brackets; the text itself when there is no choice."""
+    out, start, at = [], 0, 0
+    while at < len(skel):
+        if skel[at] in "([{":
+            at = max(at, lexer.find_matching(skel, at)) + 1
+            continue
+        operator = _OR_ELSE.match(skel, at)
+        if operator:
+            out.append(text[start:at])
+            start = operator.end()
+        at = operator.end() if operator else at + 1
+    return [*out, text[start:]]
 
 
 def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Taint"] = None) -> str:
@@ -1538,8 +1558,10 @@ def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Ta
         return known[name]
 
     def origins(text: str) -> Set[str]:
-        shape = lexer.skeleton_js(text)
-        looked_up = _LOOKS_UP.search(shape)
+        whole, shape = text, lexer.skeleton_js(text)
+        choices = _choices(text, shape)
+        if len(choices) > 1:
+            return set().union(*map(origins, choices))
         out: Set[str] = set()
         for pattern in (AUTHN_CALL, IDENTITY_TOKEN):
             for m in pattern.finditer(text):
@@ -1551,10 +1573,21 @@ def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Ta
         for name in _tokens(text):
             out |= of_name(name)
         if out == {"caller", "client"}:
-            # A record found by the caller's ID is theirs. What another function makes of both isn't known.
+            # A record that has to match the caller is theirs. What another function makes of both isn't known.
             called = _ONE_CALL.match(shape)
-            return {"caller"} if looked_up else {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
+            if _LOOKS_UP.search(shape):
+                return {"caller"} if has_to_match_caller(whole) else {"client"}
+            return {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
         return out
+
+    def has_to_match_caller(query: str) -> bool:
+        required = _strip_sections(query, _NOT_REQUIRED, "javascript")
+        shape = lexer.skeleton_js(required)
+        for m in _ALTERNATIVES.finditer(shape):
+            stop = max(m.end(), lexer.find_matching(shape, m.end() - 1))
+            required = required[:m.start()] + " " * (stop - m.start()) + required[stop:]
+        return bool(AUTHN_CALL.search(required) or IDENTITY_TOKEN.search(required)
+                    or any("caller" in of_name(name) for name in _tokens(required)))
 
     found = origins(expr)
     return next((who for who in ("client", "", "caller") if who in found), "")
@@ -1615,8 +1648,9 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
             classify_name(callee.rsplit(".", 1)[-1]) == "authn" and set(words) & (_REQUIRE_WORDS | _VERIFY_WORDS)
             and not set(words) & {"is", "has"})
         if not raising and not is_py and _RAISES_WITH_HEADERS.search(callee):
-            given = dict(_parts_of(code[m.end(): lexer.find_matching(skel, m.end() - 1)]))
-            raising = "headers" in given and given.get("asResponse") != "true"
+            close = lexer.find_matching(skel, m.end() - 1)
+            given = dict(_parts_of(code[m.end(): close]))
+            raising = "headers" in given and given.get("asResponse") != "true" and not _catches(skel, close)
         if not raising and not is_py and callee.rsplit(".", 1)[-1] == "withAuth":
             close = lexer.find_matching(skel, m.end() - 1)
             if close > m.end() - 1 and re.search(r"\bensureSignedIn\s*:\s*true\b", code[m.end() - 1: close + 1]):
@@ -1671,6 +1705,12 @@ def _identity_test(cond: str, skel: str, known: Set[str], is_py: bool) -> Option
     if about_caller(cond) or looks_up:
         return "positive"
     return None
+
+
+def _catches(skel: str, close: int) -> bool:
+    """Whether ``.catch(...)`` follows the call that ends at ``close``, and throws nothing itself."""
+    caught = re.compile(r"\s*\.\s*catch\s*\(").match(skel, close + 1)
+    return caught is not None and not re.search(r"\bthrow\b", skel[caught.end(): max(caught.end(), lexer.find_matching(skel, caught.end() - 1))])
 
 
 def _swallowed(code: str, skel: str, offset: int, is_py: bool) -> bool:
@@ -2061,14 +2101,17 @@ def _asks_about_caller(code: str, skel: str, m: "re.Match[str]", args: str, tain
 
 
 def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: str, taint: "_Taint") -> bool:
-    """Whether a check is given the record that the request names, or its ID, for a caller that the request does not choose."""
-    def asked_for(value: str) -> bool:
+    """Whether a check is given the record that the request names, or its ID, for a caller that the request does not choose.
+
+    A feature or a plan that the request names (`hasFeatureAccess(user.id, body.feature)`) is not a record."""
+    def asked_for(key: str, value: str) -> bool:
         if _WHOLE_REQUEST.fullmatch(value) or _sends_credential(value, taint) or _sends_cookie(value, taint):
             return False
-        return _has_request(value, lang, taint) or any(
-            _has_request(_value_of(code, skel, name, m.start()), lang, taint) for name in _tokens(value) & taint.fetched)
+        read = [value, *(_value_of(code, skel, name, m.start()) for name in _tokens(value) & taint.fetched)]
+        return any(_has_request(text, lang, taint) and any(
+            name == "params" or ID_NAME.match(name) or TENANT_FIELD.match(name) for name in [key, *_IDENT.findall(text)]) for text in read)
 
-    records = [(key, value) for key, value in _parts_of(args) if value and not _has_identity(value, taint) and asked_for(value)]
+    records = [(key, value) for key, value in _parts_of(args) if value and not _has_identity(value, taint) and asked_for(key, value)]
     about_caller = _has_identity(args, taint) or _has_identity(m.group(), taint)
     return bool(records) and (about_caller or not any(_A_USER.search(key) or _A_USER.search(value) for key, value in records))
 

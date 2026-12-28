@@ -28,8 +28,11 @@ from .signals import (
     SENSITIVE_MODEL,
     BodyAnalysis,
     Hit,
+    _conditions,
     _names_in_pattern,
+    _REJECT,
     _Taint,
+    _tokens,
     _value_of,
     analyze_body,
     classify_name,
@@ -2465,7 +2468,11 @@ _AUDIT_ENTRY = re.compile(r"(?i)(?:^|\.)audit(?:_?(?:logs?|logger|trail|events?)
 
 # `ctx.orgId` is what the project puts there: the caller's own tenant, or whatever the client sent.
 _TENANT_KEY = re.compile(r"(?<![\w$])(orgId|tenantId)(?![\w$])")
-_CONTEXT_OBJECT = re.compile(r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\()\s*$")
+_CONTEXT_OBJECT = re.compile(
+    r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\(|\bassign\s*\(\s*(?:ctx|context)\s*,)\s*$")
+_ADDS_TO_CONTEXT = re.compile(r"(?<![\w$])(?:ctx|context)\s*:\s*(?=\{)|\bassign\s*\(\s*(?:ctx|context)\s*,\s*")
+_EITHER = re.compile(r"\bOR\s*:|\bor\s*\(")
+_PLAIN_VALUE = re.compile(r"\s*[\w$.?]+\s*")
 _GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
 _ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
 _TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
@@ -2482,6 +2489,12 @@ def _context_tenants(p: _Project) -> Dict[str, str]:
             value = _context_value(f, m) if "client" not in found.get(m.group(1), ()) else ""
             if value and not _NO_VALUE.fullmatch(value) and not _TYPE.fullmatch(value):
                 found.setdefault(m.group(1), set()).add(_who_chose(p, f, value, m.start()))
+        for m in list(_ADDS_TO_CONTEXT.finditer(f.skel))[:_MAX_TENANT_KEYS]:
+            added = f.code[m.end(): _value_end(f.skel, m.end(), len(f.skel))].strip()
+            spreads = _object_arg_entries(added)[1] if added.startswith("{") else [added]
+            if any(_who_chose(p, f, spread, m.start()) == "client" for spread in spreads):  # `{ ...ctx, ...input }` may hold either key
+                for key in ("orgId", "tenantId"):
+                    found.setdefault(key, set()).add("")
     return {key: next(who for who in ("client", "", "caller") if who in chosen) for key, chosen in found.items()}
 
 
@@ -2514,8 +2527,19 @@ def _is_checked_for_caller(p: _Project, code: str, expr: str) -> bool:
     """Whether the code before looks up the caller's membership in the tenant that the client names, and refuses without one."""
     body = analyze_body(code, "javascript", id_params=[], identity_vars=[], line_offset=0, config=p.config, request_vars=["input"])
     wanted = re.compile(rf"(?<![\w$.]){re.escape(expr)}(?![\w$])")
-    return body.rejects and any(op.scoped and wanted.search(op.text) for op in body.data_ops) or any(
-        hit.enforced and wanted.search(hit.text) for hit in body.permissions + body.ownership)
+    if any(hit.enforced and wanted.search(hit.text) for hit in body.permissions + body.ownership):
+        return True
+    lookups = [op.text for op in body.data_ops if op.scoped and wanted.search(op.text) and not _EITHER.search(op.text)]
+    if any("OrThrow" in text for text in lookups):
+        return True
+    skel = lexer.skeleton_js(code)
+    for start, end, then, then_end in _conditions(code, skel, False) if lookups else ():
+        condition = code[start:end]
+        if _REJECT.search(code[then:then_end]) and not _PLAIN_VALUE.fullmatch(condition):
+            tested = [condition, *(_value_of(code, skel, name, start) for name in _tokens(condition))]
+            if any(text in " ".join(value.split()) for value in tested for text in lookups):
+                return True
+    return False
 
 
 class _Builder:
@@ -3902,7 +3926,8 @@ def _caller_params(p: _Project, fn: Func, wrappers: Sequence[Mw]) -> Tuple[List[
     if not _CALLER_PARAM.fullmatch(last) or any(re.fullmatch(r"(?i)session|ctx|context|auth", x) for x in fn.params[:-1]):
         return [], []
     if target is None and _WRAPPER_PASSES_A_USER.fullmatch(name):
-        return [last], []
+        # `({ orgId, user }) => ...` takes one argument, and that may be what the client sent.
+        return ([last], []) if len(fn.param_specs or fn.params) > 1 else ([], [last])
     return [], [last] if _WRAPPER_CHECKS_A_USER.search(name) else []
 
 
