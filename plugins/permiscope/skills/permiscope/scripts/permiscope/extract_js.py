@@ -26,11 +26,9 @@ from .signals import (
     ID_NAME,
     OTHER_PURPOSE,
     SENSITIVE_MODEL,
-    REQUEST_SOURCE_JS,
     BodyAnalysis,
     Hit,
     _names_in_pattern,
-    _tokens,
     _value_of,
     analyze_body,
     classify_name,
@@ -39,6 +37,7 @@ from .signals import (
     names_one_of,
     path_tags,
     summarize_authz,
+    who_chose,
 )
 
 JS_LANGS = {"javascript", "typescript"}
@@ -2468,9 +2467,6 @@ _TENANT_KEY = re.compile(r"(?<![\w$])(orgId|tenantId)(?![\w$])")
 _CONTEXT_OBJECT = re.compile(r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\()\s*$")
 _GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
 _ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
-_CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
-_LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
-_ONE_CALL = re.compile(r"[\w$.\s]+\(")
 _TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
 _MAX_TENANT_KEYS = 200
 _MAX_BEFORE_TENANT = 20_000
@@ -2505,36 +2501,12 @@ def _context_value(f: JsFile, m: "re.Match[str]") -> str:
 
 
 def _who_chose(p: _Project, f: JsFile, expr: str, at: int) -> str:
-    """``caller`` when a value comes from the session, or from a record found by it; ``client`` when the request holds it."""
+    """Who a value at ``at`` comes from (see ``who_chose``); what the client names is the caller's once their membership is checked."""
     floor = min((k for k in lexer.openers(f.skel, at, 20) if f.skel[k] == "{" and re.search(r"(?:=>|\))\s*$", f.skel[max(0, k - 80): k])), default=0)
     floor = max(floor, at - _MAX_BEFORE_TENANT)
     code, skel = f.code[floor:at], f.skel[floor:at]
-
-    def origins(text: str, before: int, depth: int = 0) -> Set[str]:
-        shape = lexer.skeleton_js(text)
-        looked_up = _LOOKS_UP.search(shape)
-        out: Set[str] = set()
-        for pattern in (AUTHN_CALL, IDENTITY_TOKEN):
-            for m in pattern.finditer(text):
-                close = lexer.find_matching(shape, m.end() - 1) if shape[m.end() - 1] == "(" else m.end() - 1
-                out.add("caller")
-                text = text[: m.start()] + " " * (close + 1 - m.start()) + text[close + 1:] if close > 0 else text
-        if _CLIENT_SENT.search(text) or REQUEST_SOURCE_JS.search(text):
-            out.add("client")
-        for name in _tokens(text) if depth < 4 else ():
-            value = _value_of(code, skel, name, before)
-            if value and value != text:
-                out |= origins(value, code.rfind(value, 0, before), depth + 1)
-        if out == {"caller", "client"}:
-            # A record found by the caller's ID is theirs. What another function makes of both isn't known.
-            called = _ONE_CALL.match(shape)
-            return {"caller"} if looked_up else {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
-        return out
-
-    found = origins(expr, len(skel))
-    if "client" in found and _is_checked_for_caller(p, code, expr):
-        return "caller"
-    return next((who for who in ("client", "", "caller") if who in found), "")
+    who = who_chose(code, skel, expr, len(skel))
+    return "caller" if who == "client" and _is_checked_for_caller(p, code, expr) else who
 
 
 def _is_checked_for_caller(p: _Project, code: str, expr: str) -> bool:

@@ -2212,6 +2212,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
             "the caller's membership": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: member.orgId } });"), []),
             "input that the membership allows": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
             "input": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId } });", client),
+            "input until it is empty": (procedure % (
+                "let orgId = input.orgId;\n  if (!orgId) {\n    orgId = ctx.session.user.orgId;\n  }\n  return next({ ctx: { ...ctx, orgId } });"), client),
             "input before the session": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId ?? ctx.session.user.orgId } });", client),
             "raw input": (procedure % "const { orgId } = await getRawInput();\n  return next({ ctx: { ...ctx, orgId } });", client),
             "input that no membership allows": (procedure % (
@@ -2242,6 +2244,67 @@ export const docRouter = createTRPCRouter({
         for name, expected in {"the session": [], "a header": client, "nowhere": unread}.items():
             with self.subTest(name, rule="PSC-AUTHZ-002"):
                 self.assertEqual(expected, self.found({"src/server/trpc.ts": sources[name][0], "src/server/routers/doc.ts": invoices}, "PSC-AUTHZ-002"))
+
+    def test_better_auth_permission_check_is_about_the_caller(self):
+        route = """
+import { auth } from '@/lib/auth';
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return NextResponse.json({}, { status: 401 });
+  const body = await req.json();
+  CHECK
+  return NextResponse.json({ ok: true });
+}
+"""
+        write = "await prisma.teamMember.delete({ where: { id: params.id } });"
+        refuse = "const ok = await auth.api.userHasPermission({ %s });\n  if (!ok.success) return NextResponse.json({}, { status: 403 });\n  " + write
+        permissions = ", permissions: { member: ['delete'] } }"
+        callers = {
+            "the session's user": refuse % ("body: { userId: session.user.id" + permissions),
+            "the session's user, renamed": "const userId = session.user.id;\n  " + refuse % ("body: { userId" + permissions),
+            "the session's role": refuse % ("body: { role: session.user.role" + permissions),
+            "the headers": refuse % "headers: req.headers, body: { permissions: { member: ['delete'] } }",
+        }
+        others = {
+            "the body's user": refuse % ("body: { userId: body.userId" + permissions),
+            "the body's user, destructured": "const { userId } = body;\n  " + refuse % ("body: { userId" + permissions),
+            "the body's role": refuse % ("body: { role: body.role" + permissions),
+            "the body's user before the session's": refuse % ("body: { userId: body.userId ?? session.user.id" + permissions),
+            "the body's user until it is empty": "let userId = body.userId;\n  if (!userId) {\n    userId = session.user.id;\n  }\n  " + refuse % ("body: { userId" + permissions),
+            "the body's user around the write": (
+                "if ((await auth.api.userHasPermission({ body: { userId: body.userId" + permissions + " })).success) {\n    " + write + "\n  }"),
+        }
+        for expected, checks in (([], callers), ([("high", "high")], others)):
+            for name, check in checks.items():
+                files = {"app/api/admin/members/[id]/route.ts": route.replace("CHECK", check)}
+                with self.subTest(name):
+                    self.assertEqual(expected, self.found(files, "PSC-AUTHZ-003"))
+                    if expected:
+                        self.assertEqual(expected, self.found(files, "PSC-AUTHZ-001"))
+
+    def test_better_auth_calls_need_a_session_only_with_the_headers(self):
+        route = """
+import { auth } from '@/lib/auth';
+import * as api from '@/lib/billing-client';
+export async function POST(req: Request) {
+  const body = await req.json();
+  CALL
+  await prisma.audit.create({ data: { member: body.memberId } });
+  return NextResponse.json({ ok: true });
+}
+"""
+        cases = {
+            "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId }, headers: await headers() });": [],
+            "await auth.api.createOrganization({\n    headers: req.headers,\n    body: { name: body.name },\n  });": [],
+            "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId } });": [("high", "medium")],
+            "await auth.api.createOrganization({ body: { name: req.headers.get('x-name'), userId: body.userId } });": [("high", "medium")],
+            "await auth.api.removeMember({ body, headers: req.headers, asResponse: true });": [("high", "medium")],
+            "await api.removeMember({ memberId: body.memberId });": [("high", "medium")],
+            "await api.hasPermission({ memberId: body.memberId, headers: {} });": [("high", "medium")],
+        }
+        for call, expected in cases.items():
+            with self.subTest(call):
+                self.assertEqual(expected, self.found({"app/api/members/route.ts": route.replace("CALL", call)}, "PSC-AUTHN-011"))
 
     def test_session_that_the_path_names_is_a_record_not_the_caller(self):
         route = """

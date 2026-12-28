@@ -176,10 +176,11 @@ _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso
 PERMISSION_CALL = re.compile(
     rf"(?<![\w$.])(?:[\w$]+\s*\.\s*){{0,8}}(?:{_PERM_FN})\s*\(|\b{_PERM_RECEIVER}\w*\s*\.\s*(?:check|evaluate|decide|allowed|is_allowed)\s*\("
     r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
-    r"|\bauth\s*\.\s*api\s*\.\s*(?:hasPermission|userHasPermission)\s*\("
 )
 # `hasInvoiceAccess(user.id, invoiceId)` checks a record, `hasPremiumAccess(user.id)` what the caller paid for: see ``_takes_a_record``.
 _HAS_ACCESS = re.compile(r"(?<![\w$.])(?:[\w$]+\s*\.\s*){0,8}has\w{0,60}Access\s*\(")
+# Better Auth's check of a user that the arguments name: see ``_asks_about_caller``.
+_USER_HAS_PERMISSION = re.compile(r"\bauth\s*\.\s*api\s*\.\s*userHasPermission\s*\(")
 _NOT_PERMISSION = re.compile(r"^(?:URL|MediaSource|document|navigator|window|crypto)\.|(?:^|\.)can(?:Parse|PlayType|Goback|GoForward)$")
 FORBID = re.compile(
     r"\b(?:401|403)\b|(?i:forbidden|unauthori[sz]ed|unauthenticated|permission_?denied|access_?denied|not_?authori[sz]ed)|"
@@ -1386,8 +1387,11 @@ _RAISING_CALL = re.compile(
     r"^(?:jwt|jsonwebtoken|JWT|jose)\.verify$|^auth(?:\(\))?\.protect$"
     # Better Auth's server API runs these endpoints behind its session middleware: without a session they throw 401.
     r"|(?:^|\.)api\.(?:setPassword|changePassword|changeEmail|updateUser|deleteUser|listSessions|revokeSessions?|"
-    r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts|createOrganization|updateOrganization|"
-    r"deleteOrganization|inviteMember|removeMember|updateMemberRole|setActiveOrganization|hasPermission|userHasPermission)$")
+    r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts)$")
+# These need a session only when they are given the request's headers. Without them they act for the server, on the user in the body.
+_RAISES_WITH_HEADERS = re.compile(
+    r"(?:^|\.)auth\.api\.(?:createOrganization|updateOrganization|deleteOrganization|inviteMember|removeMember|"
+    r"updateMemberRole|setActiveOrganization|hasPermission|userHasPermission)$")
 _CALLEE = re.compile(r"(?<![\w$.])((?:[A-Za-z_$][\w$]*(?:\s*\(\s*\))?\s*[?!]?\s*\.\s*){0,5}[A-Za-z_$][\w$]*)\s*\(")
 
 
@@ -1478,19 +1482,65 @@ _VALUE_WINDOW = 8000
 
 def _value_of(code: str, skel: str, name: str, before: int, window: int = _VALUE_WINDOW) -> str:
     """The expression last assigned to ``name``, on its own or in a destructuring pattern, before ``before``; "" when there is none."""
+    return next(iter(_values_of(code, skel, name, before, window)[-1:]), "")
+
+
+def _values_of(code: str, skel: str, name: str, before: int, window: int = _VALUE_WINDOW) -> List[str]:
+    """The expressions assigned to ``name`` before ``before``, in order."""
     token = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
     floor = max(0, before - window)
     code, skel, before = code[floor:before], skel[floor:before], before - floor
-    found = None
+    values = []
     for found in re.finditer(rf"(?:{token}|\{{[^{{}}=;]{{0,500}}{token}[^{{}}=;]{{0,500}}\}})\s*(?::[^=;\n]{{1,200}})?=(?![=>])\s*", skel):
-        pass
-    if found is None:
-        return ""
-    at = found.end()
-    while at < before and skel[at] != ";" and not (skel[at] == "\n" and not re.compile(r"\s*[.?:&|+)]").match(skel, at)):
-        close = lexer.find_matching(skel, at)
-        at = max(close, at) + 1
-    return code[found.end(): at]
+        at = found.end()
+        while at < before and skel[at] != ";" and not (skel[at] == "\n" and not re.compile(r"\s*[.?:&|+)]").match(skel, at)):
+            close = lexer.find_matching(skel, at)
+            at = max(close, at) + 1
+        values.append(code[found.end(): at])
+    return values
+
+
+_CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
+_LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
+_ONE_CALL = re.compile(r"[\w$.\s]+\(")
+
+
+def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Taint"] = None) -> str:
+    """Who a value in JavaScript comes from: ``caller`` for the session or a record found by it, ``client`` for what the
+    request holds, "" when neither is known. ``taint`` tells what the parameters of the function are."""
+    known: Dict[str, Set[str]] = {}
+
+    def of_name(name: str) -> Set[str]:
+        if name not in known:
+            known[name] = set()
+            values = _values_of(code, skel, name, before)
+            for value in values:
+                known[name] |= origins(value)
+            if taint and not values:
+                known[name] |= {who for who, names in (("client", taint.request), ("caller", taint.identity)) if name in names}
+        return known[name]
+
+    def origins(text: str) -> Set[str]:
+        shape = lexer.skeleton_js(text)
+        looked_up = _LOOKS_UP.search(shape)
+        out: Set[str] = set()
+        for pattern in (AUTHN_CALL, IDENTITY_TOKEN):
+            for m in pattern.finditer(text):
+                close = lexer.find_matching(shape, m.end() - 1) if shape[m.end() - 1] == "(" else m.end() - 1
+                out.add("caller")
+                text = text[: m.start()] + " " * (close + 1 - m.start()) + text[close + 1:] if close > 0 else text
+        if _CLIENT_SENT.search(text) or REQUEST_SOURCE_JS.search(text):
+            out.add("client")
+        for name in _tokens(text):
+            out |= of_name(name)
+        if out == {"caller", "client"}:
+            # A record found by the caller's ID is theirs. What another function makes of both isn't known.
+            called = _ONE_CALL.match(shape)
+            return {"caller"} if looked_up else {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
+        return out
+
+    found = origins(expr)
+    return next((who for who in ("client", "", "caller") if who in found), "")
 
 
 def _is_a_record(code: str, skel: str, name: str, taint: "_Taint", is_py: bool) -> bool:
@@ -1547,6 +1597,9 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
         raising = _RAISING_CALL.search(callee) or (is_py and callee in ("jwt.decode", "jose.jwt.decode")) or (
             classify_name(callee.rsplit(".", 1)[-1]) == "authn" and set(words) & (_REQUIRE_WORDS | _VERIFY_WORDS)
             and not set(words) & {"is", "has"})
+        if not raising and not is_py and _RAISES_WITH_HEADERS.search(callee):
+            given = dict(_parts_of(code[m.end(): lexer.find_matching(skel, m.end() - 1)]))
+            raising = "headers" in given and given.get("asResponse") != "true"
         if not raising and not is_py and callee.rsplit(".", 1)[-1] == "withAuth":
             close = lexer.find_matching(skel, m.end() - 1)
             if close > m.end() - 1 and re.search(r"\bensureSignedIn\s*:\s*true\b", code[m.end() - 1: close + 1]):
@@ -1981,6 +2034,15 @@ def _parts_of(args: str) -> List[Tuple[str, str]]:
     return out
 
 
+def _asks_about_caller(code: str, skel: str, m: "re.Match[str]", args: str, taint: "_Taint") -> bool:
+    """Whether `userHasPermission({ headers, body: { userId, role, permissions } })` is about the caller, not a user the client names."""
+    given = dict(_parts_of(args))
+    about = [value for key, value in _parts_of(given.get("body", "")) if key in ("userId", "role")]
+    if not about:
+        return "headers" in given
+    return all(who_chose(code, skel, value, m.start(), taint) == "caller" for value in about)
+
+
 def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: str, taint: "_Taint") -> bool:
     """Whether a check is given the record that the request names, or its ID, for a caller that the request does not choose."""
     def asked_for(value: str) -> bool:
@@ -2130,9 +2192,9 @@ def analyze_body(
     # Permission calls
     configured = [re.compile(rf"(?<![\w$]){re.escape(n)}\s*\(") for n in config.authz_functions]
     seen_perm: Set[int] = set()
-    record_checks: List[int] = []
+    proven: List[int] = []
     resource_tokens = ids | taint.request | taint.fetched
-    for pat in [PERMISSION_CALL, _HAS_ACCESS, *configured]:
+    for pat in [PERMISSION_CALL, _HAS_ACCESS, _USER_HAS_PERMISSION, *configured]:
         for m in pat.finditer(skel):
             if m.start() in seen_perm:
                 continue
@@ -2143,11 +2205,11 @@ def analyze_body(
             open_idx = m.end() - 1
             close = lexer.find_matching(skel, open_idx)
             args = code[open_idx + 1: close] if close > 0 else ""
-            if pat is _HAS_ACCESS:
-                if not _takes_a_record(code, skel, m, args, lang, taint):
+            if pat in (_HAS_ACCESS, _USER_HAS_PERMISSION):
+                if not (_takes_a_record(code, skel, m, args, lang, taint) if pat is _HAS_ACCESS else _asks_about_caller(code, skel, m, args, taint)):
                     seen_perm.discard(m.start())
                     continue
-                record_checks.append(m.start())
+                proven.append(m.start())
             hit = _hit(code, lines, m.start(), line_offset)
             arg_tokens = _tokens(args)
             hit.resource_level = bool(
@@ -2190,7 +2252,7 @@ def analyze_body(
     out.forbids = bool(FORBID.search(code))
     out.identity_refs = _has_identity(code, taint)
     out.approval = _has_enforced_approval(code, skel, conditions, is_py, helper)
-    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests] + record_checks, out)
+    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests] + proven, out)
 
     # Capabilities
     for cap, pat in CAPABILITY_PATTERNS.items():
