@@ -1171,6 +1171,10 @@ class AuthnRules(unittest.TestCase):
              "    return self.clients[issuer].get_verified_claims(token)\n", False),
             ("async def read(self, token):\n    issuer = jwt.get_unverified_claims(token)['iss']\n"
              "    return await in_thread(lambda: self.clients[issuer].verifyToken(token))\n", False),
+            ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    given = {'token': token, 'key': find_key(claims)}\n"
+             "    return _decode_jwt(**given)\n", False),
+            ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    given = {'token': token}\n"
+             "    return _decode_jwt(**given), find_key(claims)\n", True),
             # A name that only mentions a verification, and one that another function may never make.
             ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    self.cache.mark_verified(token)\n"
              "    return self.keys[claims['iss']]\n", True),

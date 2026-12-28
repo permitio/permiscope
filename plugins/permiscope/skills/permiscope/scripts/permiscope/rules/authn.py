@@ -293,29 +293,28 @@ class _Body:
                 self.uses.setdefault(node.id, []).append(node)
             elif isinstance(node, ast.Return):
                 self.returns.append(node.value)
-            elif runs and isinstance(node, ast.Call) and self._verifies(mod, node):
-                inputs = [n for arg in [*node.args, *(k.value for k in node.keywords)] for n in ast.walk(arg)]
-                names_used = {ast.unparse(n) for n in inputs if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript))}
-                # Follow `kwargs = {"encoded_token": encoded_token}; _decode_jwt(**kwargs)`
-                for kw in node.keywords:
-                    if kw.arg is None and isinstance(kw.value, ast.Name):
-                        for val in py_assigned(mod, fn).get(kw.value.id, ()):
-                            if isinstance(val, ast.Dict):
-                                for dv in val.values:
-                                    for n in ast.walk(dv):
-                                        if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)):
-                                            names_used.add(ast.unparse(n))
-                self.verifies.append(((node.lineno, node.col_offset), names_used))
+            elif runs and isinstance(node, ast.Call):
+                inputs = self._inputs(mod, fn, node)
+                if self._verifies(mod, node, len(inputs)):
+                    self.verifies.append(((node.lineno, node.col_offset), {
+                        ast.unparse(n) for value in inputs for n in ast.walk(value) if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript))}))
 
     @staticmethod
-    def _verifies(mod: Any, call: ast.Call) -> bool:
+    def _inputs(mod: Any, fn: ast.AST, call: ast.Call) -> List[ast.AST]:
+        """What a call takes, also from a dictionary: ``kwargs = {"token": token, "key": key}; decode(**kwargs)``."""
+        inputs: List[ast.AST] = list(call.args)
+        for kw in call.keywords:
+            held = py_assigned(mod, fn).get(kw.value.id, []) if kw.arg is None and isinstance(kw.value, ast.Name) else []
+            spread = [value for one in held if isinstance(one, ast.Dict) for value in one.values]
+            inputs += spread or [kw.value]
+        return inputs
+
+    @staticmethod
+    def _verifies(mod: Any, call: ast.Call, inputs: int) -> bool:
         """A call named for verifying, or another library's decode that also takes a key."""
         name = (_call_name(call) or "").split(".")[-1]
         return _VERIFIES.search(name) is not None or (
-            name.lstrip("_").startswith("decode")
-            and (len(call.args) + len(call.keywords) > 1 or any(kw.arg is None for kw in call.keywords))
-            and py_jwt_callee(mod, call) is None
-        )
+            name.lstrip("_").startswith("decode") and inputs > 1 and py_jwt_callee(mod, call) is None)
 
 
 def _py_body(mod: Any, fn: ast.AST) -> _Body:
