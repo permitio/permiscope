@@ -109,22 +109,23 @@ _READ_ONLY_TOOL_NAME = re.compile(
     r"^(?:(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)(?:_|-|[A-Z])|"
     r"(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)$)"
 )
-_NON_DESTRUCTIVE_DROP = re.compile(r"(?i)dropbox|dropdown|dropzone|drag[_-]?and[_-]?drop|dragAndDrop|backdrop|teardrop|raindrop")
-_NON_EXEC_TOOL_NAME = re.compile(
-    r"(?i)(?:execution_(?:summary|output|log|logs|status|history|result|results|info|detail|details|report)|"
-    r"symbolic_execution|evaluate_(?:candidate|plan|plans|response|answer|quality|score|metric|result|model)|"
-    r"self_evaluate|retrieval|revalidate|interval)"
-)
+# A name that starts with a word for reading and goes on to something else: `get_or_delete_user`, `findThenRemove`, `fetch_delete`.
+_ALSO_ACTS = re.compile(
+    r"_(?:and|or|then|plus)_|_(?:delete|remove|destroy|drop|revoke|wipe|erase|truncate)"
+    r"(?!_(?:status|polic|histor|log|event|request|permission|option|preview|marker))(?:_|\Z)")
+# Parts of a name that only look like a word for deleting or for running code.
+_LOOKALIKES = {
+    "destructive": re.compile(r"[dD]rop(?:box|down|zone)|(?i:drag[_-]?and[_-]?drop|(?:back|tear|rain)drop)"),
+    "code-execution": re.compile(
+        r"(?i)execution_(?:summary|output|log|status|history|result|info|detail|report)|symbolic_execution|"
+        r"evaluate_(?:candidate|plan|response|answer|quality|score|metric|result|model)|self_evaluate|retrieval|revalidate|medieval"),
+}
 _NAME_CAPS = {
-    "destructive": re.compile(r"(?i)(?:delete|remove|destroy|purge|revoke|wipe|erase|truncate|(?:^|[_-])drop(?:$|[_-]|(?=[A-Z])))"),
+    "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
     "payments": re.compile(r"(?i)refund|charge|payout|transfer_?funds|send_?money|capture_?payment|issue_?credit"),
     "external-communication": re.compile(r"(?i)send|e_?mail|notify|post_?message|sms|tweet|publish"),
     "untrusted-input": re.compile(r"(?i)fetch_?url|read_?url|browse|scrape|crawl|search.*web|web.*search|read_?e?mails?|inbox"),
-    "code-execution": re.compile(
-        r"(?i)(?:^|[_-])(?:exec|execute|shell|bash|terminal|eval|evaluate)(?:$|[_-]|(?=[A-Z]))"
-        r"|(?-i:(?<=[a-z])(?:Exec|Execute|Shell|Bash|Terminal|Eval)(?![a-z]))|(?i:powershell)"
-        r"|(?:execute|exec|eval)[A-Z]|(?i:python_?repl|run_?(?:code|command|script|python|sql|query))"
-    ),
+    "code-execution": re.compile(r"(?i)exec|shell|bash|terminal|eval|python_?repl|run_?(?:code|command|script|python|sql|query)"),
 }
 PERMISSION_MODE = re.compile(
     r"permissionMode\s*:\s*['\"]bypassPermissions['\"]|permission_mode\s*=\s*['\"]bypassPermissions['\"]"
@@ -220,16 +221,11 @@ def _capabilities(body: BodyAnalysis, name: str, description: str, inputs: Seque
     caps = set(body.capabilities)
     if "untrusted-input" in caps and not _reads_untrusted(handler_code, inputs, lang):
         caps.discard("untrusted-input")
-    read_only = bool(_READ_ONLY_TOOL_NAME.search(name)) and not re.search(r"_and_|(?-i:[a-z]And[A-Z])", name)
+    read_only = bool(_READ_ONLY_TOOL_NAME.search(name)) and not _ALSO_ACTS.search("_".join(name_words(name)))
     for cap, pat in _NAME_CAPS.items():
         if cap in ("destructive", "payments") and read_only:
             continue
-        if cap == "destructive" and _NON_DESTRUCTIVE_DROP.search(name) and not re.search(
-                r"(?i)delete|remove|destroy|purge|revoke|wipe|erase|truncate", name):
-            continue
-        if cap == "code-execution" and _NON_EXEC_TOOL_NAME.search(name):
-            continue
-        if pat.search(name):
+        if pat.search(_LOOKALIKES[cap].sub(" ", name) if cap in _LOOKALIKES else name):
             caps.add(cap)
     if description and _UNTRUSTED_SOURCE.search(description):
         caps.add("untrusted-input")

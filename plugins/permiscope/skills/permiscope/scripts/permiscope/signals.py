@@ -221,16 +221,13 @@ APPROVAL = re.compile(
 )
 CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
     "destructive": re.compile(
-        r"(?i)\b(?:"
-        r"(?:delete|destroy|purge|wipe|erase|deactivate|terminate|revoke|ban)\w*"
-        r"|remove(?!(?:prefix|suffix|whitespace|spaces|trailing|leading|ansi|color|quotes|comments|duplicates|empty|html|markdown|tags|newlines|punctuation|formatting|eventlistener|listener)\w*)\w*"
-        r"|drop(?!(?:na|_?duplicates|_?levels|box|down|zone)\w*)\w*"
-        r"|(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*\s*\.\s*truncate\w*"
-        r")\s*\("
+        r"(?i)\b(?:delete|remove|destroy|drop|truncate|revoke|ban|purge|wipe|erase|deactivate|terminate)\w*\s*\("
     ),
     "payments": re.compile(
         r"(?i)\b(?:refund|charge|payout|capture)s?\b\w*\s*[.(]"
         r"|\btransfer(?!_?(?:encoding|file|data|state|list|able|control))\w*\s*\("
+        r"|\btransfers?\s*\.\s*(?!(?:get|list|find|fetch|retrieve|search|count|map|filter|reduce|sort|slice|join|push|append|includes)(?![a-z])"
+        r"|for_?each|extend|items|keys|values)\w+\s*\("
         r"|\b(?:create|make|send|fund|money|wire|bank)_?transfer\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"
     ),
     "code-execution": re.compile(
@@ -249,6 +246,18 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"similaritySearch|load_?url|page\s*\.\s*goto|playwright|puppeteer)\b"
     ),
 }
+# Calls that share a word with a deletion. The first ones never delete a record: listeners, strings, and data frames in memory.
+_NEVER_DELETES = re.compile(
+    r"(?i:remove_?(?:all_?)?(?:event_?)?listeners?|remove_?(?:all_?|extra_?|leading_?|trailing_?)*(?:prefix|suffix|white_?spaces?|spaces|"
+    r"ansi\w*|quotes|new_?lines|punctuation|formatting)|drop_?(?:na|duplicates|levels?))|[dD]rop(?:box|down|zone)\w*")
+# The others clean or shorten a text, or delete: `truncate(text, 80)`, `truncateTable("orders")`, `removeTags(html)`, `removeTags(postId)`.
+_MAY_EDIT_A_TEXT = re.compile(r"(?i)truncate\w*|remove_?(?:color|comments|duplicates|empty|html|markdown|tags|trailing|leading)\w*")
+_EMPTIES_A_TABLE = re.compile(r"(?i)truncate_?(?:all|\w*(?:table|database|collection|schema))s?\w*")
+_HOLDS_RECORDS = re.compile(r"(?i)(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*|fh?|handle|fd")
+_HOLDS_A_TEXT = re.compile(
+    r"(?i)_|lodash|s|v|str\w*|\w*(?:text|string|utils?|helpers?|formatter|description|summary|title|content|message|body|output|result|snippet|"
+    r"line|word|name|label|tokenizer|amount|price|decimal)s?")
+_A_LENGTH = re.compile(r"(?i)[1-9][\d_]*|[\w$.]*(?:len(?:gth)?|limit|size|max|min|chars|words|tokens|width)|max\w*|n")
 _DESTRUCTIVE_SQL = re.compile(r"(?i)[\"\x27`;(]\s*(?:DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\s+\S")
 CREDENTIAL_ENV = re.compile(
     r"\bprocess\s*\.\s*env\s*(?:\.\s*([A-Z][A-Z0-9_]*)|\[\s*['\"]([A-Z][A-Z0-9_]*)['\"]\s*\])"
@@ -2257,7 +2266,8 @@ def analyze_body(
 
     # Capabilities
     for cap, pat in CAPABILITY_PATTERNS.items():
-        if pat.search(skel if cap != "external-communication" else code):
+        calls = pat.finditer(skel if cap != "external-communication" else code)
+        if any(cap != "destructive" or not _only_edits_a_value(skel, m, is_py) for m in calls):
             out.capabilities.add(cap)
     if _DESTRUCTIVE_SQL.search(code):
         out.capabilities.add("destructive")
@@ -2421,6 +2431,42 @@ _FUSED_AUTH = {"expressjwt", "jwtcheck", "checkjwt", "isauth", "isloggedin", "is
                "requireauth", "requireslogin"}
 _OPTION_OFF = re.compile(
     r"\boptional\s*=\s*True\b|\bauto_error\s*=\s*False\b|\b(?:credentialsRequired|authRequired|required)\s*:\s*false\b|['\"]anonymous['\"]")
+
+
+def _only_edits_a_value(skel: str, call: "re.Match[str]", is_py: bool) -> bool:
+    """Whether a call that is named like a deletion only shortens or cleans a value: ``truncate(text, 80)``, ``df.dropna()``."""
+    name = call.group()[:-1].rstrip()
+    if _NEVER_DELETES.fullmatch(name):
+        return True
+    if not _MAY_EDIT_A_TEXT.fullmatch(name) or _EMPTIES_A_TABLE.fullmatch(name):
+        return False
+    before = skel[max(0, call.start() - 200):call.start()]
+    method = re.search(r"([\w$]*)\s*[?!]?\.\s*\Z", before)
+    if method and method.group(1) not in ("self", "this"):
+        receiver = method.group(1)
+        if _HOLDS_RECORDS.fullmatch(receiver):
+            return False
+        return bool(_HOLDS_A_TEXT.fullmatch(receiver)) or _takes_a_length(skel, call.end() - 1)
+    if method:
+        before = before[:method.start()]
+    return not re.search(r"\bawait\s*\Z", before) and not _is_a_statement(before, skel, call.end() - 1, is_py)
+
+
+def _takes_a_length(skel: str, open_idx: int) -> bool:
+    close = lexer.find_matching(skel, open_idx)
+    args = [skel[a:b].strip() for a, b in lexer.split_args(skel, open_idx, close)] if close > 0 else []
+    return any(_A_LENGTH.fullmatch(arg) or re.match(r"\{\s*(?:length|max\w*|omission|separator)\b", arg) for arg in args)
+
+
+def _is_a_statement(before: str, skel: str, open_idx: int, is_py: bool) -> bool:
+    """Whether nothing takes the answer of a call, from the code ``before`` it."""
+    left = before.rstrip()
+    if not left or left[-1] in ";})":
+        return True
+    if "\n" in before[len(left):]:
+        return left[-1] == "{" or (is_py and left[-1] == ":") or not re.search(r"(?:[(\[,=+\-*/%&|?<>.!:]|\b(?:return|and|or|not|in|else))\Z", left)
+    close = lexer.find_matching(skel, open_idx) if left[-1] == "{" else -1
+    return close > 0 and skel[close + 1:close + 20].lstrip().startswith(";")
 
 
 def name_words(name: str) -> List[str]:

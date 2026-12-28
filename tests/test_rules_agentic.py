@@ -957,6 +957,64 @@ server.tool("delete_user", async ({ id }) => {
         self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
         self.assertIn("delete_user", found[0].message)
 
+    def tool(self, name, body, rule):
+        found = hits(scan_files({"src/server.ts": f"""
+import {{ McpServer }} from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({{ name: "demo", version: "1.0.0" }});
+server.tool("{name}", async ({{ text, amount }}) => {{
+  {body}
+  return {{ content: [] }};
+}});
+"""}), rule)
+        return [(f.severity, f.confidence) for f in found]
+
+    def test_a_name_that_starts_with_a_word_for_reading_may_go_on_to_delete(self):
+        acts = (
+            "get_or_delete_user", "find-and-delete-emails", "getOrDeleteUser", "list_then_delete_items", "findThenRemove", "count_or_wipe",
+            "fetchDelete", "search_delete", "check_and_refund_order", "listOrDropTables", "tableDrop", "drop_dropbox_table",
+        )
+        reads = (
+            "list_deleted_users", "getDeletedUsers", "listRefunds", "get_refund_status", "get_delete_status", "describe_purge_policy", "get_dropdown_options",
+        )
+        for names, expected in ((acts, [("high", "medium")]), (reads, [])):
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(expected, self.tool(name, "await go(text);", "PSC-AGENT-001"))
+
+    def test_what_the_body_of_a_read_only_tool_does_still_counts(self):
+        self.assertEqual([("high", "medium")], self.tool("get_report", 'await knex("reports").truncate();', "PSC-AGENT-001"))
+
+    def test_only_a_call_that_cleans_a_text_is_not_a_deletion(self):
+        deletes = (
+            'await knex("orders").truncate();', "await Order.truncate();", "await this.orders.truncate();", "await Order.truncate({ restartIdentity: true });",
+            "await getRepository(Order)\n    .truncate();", 'await truncate("orders");', 'const count = truncateTable("orders");', "await truncateOrders();",
+            "await handle.truncate(0);", "await db.removeTags(text);", "await removeComments(text);", "await cms.removeHtmlPage(text);", "await dns.dropZone(text);",
+        )
+        edits = (
+            "const out = truncate(text, 80);", "const out = _.truncate(text, { length: 24 });", "const out = text.truncate(80);",
+            "const out = item.about.truncate(MAX_LENGTH);", "const out = truncateToTokens(text, limit);", "go({\n    text: truncate(text, 80),\n  });",
+            "const out = removeTags(text);", "const out = removeWhitespace(text);", 'page.removeEventListener("load", go);', "const out = frame.dropna();",
+        )
+        for bodies, expected in ((deletes, [("high", "medium")]), (edits, [])):
+            for body in bodies:
+                with self.subTest(body):
+                    self.assertEqual(expected, self.tool("tool_x", body, "PSC-AGENT-001"))
+
+    def test_a_call_on_transfers_is_a_payment_unless_it_reads_them(self):
+        pays = ("await dwolla.transfers.create(text, amount);", "await client\n    .transfers\n    .initiate(amount);", "await account.transfer.create({ amount });")
+        reads = ("await dwolla.transfers.list(text);", "const ids = transfers.map(one => one.id);", "go(transfer.amount);")
+        for bodies, expected in ((pays, [("high", "medium")]), (reads, [])):
+            for body in bodies:
+                with self.subTest(body):
+                    self.assertEqual(expected, self.tool("tool_x", body, "PSC-AGENT-001"))
+
+    def test_a_name_that_only_looks_like_running_code(self):
+        runs = ("pyexec", "remoteshell", "gitbash", "execution_log_and_run_shell", "evaluate_plan_in_shell", "retrieval_exec")
+        for names, expected in ((runs, [("high", "medium")]), (("execution_status", "evaluate_response", "retrieval", "revalidate"), [])):
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(expected, self.tool(name, "await go(text);", "PSC-AGENT-003"))
+
     def test_execution_summary_and_evaluate_plans_are_not_code_execution(self):
         files = {
             "package.json": '{"dependencies": {"@modelcontextprotocol/sdk": "1.10.0"}}',
