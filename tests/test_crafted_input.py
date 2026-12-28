@@ -21,6 +21,7 @@ CASES = {
         "app.get('/q', async (req, res) => {\n"
         "  res.json(await pool.query('select ' + req.query.c + String(/[\"" + ESCAPES + "]/)));\n"
         "});\n")},
+    "long placeholder for a key": {"app.js": APP + "const key = 'sk-" + "A" + "YOUR_" * 60_000 + "';\n" + "//x\n" * 2000},
     # An open MCP server over HTTP, because only its findings ask whether it listens on the local machine.
     "long line in an MCP server": {"server.py": (
         "from fastmcp import FastMCP\n"

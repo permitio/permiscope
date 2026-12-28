@@ -1525,6 +1525,7 @@ _NOT_REQUIRED = ("include", "select", "columns", "with", "orderBy", "OR", "or", 
 _ALTERNATIVES = re.compile(r"\b(?:or|orWhere|not|whereNot)\s*\(")
 _ONE_CALL = re.compile(r"[\w$.\s]+\(")
 _OR_ELSE = re.compile(r"\?\?|\|\||\?(?!\.)|:")
+_MAX_FOLLOWED_NAMES = 50
 
 
 def _choices(text: str, skel: str) -> List[str]:
@@ -1546,15 +1547,20 @@ def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Ta
     """Who a value in JavaScript comes from: ``caller`` for the session or a record found by it, ``client`` for what the
     request holds, "" when neither is known. ``taint`` tells what the parameters of the function are."""
     known: Dict[str, Set[str]] = {}
+    following: List[str] = []
 
     def of_name(name: str) -> Set[str]:
         if name not in known:
+            if len(following) >= _MAX_FOLLOWED_NAMES:
+                return {""}
+            following.append(name)
             known[name] = set()
             values = _values_of(code, skel, name, before)
             for value in values:
                 known[name] |= origins(value)
             if taint and not values:
                 known[name] |= {who for who, names in (("client", taint.request), ("caller", taint.identity)) if name in names}
+            following.pop()
         return known[name]
 
     def origins(text: str) -> Set[str]:

@@ -1246,7 +1246,7 @@ _DECIDES = re.compile(
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
 _TRUE_DENIES = re.compile(r"(?i)expired|^(?!.*(?:verif|valid|check|ensure|require)).*expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|"
-                          r"limited|(?:^|[._])is_?\w*required$")
+                          r"limited|(?:^|[._])is_?\w{0,60}required$")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
 # Rate limits, robots.txt, liveness and file modes: letting these through on an error gives nobody access to anything.
 _NOT_ACCESS = r"RobotFileParser|can_fetch|robots\.txt|rate_?limit|throttl|heartbeat|check_environment_permissions|os\.access|\b[WRX]_OK\b"

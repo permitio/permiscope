@@ -921,7 +921,7 @@ _DECLARED_FIELDS_ONLY = {"BaseModel", "RootModel", "GenericModel", "SQLModel", "
 _ANY_FIELDS = {"TypedDict", "Schema"}
 _RECORD_BASE = re.compile(r"(?:Base|Model|Document|Entity|User)$")
 _KEEPS_EXTRA = re.compile(r"\bextra\s*=\s*(?:['\"]allow|Extra\s*\.\s*allow)|['\"]extra['\"]\s*:\s*['\"]allow")
-_OWNER_FIELDS = re.compile(r"(?m)^\s+(?:(?:user|owner|author|org|organization|tenant|workspace|account)_?id|roles?|is_(?:admin|superuser|staff|approved)|"
+_OWNER_FIELDS = re.compile(r"(?m)^[ \t]+(?:(?:user|owner|author|org|organization|tenant|workspace|account)_?id|roles?|is_(?:admin|superuser|staff|approved)|"
                            r"approved(?:_by)?|created_by)\s*:")
 _COLUMNS = re.compile(r"__tablename__|\b(?:Column|mapped_column|relationship|ForeignKey|models\s*\.\s*\w+Field)\s*\(")
 

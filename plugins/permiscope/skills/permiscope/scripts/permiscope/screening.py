@@ -272,6 +272,7 @@ def _deployment_sets_host(files: FileSet) -> bool:
     return any(_DEPLOYMENT_FILE.search(p) and _SETS_HOST.search(files.text(p)) for p in files.paths())
 
 
+@lru_cache(maxsize=64)
 def _binds_to_loopback(files: FileSet, path: str, is_mcp: bool) -> bool:
     """Whether the server in ``path`` listens on the local machine only, and nothing says that it is deployed in another way."""
     text = files.text(path)

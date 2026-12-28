@@ -2248,6 +2248,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
                 + context % "return createInnerContext({ session, orgId: opts.headers.get('x-org-id') });", client),
             "nowhere": ("export const db = drizzle();\n", unread),
             "a function that cannot be read": (context % "return { session, orgId: await currentOrg() };", unread),
+            "more names than are followed": (
+                context % ("let a0 = opts.headers.get('x-org-id');\n  " + "".join(f"let a{i}=a{i - 1};\n" for i in range(1, 700)) + "\n  return { session, orgId: a699 };"),
+                unread),
         }
         router = """
 export const docRouter = createTRPCRouter({

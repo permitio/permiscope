@@ -3480,7 +3480,7 @@ def _unauthenticated_paths(p: _Project, f: JsFile) -> Optional[List[str]]:
                 return None
             f = found[0]
         span = const
-    return _string_items(re.sub(r"\s+as\s+const\s*\Z", "", f.code[span[0]:span[1]]))
+    return _string_items(re.sub(r"(?<!\s)\s+as\s+const\s*\Z", "", f.code[span[0]:span[1]]))
 
 
 def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
