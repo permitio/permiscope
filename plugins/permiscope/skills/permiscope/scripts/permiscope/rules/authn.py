@@ -18,10 +18,9 @@ from ..redact import SECRET_PATTERNS
 from ..signals import CAPABILITY_URL, CLIENT_DIRECTIVE, IDENTITY_TOKEN, WEBHOOK_VERIFY, name_words
 from . import RuleMeta, ScanContext, rule
 from .common import (
-    CONFIG_LANGS, JS, MEMBER_QUERY, PY, REQUEST_KINDS, first_between, found_between, imports, is_const, is_stub_handler,
-    js_args, js_body_start, js_files, js_function_name, js_names, js_same_flow, js_scopes, js_set_elsewhere, jsonwebtoken_call,
-    last_named,
-    named_between, option_present, py_assigned, py_func_span, py_function_at, py_jwt_callee, py_modules,
+    CONFIG_LANGS, JS, MEMBER_QUERY, PY, REQUEST_KINDS, first_between, found_between, imports, is_const, is_static_page,
+    is_stub_handler, js_args, js_body_start, js_files, js_function_name, js_names, js_same_flow, js_scopes, js_set_elsewhere,
+    jsonwebtoken_call, last_named, named_between, option_present, py_assigned, py_func_span, py_function_at, py_jwt_callee, py_modules,
 )
 from .tokens import _issues
 
@@ -244,13 +243,16 @@ def _py_unverified(mod: Any, call: ast.Call) -> bool:
 def _py_verified_decode_nearby(mod: Any, node: ast.Call) -> bool:
     """A second, keyed decode in the same function: the unverified one only peeks (issuer, kid) to pick the key."""
     fn = py_function_at(mod, node.lineno)
-    if fn is None:
-        return False
+    return fn is not None and any(c is not node for c in _py_keyed_decodes(mod, fn))
+
+
+def _py_keyed_decodes(mod: Any, fn: ast.AST) -> List[ast.Call]:
+    """The first two decodes in a function that check the signature."""
     memo = mod.__dict__.setdefault("_keyed_decodes", {})
     if fn not in memo:
         memo[fn] = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and (py_jwt_callee(mod, c) or ("", ""))[1] == "decode"
                     and not _py_unverified(mod, c) and (_kw(c, "algorithms") is not None or len(c.args) >= 3)][:2]
-    return any(c is not node for c in memo[fn])
+    return memo[fn]
 
 
 # Claims that say who issued a token and for whom. Read unverified, they can choose the verifier.
@@ -432,18 +434,31 @@ def _py_verified_after(mod: Any, call: ast.Call) -> bool:
     return verified and all(claim in _ROUTING_CLAIMS or how in ("compared", "passed") for how, claim in _claim_flows(mod, fn, call))
 
 
-_JS_CLIENT_UI_PATH = re.compile(r"(?i)(?:^|/)(?:client|frontend|components|hooks|pages)/|\.[jt]sx$")
 _JS_SERVER_IMPORT = re.compile(r"(?i)\b(?:express|fastify|koa|hono|@nestjs|next/server|http|https)\b")
 _JS_SERVER_CODE = re.compile(
-    r"""['"]use server['"]|['"](?:next/headers|server-only|@remix-run/node|async_hooks|node:[\w/]+)['"]"""
-    r"""|\b(?:getServerSideProps|getInitialProps)\b|\bexport\s+(?:async\s+function|const)\s+(?:loader|action)\b"""
+    r"""['"]use server['"]|['"](?:next/headers|server-only|@remix-run/node|async_hooks|node-localstorage|node:[\w/]+)['"]"""
+    r"""|\b(?:getServerSideProps|getInitialProps|createServerFn)\b|\bexport\s+(?:async\s+function|const)\s+(?:loader|action)\b"""
     r"""|\b(?:req|request|ctx)\s*\.\s*(?:headers|cookies)\b|\b(?:await\s+)?cookies\s*\(\s*\)\s*\.\s*get\b|\bprisma\s*\."""
 )
-_JS_BROWSER_STORAGE = re.compile(r"\b(?:localStorage|sessionStorage)\s*\.\s*(?:get|set|remove)Item\b")
-_PY_OPT_IN_UNSECURED = re.compile(r"(?i)ALLOW_UNSECURED_JWT|allow_unsecured|unsecured_jwt")
-_PY_FORMAT_CHECK_NAME = re.compile(r"(?i)jwt|format|well_?formed|decodable|pars(?:e|able)")
-_PY_BACKCHANNEL_TOKEN = re.compile(r"(?i)(?:token_?response|token_?data|oidc_?response|oauth_?response|token_?res)\s*(?:\.\s*json\s*\(\s*\)|\[)")
-_PY_FROM_REQUEST = re.compile(r"(?i)\b(?:token_?response|token_?data|oidc_?response|oauth_?response|token_?res)\s*=\s*(?:await\s+)?(?:request|req)\s*\.")
+# What only a browser has. `document.title` and `window.start` may as well read a record and a span of time.
+_JS_BROWSER_CODE = re.compile(
+    r"\b(?:localStorage|sessionStorage)\s*\.\s*(?:get|set|remove)Item\s*\("
+    r"|(?<![\w$.])(?:React\s*\.\s*)?use(?:State|Effect|LayoutEffect|Memo|Ref|Callback|Context|Reducer)(?:\s*<[^>(\n]{0,80}>)?\s*\("
+    r"|(?<![\w$.])window\s*\.\s*(?:location|localStorage|sessionStorage|addEventListener|document|history|navigator)\b"
+    r"|(?<![\w$.])document\s*\.\s*(?:getElementById|querySelector(?:All)?|createElement|addEventListener|cookie)\b")
+_JSX_CHILD_OPENS = re.compile(r"(?<!=)>\s*\{\s*$")
+_JSX_CHILD_ENDS = re.compile(r"(?:\s*[?!]?\.\s*[\w$]+){0,4}\s*\}")
+_PY_OPT_IN_UNSECURED = re.compile(r"(?i)allow_?unsecured|unsecured_?jwt")
+_PY_CLIENT_INPUT = {"request", "req", "body", "data", "payload", "params", "args", "headers", "query", "form", "cookies"}
+# `is_jwt`, `looks_like_jwt`, `jwt_format`: names that promise nothing about who signed the token.
+_PY_FORMAT_CHECK_NAME = re.compile(
+    r"(?i)^_*(?!has|require|guard|ensure|valid)(?:(?:is|looks_?like|seems(?:_?like)?)_?(?:an?_)?(?:jwt|jws)(?:_?(?:token|string|like|shaped))?$"
+    r"|\w*?(?:_format|well_?formed|decodable|pars(?:e)?able))")
+_PY_REFUSES = re.compile(r"(?m)\braise\b|\bassert\b|\babort\s*\(|\bredirect\s*\(|\b40[13]\b|\breturn(?:\s+(?:False|None))?\s*$|"
+                         r"(?i:unauthori|forbidden|denied)")
+_PY_ASKS_ISSUER = re.compile(r"^(?:post|fetch_token|fetch_access_token|authorize_access_token|acquire_token_by_\w+)$")
+_PY_RESPONSE_NAME = re.compile(r"(?i)(?:^|_)res(?:p|ponse)?$")
+_CONFIDENCE = ("low", "medium", "high")
 
 
 def _js_key_lookup_helper(f: Any, offset: int, close: int) -> bool:
@@ -458,15 +473,20 @@ def _js_key_lookup_helper(f: Any, offset: int, close: int) -> bool:
     return bool(re.search(rf"(?i)\breturn\s+(?:await\s+)?(?:provider|secretProvider|getSecret|keyProvider)\s*\([^)]*\b{var}\s*\.\s*header\b", tail))
 
 
-def _js_browser_ui_decode(f: Any) -> bool:
-    """Client-side browser code decoding a JWT for UI/telemetry display cannot verify server signing secrets."""
+def _js_runs_in_browser(f: Any) -> str:
+    """Whether a file runs in a browser, where nobody can check a signature: "yes" by its code, "maybe" by its name."""
     if _JS_SERVER_CODE.search(f.code) or "/api/" in f.path or _JS_SERVER_IMPORT.search(f.code[:1500]):
-        return False
-    if CLIENT_DIRECTIVE.match(f.code):
-        return True
-    if _JS_BROWSER_STORAGE.search(f.code):
-        return True
-    return bool(_JS_CLIENT_UI_PATH.search(f.path))
+        return ""
+    if CLIENT_DIRECTIVE.match(f.code) or _JS_BROWSER_CODE.search(f.skel):
+        return "yes"
+    # Without the directive, what lies under `app/` is a server component.
+    return "maybe" if re.search(r"\.[jt]sx$", f.path) and not re.search(r"(?:^|/)app/", f.path) else ""
+
+
+def _js_only_rendered(f: Any, offset: int, close: int) -> bool:
+    """``<p>{decode(token)?.name}</p>``: a claim that is shown to the one who holds the token."""
+    return (_JSX_CHILD_OPENS.search(f.skel[max(0, offset - 200):offset]) is not None
+            and _JSX_CHILD_ENDS.match(f.skel, close + 1) is not None)
 
 
 _PY_UNVERIFIED_HELPER_NAME = re.compile(r"(?i)^_?(?:get|log|debug|inspect)_unverified_(?:claims|header|payload|token)")
@@ -480,48 +500,143 @@ def _py_explicit_unverified_helper(mod: Any, call: ast.Call) -> bool:
     return bool(_PY_UNVERIFIED_HELPER_NAME.match(fn.name))
 
 
-def _py_format_check_only(mod: Any, call: ast.Call) -> bool:
-    """`jwt.decode(token, options={'verify_signature': False})` used purely as a format predicate whose value is discarded."""
+def _py_references(mod: Any) -> Dict[str, List[ast.AST]]:
+    """Where a module uses each function, by the function's own name."""
+    if "_references" not in mod.__dict__:
+        found: Dict[str, List[ast.AST]] = {}
+        for node in ast.walk(mod.tree):
+            name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+            if name and isinstance(node.ctx, ast.Load):  # type: ignore[attr-defined]
+                found.setdefault(mod.imports.get(name, name).rsplit(".", 1)[-1], []).append(node)
+        mod.__dict__["_references"] = found
+    return mod.__dict__["_references"]
+
+
+def _py_refuses(mod: Any, fn: ast.AST) -> bool:
+    memo = mod.__dict__.setdefault("_refusals", {})
+    if fn not in memo:
+        memo[fn] = _PY_REFUSES.search(mod.seg(fn)) is not None
+    return memo[fn]
+
+
+def _py_answer_admits(ctx: ScanContext, name: str) -> bool:
+    """Whether code that verifies nothing itself refuses a request by what the function ``name`` answers, or hands the answer on."""
+    for mod in py_modules(ctx):
+        for node in _py_references(mod).get(name, ()):
+            fn = py_function_at(mod, node.lineno)
+            if fn is None:
+                return True  # `Depends(is_jwt)`, `before_request(is_jwt)`
+            body = _py_body(mod, fn)
+            if fn.name == name or body.verifies or _py_keyed_decodes(mod, fn):
+                continue
+            up = body.parents.get(node)
+            if not (isinstance(up, ast.Call) and up.func is node) or _py_refuses(mod, fn):
+                return True
+            while up is not None and (isinstance(up, (ast.BoolOp, ast.UnaryOp, ast.Await, ast.Compare)) or (
+                    isinstance(up, ast.Call) and (up.func is node or _call_name(up) == "bool"))):
+                up = body.parents.get(up)
+            nothing_else = isinstance(up, ast.If) and up is fn.body[-1] and not up.orelse
+            empty_handed = isinstance(up, ast.IfExp) and any(is_const(v, x) for v in (up.body, up.orelse) for x in (None, False))
+            if isinstance(up, ast.Return) or nothing_else or empty_handed:
+                return True
+    return False
+
+
+def _py_format_check_only(ctx: ScanContext, mod: Any, call: ast.Call) -> bool:
+    """A predicate named for the format of a token, which nobody takes for a proof of who sent it."""
     fn = py_function_at(mod, call.lineno)
     if fn is None or _PROVES.search(fn.name) or not _PY_FORMAT_CHECK_NAME.search(fn.name):
         return False
     body = _py_body(mod, fn)
     if not isinstance(body.parents.get(call), ast.Expr):
         return False
-    returns = body.returns
     declared = fn.returns is not None and ast.unparse(fn.returns).strip("'\"") == "bool"
-    return declared or (bool(returns) and all(_is_truth(mod, fn, v) for v in returns))
+    if not declared and not (body.returns and all(_is_truth(mod, fn, v) for v in body.returns)):
+        return False
+    memo = ctx.cache.setdefault("answers_that_admit", {})
+    if fn.name not in memo:
+        memo[fn.name] = _py_answer_admits(ctx, fn.name)
+    return not memo[fn.name]
+
+
+def _off_unless_configured(test: ast.AST) -> bool:
+    """``settings.get("ALLOW_UNSECURED_JWT", False)``, alone or with ``and``: false until somebody turns it on."""
+    if isinstance(test, ast.BoolOp):
+        return isinstance(test.op, ast.And) and any(_off_unless_configured(v) for v in test.values)
+    if not isinstance(test, ast.Call) or not test.args or _PY_CLIENT_INPUT & set((_call_name(test) or "").lower().split(".")):
+        return False
+    default = _kw(test, "default") or (test.args[1] if len(test.args) == 2 else None)
+    return is_const(default, False) and _PY_OPT_IN_UNSECURED.search(_str(test.args[0]) or "") is not None
 
 
 def _py_opt_in_unsecured(mod: Any, call: ast.Call) -> bool:
-    """Guarded behind an explicit default-off opt-in config flag (`OIDC_ALLOW_UNSECURED_JWT`) with verification elsewhere."""
+    """Behind a setting that is off by default (`OIDC_ALLOW_UNSECURED_JWT`), in a function that verifies otherwise."""
     fn = py_function_at(mod, call.lineno)
-    if fn is None or not _py_body(mod, fn).verifies:
+    if fn is None:
         return False
-    for node in ast.walk(fn):
-        if isinstance(node, ast.If) and node.body:
-            body_start = node.body[0].lineno
-            body_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
-            if body_start <= call.lineno <= body_end:
-                test_src = mod.seg(node.test)
-                if _PY_OPT_IN_UNSECURED.search(test_src) and re.search(r",\s*(?:default\s*=\s*)?False\s*\)", test_src):
-                    return True
+    body = _py_body(mod, fn)
+    node, up = call, body.parents.get(call)
+    while body.verifies and up is not None:
+        if isinstance(up, ast.If) and node in up.body and _off_unless_configured(up.test):
+            return True
+        node, up = up, body.parents.get(up)
     return False
 
 
 def _py_oidc_backchannel(mod: Any, call: ast.Call) -> bool:
-    """Token decoded directly from an OIDC back-channel `/token` response over TLS (OIDC Core 1.0 §3.1.3.7)."""
+    """The token comes from the response to a call that this code makes to the token endpoint (OIDC Core 1.0 §3.1.3.7)."""
     fn = py_function_at(mod, call.lineno)
-    if fn is None:
-        return False
-    src = mod.seg(fn)
     token = call.args[0] if call.args else _kw(call, "token") or _kw(call, "jwt")
-    if not isinstance(token, ast.Name):
+    if fn is None or token is None:
         return False
-    before = "\n".join(src.splitlines()[:max(0, call.lineno - fn.lineno + 1)])
-    if _PY_FROM_REQUEST.search(before):
-        return False
-    return bool(_PY_BACKCHANNEL_TOKEN.search(before) and re.search(rf"\b{re.escape(token.id)}\s*=\s*\w+\s*(?:\[|\.\s*get\s*\()", before))
+    bound = _py_bound(mod, fn)
+    asked, seen = False, set()
+    pending: List[Optional[ast.AST]] = [token]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Call):
+            path = (_call_name(node) or "").split(".")
+            owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+            if path[-1] == "loads" and node.args:
+                pending.append(node.args[0])
+            elif path[-1] == "json" and isinstance(owner, ast.Name) and _PY_RESPONSE_NAME.search(owner.id) and bound.get(owner.id) == [None]:
+                asked = True  # a response that the caller of this function hands over
+            elif path[-1] in ("json", "get", "read") and owner is not None:
+                pending.append(owner)
+            elif _PY_ASKS_ISSUER.match(path[-1]) and not _PY_CLIENT_INPUT & set(path):
+                asked = True
+            else:
+                return False
+        elif isinstance(node, (ast.Await, ast.Subscript, ast.Attribute)):
+            pending.append(node.value)
+        elif isinstance(node, (ast.BoolOp, ast.IfExp)):
+            pending.extend(node.values if isinstance(node, ast.BoolOp) else (node.body, node.orelse))
+        elif isinstance(node, ast.Name):
+            pending.extend(() if node.id in seen else bound.get(node.id, [None]))
+            seen.add(node.id)
+        elif not isinstance(node, ast.Constant):
+            return False
+    return asked
+
+
+def _py_bound(mod: Any, fn: ast.AST) -> Dict[str, List[Optional[ast.AST]]]:
+    """Every value that each variable of a function gets; ``None`` for one that is not plain to read, such as a parameter."""
+    memo = mod.__dict__.setdefault("_bound", {})
+    if fn not in memo:
+        memo[fn] = bound = {name: list(values) for name, values in py_assigned(mod, fn).items()}
+        times: Counter = Counter()
+        for node in ast.walk(fn):
+            if isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                bound.setdefault(node.optional_vars.id, []).append(node.context_expr)
+            elif isinstance(node, ast.arg):
+                bound.setdefault(node.arg, []).append(None)
+                times[node.arg] += 1
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                times[node.id] += 1
+        for name, count in times.items():
+            if count > len(bound.setdefault(name, [])):
+                bound[name].append(None)
+    return memo[fn]
 
 
 @rule(M001)
@@ -538,7 +653,7 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
         all_decodes = decodes + list(_js_decode_library(f))
         if not all_decodes:
             continue
-        browser_ui = _js_browser_ui_decode(f)
+        in_browser = _js_runs_in_browser(f)
         for offset, close, args in all_decodes:
             if (_js_reads_header_only(f, offset, close)
                     or _js_verifies_elsewhere(f, offset, args[0] if args else "")
@@ -549,7 +664,7 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             if times or _js_only_routes(f, offset, close):
                 yield peek(f.path, line, times)
                 continue
-            if browser_ui:
+            if in_browser == "yes" or (in_browser and _js_only_rendered(f, offset, close)):
                 yield ctx.finding(
                     M001, f.path, line,
                     "JWT is decoded without signature verification in client-side code; safe for UI display only if the backend verifies every request.",
@@ -560,8 +675,9 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
             yield ctx.finding(
                 M001, f.path, line,
                 "JWT is decoded without verifying its signature, so any client can forge its claims (user, roles, tenant).",
-                confidence="high" if _IDENTITY_SINK.search(ctx.code_line(f.path, line)) else "medium",
+                confidence=_CONFIDENCE[1 + (_IDENTITY_SINK.search(ctx.code_line(f.path, line)) is not None) - (in_browser == "maybe")],
                 evidence=["no call in this function verifies the same token"],
+                assumptions=["Assumes this component also renders on a server; in a browser the claims are only shown."] if in_browser else [],
             )
     for mod, _lib, node in [*_py_jwt_calls(ctx, "decode"), *_py_jwt_calls(ctx, "get_unverified_claims")]:
         opts = _py_options(mod, node)
@@ -577,7 +693,7 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
         else:
             continue
         if (_py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node)
-                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)):
+                or _py_format_check_only(ctx, mod, node) or _py_opt_in_unsecured(mod, node)):
             continue
         if _py_explicit_unverified_helper(mod, node):
             confidence = "medium"
@@ -1056,12 +1172,25 @@ _SYNTHETIC_ANYWHERE = re.compile(
     r"|YOUR_[A-Z0-9_]{0,60}KEY"
 )
 _PEM_HEADER_END = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
-_PEM_FILLER = re.compile(r"(?:\\+[nrt]|['\"`\s+,\\])+")
+_PEM_BREAK = re.compile(r"\\+[nrt]|%0[ADad]|&#(?:10|13|x0?[aAdD]);")
+# `Proc-Type: 4,ENCRYPTED` and its like (RFC 1421) stand between the first line and the key.
+_PEM_FIELD = re.compile(r"Proc-Type:\s*\d\s*,\s*[A-Z-]+|DEK-Info:\s*[\w-]+\s*,\s*[0-9A-Fa-f]+"
+                        r"|(?m:^)[\s'\"`+,-]*(?:Comment|Subject|[A-Za-z]+(?:-[A-Za-z0-9]+)+):.*")
+_PEM_FILLER = re.compile(r"(?m:^)[ \t]*(?:[-#*]|//)[ \t]|['\"`\s+,\\]+")
+# How the encoded forms of a private key begin: RSA and PKCS#8, EC, Ed25519, encrypted PKCS#8, and OpenSSH.
+_KEY_BODY = re.compile(r"(?<![A-Za-z0-9+/])(?:MII[\w+/]{3}IBA|MI[GH][\w+/]AgE[AB]|MHcCAQEE|MC4CAQAw|MII[\w+/]{5,8}BgkqhkiG9w0BBQ"
+                       r"|b3BlbnNzaC1rZXkt)[A-Za-z0-9+/]{24}")
 
 
-def _is_real_private_key(after_header: str) -> bool:
-    """A committed private key must carry key body material, not just a PEM header constant."""
-    return re.match(r"[A-Za-z0-9+/=]{24,}", _PEM_FILLER.sub("", after_header)) is not None
+@lru_cache(maxsize=4)
+def _holds_key_body(text: str) -> bool:
+    return _KEY_BODY.search(text) is not None
+
+
+def _is_real_private_key(text: str, header_end: int) -> bool:
+    """Whether a key follows its first line, or stands elsewhere in the file; a constant with only that line is no secret."""
+    after = _PEM_FIELD.sub("", _PEM_BREAK.sub("\n", text[header_end:header_end + 600]))
+    return re.match(r"[A-Za-z0-9+/=]{24,}", _PEM_FILLER.sub("", after)) is not None or _holds_key_body(text)
 
 
 _PRESIGNED_AWS_PREFIX = re.compile(r"(?i)X-Amz-Credential=$")
@@ -1073,9 +1202,8 @@ _BROWSER_GOOGLE_KEY = re.compile(
 
 def _is_synthetic_secret(label: str, matched: str, path: str, text: str, start: int) -> bool:
     if label == "private key":
-        hdr = _PEM_HEADER_END.search(text, start, start + 120)
-        after = text[hdr.end():hdr.end() + 400] if hdr else ""
-        if not _is_real_private_key(after):
+        header = _PEM_HEADER_END.match(text, start)
+        if header and not _is_real_private_key(text, header.end()):
             return True
     if label == "AWS access key ID" and _PRESIGNED_AWS_PREFIX.search(text[max(0, start - 40):start]):
         return True
@@ -1408,7 +1536,8 @@ _HASH_WORD = re.compile(r"(?i)hash|bcrypt|argon|scrypt|pbkdf2|encrypt|digest|der
 _JS_HASH_HOOK = re.compile(r"(?:pre\s*\(\s*['\"]save|(?i:before)(?:Create|Save|Insert|Update)|\bset\s*\(|\$extends|\$use)"
                            r"[\s\S]{0,600}?(?i:bcrypt|argon2|scrypt|hash)")
 _PY_HASH_HOOK = re.compile(r"@password\.setter|@validates\s*\(\s*['\"]password|@hybrid_property\s+def\s+password")
-_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|k_?anonymity|breach_?check|\$apr1\$|apache_?md5")
+_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|\$apr1\$|apache_?md5")
+_IS_BREACH_CHECK = re.compile(r"(?i)k_?anonymity|breach_?check")
 _SYMMETRIC_CRYPTO = re.compile(r"(?i)fernet|\baes\b|cipher|decipher|decrypt|encrypt_?file|filecrypto")
 _MODULE_SLOW_KDF = re.compile(r"(?i)\b(?:pbkdf2\w*|scrypt\w*|argon2\w*|bcrypt\w*)\b")
 _PWD = r"(?:password|passwd|pwd)"
@@ -1597,8 +1726,10 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
     for f in js_files(ctx):
         for m in _JS_FAST_HASH.finditer(f.code):
             start, end = js_scopes(f, m.start())[0]
-            if (_names_password(_PASSWORDISH, m.group(2)) or _names_password(_HASHES_PASSWORDS, js_function_name(f, m.start()))) and (
-                    not found_between(_BREACH_CHECK, f.code, start, end) and not _js_feeds_slow_hash(ctx, f, m.start())):
+            name = js_function_name(f, m.start())
+            if (_names_password(_PASSWORDISH, m.group(2)) or _names_password(_HASHES_PASSWORDS, name)) and not (
+                    _IS_BREACH_CHECK.search(name) or found_between(_BREACH_CHECK, f.code, start, end)
+                    or _js_feeds_slow_hash(ctx, f, m.start())):
                 yield fast(f.path, f.line(m.start()), m.group(1))
     for mod in py_modules(ctx):
         code = ctx.code(mod.path)
@@ -1606,7 +1737,8 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
             for m in pattern.finditer(code):
                 line = ctx.line_of(mod.path, m.start())
                 fn = py_function_at(mod, line)
-                if (pattern is _PY_HASHLIB_NEW and m.group(1).lower().startswith(("scrypt", "argon"))) or found_between(
+                if (pattern is _PY_HASHLIB_NEW and m.group(1).lower().startswith(("scrypt", "argon"))) or (
+                        fn is not None and _IS_BREACH_CHECK.search(fn.name)) or found_between(
                         _BREACH_CHECK, mod.code, *py_func_span(mod, line)):
                     continue
                 if (fn is not None and re.search(r"(?i)key", fn.name)
@@ -1800,6 +1932,29 @@ def _first_call(ctx: ScanContext, ep: Entrypoint) -> str:
     return "" if _NOT_A_GUARD.search(name.split(".")[-1]) else name
 
 
+_TRPC_MOUNT = re.compile(r"/api/trpc/(?:\[|:|\*)")
+_TRPC_ADAPTER = re.compile(r"\b(?:fetchRequestHandler|createNextApiHandler|createExpressMiddleware|createHTTPHandler|awsLambdaRequestHandler)\b")
+_AUTH_LIBRARY = re.compile(r"\b(?:toNodeHandler|toNextJsHandler|auth\.handler|NextAuth)\s*\(")
+_SIGN_OUT_ACTION = re.compile(r"(?i)(?:handle_?|on_?|do_?)?(?:sign_?out|log_?out)(?:_?action)?")
+_SOMEONES_ID = re.compile(r"(?i)(?:user|member|account|customer|employee)_?(?:id|name|email)\b")
+
+
+def _hands_over_to_library(ctx: ScanContext, ep: Entrypoint) -> bool:
+    """The mount of tRPC, whose procedures are entrypoints of their own, or of an authentication library."""
+    path = (ep.path or "").lower()
+    if ep.file not in ctx.js_files:
+        return False
+    if _TRPC_MOUNT.search(path):
+        return _TRPC_ADAPTER.search(ctx.entrypoint_code(ep)) is not None
+    return "/auth" in path and _AUTH_LIBRARY.search(ctx.entrypoint_code(ep)) is not None
+
+
+def _signs_caller_out(ctx: ScanContext, ep: Entrypoint) -> bool:
+    """An action that ends the session of the one who calls. With an id, it may end somebody else's."""
+    return (ep.kind == "server-action" and _SIGN_OUT_ACTION.fullmatch(ep.handler or "") is not None and not ep.id_params
+            and _SOMEONES_ID.search(ctx.entrypoint_code(ep)) is None)
+
+
 @rule(M011)
 def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
     eps = [e for e in ctx.entrypoints if e.kind in REQUEST_KINDS]
@@ -1807,15 +1962,12 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
     unresolved = sum(e.authn == "unknown" for e in eps)
     first_calls = Counter(_first_call(ctx, e) for e in eps if e.authn == "none")
     transports = [(s.transport_file, s.transport_line) for s in ctx.mcp_servers if s.transport_file and s.transport_line]
-    mcp_paths = {
+    # An open MCP route is reported by the MCP rules, together with the other methods of its path.
+    open_mcp_paths = {
         (e.file, (e.path or "").rstrip("/").lower())
         for e in eps
-        if any(tf == e.file and e.line <= tl <= max(e.line, e.end_line) for tf, tl in transports)
+        if e.authn == "none" and any(tf == e.file and e.line <= tl <= max(e.line, e.end_line) for tf, tl in transports)
     }
-    static_html = re.compile(
-        r"""\b(?:HTMLResponse|FileResponse|sendFile|send_file|render_template)\s*\(\s*"""
-        r"""(?:['"][^'"()]*['"]\s*\)|[^()\n]*\.html['"]\s*\))"""
-    )
     groups: Dict[Tuple[str, int], List[Entrypoint]] = {}
     for ep in eps:
         tags = set(ep.tags)
@@ -1826,25 +1978,10 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
         if any(tf == ep.file and ep.line <= tl <= max(ep.line, ep.end_line) for tf, tl in transports):
             continue
         ep_path_low = (ep.path or "").lower()
-        ep_handler_low = (ep.handler or "").lower()
-        if (ep.file, ep_path_low.rstrip("/")) in mcp_paths:
+        if (ep.file, ep_path_low.rstrip("/")) in open_mcp_paths:
             continue
-        # Auth provider mounts (Better-Auth, NextAuth), tRPC transport adapters,
-        # logout/signOut endpoints, and static admin HTML shells do not need a user session guard on the mount itself.
-        if re.search(r"/api/trpc/(?:\[|:|\*)", ep_path_low):
-            continue
-        if ep.file in ctx.js_files and "/auth" in ep_path_low:
-            ep_code = ctx.entrypoint_code(ep)
-            if re.search(r"\b(?:toNodeHandler|toNextJsHandler|auth\.handler|NextAuth)\s*\(", ep_code):
-                continue
-        if (ep.kind == "server-action" and re.search(r"(?:sign_?out|log_?out)", ep_handler_low)) or re.search(
-                r"(?:^|/)(?:sign-?out|log-?out)/?$", ep_path_low):
-            continue
-        if ep.method == "GET" and "admin" in tags and not ep.data_ops:
-            ep_code = ctx.entrypoint_code(ep)
-            if static_html.search(ep_code):
-                continue
-        if is_stub_handler(ctx, ep):
+        if _hands_over_to_library(ctx, ep) or _signs_caller_out(ctx, ep) or is_stub_handler(ctx, ep) or (
+                "admin" in tags and is_static_page(ctx, ep)):
             continue
         groups.setdefault((ep.file, ep.line), []).append(ep)
     for (path, line), group in sorted(groups.items()):

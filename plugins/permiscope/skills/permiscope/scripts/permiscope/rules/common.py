@@ -9,7 +9,7 @@ from functools import lru_cache
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .. import lexer
-from ..extract_py import _call_name
+from ..extract_py import _call_name, _str
 from ..model import Entrypoint
 from . import ScanContext, py_function_at
 
@@ -398,6 +398,32 @@ def _outer_bodies(f: Any, start: int, end: int) -> List[Tuple[int, int]]:
         if not out or body[0] >= out[-1][1]:
             out.append(body)
     return out
+
+
+_STATIC_PAGE_CALLS = {"HTMLResponse", "FileResponse", "send_file", "render_template"}
+_STATIC_JS_PAGE = re.compile(r"(?:return\s+)?(?:await\s+)?[\w$]+\s*(?:\.\s*(?:status|type|set|header)\s*\([^()\n]{0,100}\)\s*){0,3}"
+                             r"\.\s*sendFile\s*\(\s*(['\"])[^'\"()\n]{0,200}\.html\1\s*\)")
+
+
+def is_static_page(ctx: ScanContext, ep: Entrypoint) -> bool:
+    """Whether all that ``ep`` does is to send one page that the code names or spells out, so there is nothing to protect."""
+    if ep.method != "GET" or ep.data_ops:
+        return False
+    f, mod = ctx.js_files.get(ep.file), ctx.py_modules.get(ep.file)
+    if f is not None:
+        start = f.lines.line_start(ep.line)
+        bodies = [f.code[a:b].strip().rstrip(";").strip() for a, b in _outer_bodies(f, start, start + len(ctx.entrypoint_code(ep)))]
+        return bool(bodies) and all(_STATIC_JS_PAGE.fullmatch(body) for body in bodies)
+    fn = py_function_at(mod, ep.end_line) if mod is not None else None
+    if fn is None or fn.name != (ep.handler or "").split(".")[-1]:
+        return False
+    page = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    call = page[0].value if len(page) == 1 and isinstance(page[0], ast.Return) else None
+    if not isinstance(call, ast.Call) or call.keywords or len(call.args) != 1 or (
+            _call_name(call) or "").split(".")[-1] not in _STATIC_PAGE_CALLS:
+        return False
+    page_text = _str(call.args[0]) or ""
+    return page_text.endswith(".html") or page_text.lstrip().startswith("<")
 
 
 def is_stub_handler(ctx: ScanContext, ep: Entrypoint) -> bool:
