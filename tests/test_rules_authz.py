@@ -2469,12 +2469,101 @@ async def create(request: Request):
             with self.subTest(name):
                 self.assertEqual(expected, self.found({"app/models.py": source, "app/main.py": handler.replace("USE", use)}, "PSC-AUTHZ-004"))
 
+    def test_only_a_route_that_signs_the_caller_in_or_out_needs_no_admin_role(self):
+        for name, method, path, code, expected in (
+            ("login", "post", "/admin/login", "await auth.login(req.body.email, req.body.password);", []),
+            ("logout", "delete", "/admin/logout", "req.session.destroy();", []),
+            ("callback", "get", "/admin/sso/callback", "await sso.finish(req.query.code);", []),
+            ("logout of a user", "post", "/admin/users/:id/logout", "await sessionService.end(req.params.id);", [("high", "high")]),
+            ("login as a user", "post", "/admin/users/:id/login", "await impersonate(req.params.id);", [("high", "high")]),
+            ("every session ends", "delete", "/admin/sessions", "await sessionService.revokeAll();", [("high", "high")]),
+            ("every session is listed", "get", "/admin/sessions", "res.json(await sessionService.listAll());", [("high", "high")]),
+            ("login settings", "put", "/admin/settings/login", "await settings.set('login', req.body);", [("high", "high")]),
+            ("login that writes", "post", "/admin/login", "await prisma.user.update({ where: { email: 'a' }, data: { active: true } });",
+             [("high", "high")]),
+        ):
+            with self.subTest(name):
+                route = (f"const app = require('express')();\napp.{method}('{path}', requireAuth, async (req, res) => {{\n"
+                         f"  {code}\n  res.json({{ ok: true }});\n}});\n")
+                self.assertEqual(expected, self.found({"app.js": route}, "PSC-AUTHZ-003"))
+
     def test_chat_message_role_is_not_user_privilege_assignment(self):
-        code = """
-def post_chat(body):
-    return add_chat(body.msg, role=body.role)
-"""
-        self.assertEqual([], hits(scan_files({"app/chat.py": code}), "PSC-AUTHZ-006"))
+        python = "def handle(body, data, payload, msg):\n    CALL\n"
+        for name, call, expected in (
+            ("a chat call", "return add_chat(body.msg, role=body.role)", []),
+            ("over several lines", "return add_message(\n        body.msg,\n        role=body.role,\n    )", []),
+            ("a class of messages", "return ChatMessage(role=body.role, text=body.text)", []),
+            ("next to its content", "return Turn(role=body.role, content=body.content)", []),
+            ("a welcome message", "return create_user(payload.email, role=payload.role, welcome=msg)", [("high", "medium")]),
+            ("a user with a message", "return User(email=data['email'], role=data['role'], message='hi')", [("high", "medium")]),
+            ("somebody in a conversation", "return conversation.add_participant(user=data['user'], role=data['role'])", [("high", "medium")]),
+            ("after a chat call", "add_message('saved'); grant(data['id'], role=data['role'])", [("high", "medium")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"app/chat.py": python.replace("CALL", call)}, "PSC-AUTHZ-006"))
+        express = "const router = require('express').Router();\nrouter.post('/items', async (req, res) => {\n  CALL\n  res.end();\n});\n"
+        for name, call, expected in (
+            ("a chat call", "await openai.beta.threads.messages.create({ role: req.body.role, text: req.body.text });", []),
+            ("a stored message", "await prisma.message.create({ data: { role: req.body.role, userId: req.user.id } });", []),
+            ("next to its content", "history.push({\n    role: req.body.role,\n    content: req.body.content,\n  });", []),
+            ("in a list of messages", "await model.run({ messages: [{ role: req.body.role, text: req.body.text }] });", []),
+            ("an invitation with a message", "await Invite.create({ to: req.body.to, role: req.body.role, message: req.body.message });",
+             [("high", "high")]),
+            ("a reply on the same line", "await User.create({ role: req.body.role }); res.json({ message: 'created' });", [("high", "high")]),
+            ("somebody in a chat", "await prisma.chatMember.create({ data: { chatId: 1, role: req.body.role } });", [("high", "high")]),
+            ("a person with content", "await people.insert({ username: req.body.username, role: req.body.role, content });", [("high", "high")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"src/routes/items.js": express.replace("CALL", call)}, "PSC-AUTHZ-006"))
+
+    def test_a_folder_named_like_client_code_does_not_hide_a_role_from_the_request(self):
+        express = ("const router = require('express').Router();\nrouter.post('/signup', async (req, res) => {\n"
+                   "  await User.create({ email: req.body.email, role: req.body.role });\n  res.end();\n});\n")
+        for folder in ("src/modules/client", "src/store", "server/views", "app/ui"):
+            with self.subTest(folder):
+                self.assertEqual([("high", "high")], self.found({f"{folder}/users.js": express}, "PSC-AUTHZ-006"))
+        browser = "export function setRole(data) {\n  const role = data.role;\n  return save({ role });\n}\n"
+        self.assertEqual([("high", "low")], self.found({"src/components/roles.js": browser}, "PSC-AUTHZ-006"))
+        self.assertEqual([("high", "medium")], self.found({"src/services/roles.js": browser}, "PSC-AUTHZ-006"))
+        self.assertEqual([], self.found({"src/components/roles.js": "'use client'\n" + browser}, "PSC-AUTHZ-006"))
+
+    def test_what_a_failing_function_decides_is_read_from_its_code(self):
+        python = "import ipaddress, os\ndef NAME(user, doc, request, path, key):\n    try:\n        BODY\n    except Exception:\n        return True\n"
+        sure, unread = [("high", "high")], [("high", "low")]
+        for name, body, expected in (
+            ("check_auth", "return redis.get(key) is not None", sure),
+            ("is_owner", "return get_doc(doc).created_by == key", sure),
+            ("can_edit", "return get_doc(doc).editors.contains(key)", unread),
+            ("can_connect", "return ipaddress.ip_address(key) in ALLOWED", sure),
+            ("can_connect", "return ipaddress.ip_address(key).is_global", []),
+            ("require_auth", "throttle(key)\n        request.user = verify_token(request.token)", sure),
+            ("is_admin", "rate_limit(key)\n        return user.role == 'admin'", sure),
+            ("is_admin", "rate_limit(key)\n        return flags(key)", unread),
+            ("is_admin", "return rate_limit(key)", []),
+            ("is_rate_limit_allowed", "return store.incr(key) < 10", unread),
+            ("can_write", "return os.access(path, os.W_OK)", []),
+            ("can_write", "return os.access(path, os.W_OK) and shares.contains(user, path)", unread),
+            ("can_write", "return os.access(path, os.W_OK) and user.has_role('editor')", sure),
+            ("is_login_required", "return settings.login_for(path)", []),
+        ):
+            with self.subTest(name=name, body=body):
+                self.assertEqual(expected, self.found({"app/access.py": python.replace("NAME", name).replace("BODY", body)}, "PSC-AUTHZ-009"))
+        middleware = "export async function NAME(req, res, next) {\n  try {\n    BODY\n  } catch (e) {\n    CATCH\n  }\n}\n"
+        for name, body, catch, expected in (
+            ("requireAuth", "await rateLimiter.consume(req.ip); req.user = verifyToken(req.token); next();", "next();", sure),
+            ("requireAuth", "await rateLimiter.consume(req.ip); req.user = await users.byToken(req.token); next();", "next();", sure),
+            ("requireAdmin", "await rateLimiter.consume(req.ip); if (req.user.role !== 'admin') return res.end(); next();", "next();", sure),
+            ("isAllowed", "return await rateLimiter.check(req.ip);", "return true;", []),
+            ("isLoginRequired", "return config.requiresLogin(req.user);", "return true;", []),
+            ("isLoginRequired", "verifyToken(req.token); next();", "next();", sure),
+        ):
+            with self.subTest(name=name, body=body):
+                code = middleware.replace("NAME", name).replace("BODY", body).replace("CATCH", catch)
+                self.assertEqual(expected, self.found({"src/access.ts": code}, "PSC-AUTHZ-009"))
+        on_page = "export async function hasSession(page) {\n  return RECEIVER.evaluate(() => !!store.token).catch(() => true);\n}\n"
+        self.assertEqual([], self.found({"src/login.ts": on_page.replace("RECEIVER", "page")}, "PSC-AUTHZ-009"))
+        self.assertEqual([], self.found({"src/login.ts": "import { Page } from 'playwright';\n" + on_page.replace("RECEIVER", "view")}, "PSC-AUTHZ-009"))
+        self.assertEqual(sure, self.found({"src/login.ts": on_page.replace("RECEIVER", "rules")}, "PSC-AUTHZ-009"))
 
     def test_python_control_flow_try_helpers_are_not_fail_open_authz(self):
         code = """

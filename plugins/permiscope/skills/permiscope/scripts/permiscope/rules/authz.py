@@ -7,18 +7,18 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
 
 from .. import lexer
 from ..extract_py import _call_name
 from ..model import DataOp, Entrypoint, Finding
 from ..signals import (
-    CLIENT_DIRECTIVE, FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, SENSITIVE_MODEL,
+    AUTHN_CALL, CLIENT_DIRECTIVE, FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, ROLE_GATES, SENSITIVE_MODEL,
     analyze_body, name_words,
 )
 from . import RuleMeta, ScanContext, py_function_at, rule
 from .common import (
-    CODE, MEMBER_QUERY, found_between, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
+    CODE, MEMBER_QUERY, found_between, imports, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
     named_between, py_lines_span, py_modules, request_entrypoints,
 )
 
@@ -362,6 +362,10 @@ M003 = _meta(
 _ADMIN_SEGMENT = re.compile(r"(?i)(?:^|/)(?:admin|manage|management|staff|superuser|backoffice|sudo)(?:/|$|\b)")
 _ROLE_FIELD = re.compile(r"\b(?:role|roles|isAdmin|is_admin|permissions|is_superuser|is_staff|isSuperuser|isStaff)\b")
 _ROLE_ASSIGN = re.compile(r"\.\s*(?:role|roles|is_admin|isAdmin|is_superuser|is_staff|permissions)\s*=(?!=)")
+# "METHOD /path" of a route that signs the caller in or out. An id in the path makes it an operation on somebody else.
+_SIGNS_CALLER_IN_OR_OUT = re.compile(
+    r"(?i)^(?:(?!PUT|PATCH|DELETE)\w+ [^:{<\[(*]*/(?:log-?in|sign-?in|callback)|(?!PUT|PATCH)\w+ [^:{<\[(*]*/(?:log-?out|sign-?out)|"
+    r"POST [^:{<\[(*]*/sessions?)/?$")
 
 
 def _written_text(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> str:
@@ -379,19 +383,9 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
         if ep.authn != "enforced" or ep.authz != "none":
             continue
         # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role,
-        # and an admin login/auth/callback/session route authenticates the admin rather than requiring an admin role.
-        admin = (
-            "admin" in ep.tags
-            and "service-credential" not in ep.tags
-            and _ADMIN_SEGMENT.search(ep.path)
-            and not (
-                not ep.data_ops
-                and re.search(
-                    r"(?i)/(?:login|log-in|signin|sign-in|logout|log-out|signout|sign-out|callback|sessions?)/?$",
-                    ep.path,
-                )
-            )
-        )
+        # and one that signs an administrator in or out has no role to ask for yet.
+        admin = ("admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+                 and (ep.data_ops or not _SIGNS_CALLER_IN_OR_OUT.match(f"{ep.method} {ep.path}")))
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):
@@ -938,19 +932,40 @@ def _role_from_destructured_body(f: Any, op: DataOp) -> bool:
     return False
 
 
-_CHAT_ROLE_CONTEXT = re.compile(
-    r"(?i)\b(?:add_?chat|add_?(?:session_?)?message|chat_?message|chat_?session|conversation|messages?|prompt|assistant|llm|openai|anthropic|content\s*=|msg\b)"
-)
-_CLIENT_CODE_PATH = re.compile(r"(?i)(^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
+_CLIENT_FOLDER = re.compile(r"(?i)(?:^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
+_READS_REQUEST = re.compile(r"\breq(?:uest)?\s*\.\s*(?:body|query|params|json|formData|headers|cookies)\b")
+# `addChat(`, `messages.create(`, `ChatMessage(`: the call that a chat message goes to, with the role its author has in the chat.
+_TAKES_A_MESSAGE = re.compile(r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)\w*)?$")
+_TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile")
+_OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
 
 
-def _is_chat_role_assign(path: str, code: str, start: int, end: int) -> bool:
-    line_start = code.rfind("\n", 0, start) + 1
-    line_end = code.find("\n", end)
-    line = code[line_start:line_end if line_end >= 0 else len(code)]
-    if not path.endswith(".py") and _CLIENT_CODE_PATH.search(path) and "/api/" not in path:
-        return True
-    return _CHAT_ROLE_CONTEXT.search(line) is not None
+@lru_cache(maxsize=256)
+def _keys(skel: str, open_idx: int) -> FrozenSet[str]:
+    """Names of the properties of an object, or of the arguments of a call, that opens at ``open_idx``."""
+    close = lexer.find_matching(skel, open_idx)
+    items = lexer.split_args(skel, open_idx, close) if close > 0 else []
+    return frozenset(m.group() for m in (re.match(r"[\w$]+(?=\s*(?:[:=]|$))", skel[a:b]) for a, b in items) if m)
+
+
+def _is_chat_role(skel: str, start: int) -> bool:
+    """Whether the ``role`` that is written at ``start`` belongs to a chat message and not to a person."""
+    if skel[max(0, start - 200):start].rstrip()[-1:] not in tuple("({,"):
+        return False  # `user.role = data.role`, `const role = body.role`
+    message = False
+    for at in lexer.openers(skel, start, 5):
+        before = skel[max(0, at - 160):at].rstrip()
+        if skel[at] == "[":
+            message = message or re.search(r"\bmessages\s*[:=]$", before) is not None
+            continue
+        keys = _keys(skel, at)
+        if any(_OF_A_PERSON.search(key) for key in keys):
+            return False
+        message = message or "content" in keys
+        callee = re.search(r"[\w$.]+$", before) if skel[at] == "(" else None
+        if callee:
+            return (message or _TAKES_A_MESSAGE.search(callee.group()) is not None) and not _TAKES_A_PERSON.search(callee.group())
+    return message
 
 
 @rule(M006)
@@ -971,13 +986,15 @@ def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
                 yield ctx.finding(M006, path, ctx.line_of(path, start),
                                   "An access decision trusts a role or privilege value sent by the client, so any "
                                   "caller can claim it.", confidence="high")
-        for m in _ROLE_FROM_BODY.finditer(code):
-            if _is_chat_role_assign(path, code, m.start(), m.end()):
-                continue
+        roles = list(_ROLE_FROM_BODY.finditer(code))
+        skel = f.skel if f is not None else lexer.skeleton_py(code) if roles else ""
+        # Only the folder says that this runs in a browser, where nobody can grant himself anything.
+        in_browser = bool(roles) and f is not None and _CLIENT_FOLDER.search(path) is not None and not _READS_REQUEST.search(code)
+        for m in roles:
             line = ctx.line_of(path, m.start())
             ep = _entrypoint_at(ctx, path, line)
-            if not may_assign(ep):
-                yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "medium",
+            if not may_assign(ep) and not _is_chat_role(skel, m.start()):
+                yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "low" if in_browser else "medium",
                                   entrypoint=ep.id if ep is not None else None)
     for ep in request_entrypoints(ctx):
         for op in ep.data_ops if not may_assign(ep) else ():
@@ -1211,12 +1228,20 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|"
+                          r"limited|(?:^|[._])is_?\w*required$")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
-_NON_AUTHZ_FAILOPEN = re.compile(
-    r"(?i)RobotFileParser|can_fetch|robots\.txt|RateLimiter|rate_?limit|throttle|heartbeat|"
-    r"check_environment_permissions|os\.access|\b[WRX]_OK\b"
-)
+# Rate limits, robots.txt, liveness and file modes: letting these through on an error gives nobody access to anything.
+_NOT_ACCESS = r"RobotFileParser|can_fetch|robots\.txt|rate_?limit|throttl|heartbeat|check_environment_permissions|os\.access|\b[WRX]_OK\b"
+_NON_AUTHZ_FAILOPEN = re.compile(rf"(?i){_NOT_ACCESS}")
+_NON_AUTHZ_CALL = re.compile(rf"(?i)(?<![\w$.])[\w$.]{{0,80}}?(?:{_NOT_ACCESS})[\w$.]*(?:\s*\()?")
+_IDENTIFIES_CALLER = re.compile(
+    r"(?i)(?<![\w$])\w{0,60}?(?:verif|auth|token(?!_?bucket)|jwt|session|credential|api_?key|role|permi|admin|owner)\w*\s*\(|"
+    r"(?<![\w$])(?:sessions|session_?\w+|tokens|auth\w*|jwt|jose|polic(?:y|ies))\s*\.\s*\w+\s*\(|"
+    r"\b(?:req|request|ctx|g|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\w*\s*=(?!=)")
+_ANY_CALL = re.compile(r"(?<![\w$.])(?!(?:if|while|for|switch|return|await|and|or|not|in|next)\b)[\w$][\w$.]*\s*\(")
+_SAYS_ACCESS = re.compile(r"(?i)auth|login|logged|admin|owner|member|role|permi|jwt|token|access")
+_NAMES_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|uid|caller|principal|member|viewer|actor)(?![a-z])")
 _CHECKS = re.compile(
     r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|"
     r"jwt|session|token|role|access|user|owner|member|admin|tenant|principal|scope|claims|decision|\bresult\b|\bresp\b"
@@ -1235,11 +1260,26 @@ def _decides(name: str, *, allow_next: bool = False) -> bool:
     return bool(_DECIDES.search(name)) and (allow_next or not _TRUE_DENIES.search(name)) and not _OPTIONAL.search(name)
 
 
+def _access_doubt(name: str, try_body: str) -> str:
+    """How likely it is that a function which fails open decides something else than access, as a rate limit does.
+
+    Returns "sure" when all that the ``try`` does says so, "maybe" when only a name does or when the body also calls something
+    that could be the check, and "" when the ``try`` looks at the caller or nothing speaks of another subject.
+    """
+    in_name, in_body = _NON_AUTHZ_FAILOPEN.search(name), _NON_AUTHZ_FAILOPEN.search(try_body)
+    if not in_name and not in_body:
+        return ""
+    rest = _NON_AUTHZ_CALL.sub(";", try_body)
+    if any(p.search(rest) for p in (PERMISSION_CALL, AUTHN_CALL, ROLE_GATES, _IDENTIFIES_CALLER, *ROLE_COMPARISONS)):
+        return ""
+    if in_body and (in_name or not _ANY_CALL.search(rest) or not (_SAYS_ACCESS.search(name) or _NAMES_CALLER.search(rest))):
+        return "sure"
+    return "maybe"
+
+
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
     """Offset of the statement in the catch block that lets the request through."""
     has_perm = bool(PERMISSION_CALL.search(try_body))
-    if not has_perm and (_NON_AUTHZ_FAILOPEN.search(try_body) or _NON_AUTHZ_FAILOPEN.search(name)):
-        return None
     hit = _FAIL_OPEN_JS.search(f.code, *catch)
     if hit is None:
         return None
@@ -1253,6 +1293,9 @@ def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> 
 
 
 _JS_ALLOWED = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)(?=\s*(?::[^=\n]{1,200})?=\s*true\b)")
+# Playwright and Puppeteer ask the page of a browser. Flag and policy clients have methods of the same names.
+_ON_A_PAGE = re.compile(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(")
+_PAGE_CALL = re.compile(r"(?<![\w$.])(?:page|frame|locator)\s*" + _ON_A_PAGE.pattern + r"|\.\s*locator\s*\(")
 
 
 def _js_default_allow(f: Any, try_open: int, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
@@ -1277,15 +1320,18 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
             if close < 0 or not outer:
                 continue
             try_body = f.code[outer[0]:m.start()]
-            hit = _js_fails_open(f, js_function_name(f, m.start()), try_body, (open_idx, close))
+            name = js_function_name(f, m.start())
+            hit = _js_fails_open(f, name, try_body, (open_idx, close))
             if hit is None:
                 hit = _js_default_allow(f, outer[0], try_body, (open_idx, close))
-            if hit is not None:
-                yield ctx.finding(M009, f.path, f.line(hit), message, confidence="high")
+            doubt = _access_doubt(name, try_body) if hit is not None else ""
+            if hit is not None and doubt != "sure":
+                yield ctx.finding(M009, f.path, f.line(hit), message, confidence="low" if doubt else "high")
+        drives_browser = imports(f, "playwright", "playwright-core", "@playwright/test", "puppeteer", "puppeteer-core", "webdriverio")
         for m in _CATCH_TRUE.finditer(f.code):
             statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
             has_perm = bool(PERMISSION_CALL.search(statement))
-            if not has_perm and re.search(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(", statement):
+            if not has_perm and (_ON_A_PAGE if drives_browser else _PAGE_CALL).search(statement):
                 continue
             is_next = bool(re.search(r"\bnext\s*\(\s*\)", m.group(0)))
             if has_perm or (_decides(js_function_name(f, m.start()), allow_next=is_next) and _CHECKS.search(statement)):
@@ -1300,16 +1346,22 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                     try_start = node.body[0].lineno - 1
                     try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
                     try_src = "\n".join(py_lines[try_start:try_end])
-                    has_perm = bool(PERMISSION_CALL.search(try_src))
-                    if not has_perm and (_NON_AUTHZ_FAILOPEN.search(fn.name) or _NON_AUTHZ_FAILOPEN.search(try_src)):
-                        continue
-                    if not (_CHECKS.search(try_src) or has_perm):
-                        continue
-                    for stmt in _py_fails_open(fn, node):
-                        yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="high")
+                    doubt = _access_doubt(fn.name, try_src)
+                    if not doubt and not any(p.search(text) for text in (fn.name, try_src) for p in (_CHECKS, PERMISSION_CALL)):
+                        doubt = "sure" if _only_reads_an_address(node) else "maybe"
+                    for stmt in _py_fails_open(fn, node) if doubt != "sure" else ():
+                        yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="low" if doubt else "high")
 
 
 _PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
+_PY_ADDRESS = re.compile(r"(?:^|\.)ip_(?:address|network|interface)$")
+
+
+def _only_reads_an_address(node: ast.Try) -> bool:
+    """``ipaddress.ip_address(host).is_global``: what kind of address it is, without a list that says which are allowed."""
+    parts = [n for stmt in node.body for n in ast.walk(stmt)]
+    return not any(isinstance(n, ast.Compare) for n in parts) and all(
+        _PY_ADDRESS.search(_call_name(n)) for n in parts if isinstance(n, ast.Call))
 
 
 def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:
