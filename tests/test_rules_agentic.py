@@ -988,12 +988,12 @@ server.tool("{name}", async ({{ text, amount }}) => {{
         deletes = (
             'await knex("orders").truncate();', "await Order.truncate();", "await this.orders.truncate();", "await Order.truncate({ restartIdentity: true });",
             "await getRepository(Order)\n    .truncate();", 'await truncate("orders");', 'const count = truncateTable("orders");', "await truncateOrders();",
-            "await handle.truncate(0);", "await db.removeTags(text);", "await removeComments(text);", "await cms.removeHtmlPage(text);", "await dns.dropZone(text);",
+            "await handle.truncate(0);", "await db.removeTags(text);", "await removeComments(text);", "await cms.removeHtmlPage(text);", "await dns.dropZone(text);", "await db.dropLevels(text);",
         )
         edits = (
             "const out = truncate(text, 80);", "const out = _.truncate(text, { length: 24 });", "const out = text.truncate(80);",
             "const out = item.about.truncate(MAX_LENGTH);", "const out = truncateToTokens(text, limit);", "go({\n    text: truncate(text, 80),\n  });",
-            "const out = removeTags(text);", "const out = removeWhitespace(text);", 'page.removeEventListener("load", go);', "const out = frame.dropna();",
+            "const out = removeTags(text);", "const out = removeWhitespace(text);", 'page.removeEventListener("load", go);', "const out = frame.dropna();", "const out = frame.droplevel(0);",
         )
         for bodies, expected in ((deletes, [("high", "medium")]), (edits, [])):
             for body in bodies:

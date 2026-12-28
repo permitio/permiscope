@@ -249,7 +249,7 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
 # Calls that share a word with a deletion. The first ones never delete a record: listeners, strings, and data frames in memory.
 _NEVER_DELETES = re.compile(
     r"(?i:remove_?(?:all_?)?(?:event_?)?listeners?|remove_?(?:all_?|extra_?|leading_?|trailing_?)*(?:prefix|suffix|white_?spaces?|spaces|"
-    r"ansi\w*|quotes|new_?lines|punctuation|formatting)|drop_?(?:na|duplicates|levels?))|[dD]rop(?:box|down|zone)\w*")
+    r"ansi\w*|quotes|new_?lines|punctuation|formatting)|drop_?(?:na|duplicates))|droplevel|[dD]rop(?:box|down|zone)\w*")
 # The others clean or shorten a text, or delete: `truncate(text, 80)`, `truncateTable("orders")`, `removeTags(html)`, `removeTags(postId)`.
 _MAY_EDIT_A_TEXT = re.compile(r"(?i)truncate\w*|remove_?(?:color|comments|duplicates|empty|html|markdown|tags|trailing|leading)\w*")
 _EMPTIES_A_TABLE = re.compile(r"(?i)truncate_?(?:all|\w*(?:table|database|collection|schema))s?\w*")
