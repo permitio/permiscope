@@ -1053,7 +1053,7 @@ _ENV_TEMPLATE_FILE = re.compile(r"(?i)(?:^|/)\.env[.-](?:example|sample|template
 _SYNTHETIC_CRED = re.compile(r"(?i)^AKIAIOSFODNN7EXAMPLE$|your[_-]|placeholder|example|dummy|fake|xxxx|00000000|12345678")
 _SYNTHETIC_ANYWHERE = re.compile(
     r"(?i)sk-(?:ant-|proj-|live-|test-)?(?:your[-_]|placeholder|dummy|fake|example|must[-_]not[-_]echo)"
-    r"|YOUR_[A-Z0-9_]*(?:API_)?KEY"
+    r"|YOUR_[A-Z0-9_]{0,60}KEY"
 )
 _PEM_HEADER_END = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
 _PEM_FILLER = re.compile(r"(?:\\+[nrt]|['\"`\s+,\\])+")

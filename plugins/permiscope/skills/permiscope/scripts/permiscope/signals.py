@@ -131,7 +131,7 @@ AUTHN_CALL = re.compile(
     r"getAuth|getKindeServerSession|withApiAuthRequired|withAuth|authenticate|"
     r"ensureLoggedIn|ensureAuthenticated|isAuthenticated|getServerAuthSession|getUserOrThrow|requireUserId|"
     r"getLoggedInUser|getAuthenticatedUser|assertAuthenticated|get_user_from_token)\s*\("
-    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*(?:protect|api\s*\.\s*getSession)\s*\("
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*(?:protect|api\s*\.\s*getSession)\s*\("
     r"|\b(?:check|require|ensure|verify|validate|assert)_?(?i:auth(?!or|z)\w*|session\w*|login\w*|logged_?in\w*|"
     r"signed_?in\w*|api_?key\w*|bearer\w*)\s*\(|\b(?:require|ensure|assert)_?(?i:user)\s*\("
     rf"|(?<![\w$.])getUser\s*\((?:{_REQUEST_ARG})?\)|\b(?:auth|kinde|clerk|session)\w*\s*\.\s*getUser\s*\("
@@ -160,26 +160,26 @@ ROLE_CHECK = re.compile(
 )
 # What may follow `Access` in the name of a check: a word that leads to the resource, not to what proves who the caller is
 # (`verifyAccessJwt`, `checkAccessWithToken`) or to CORS (`checkAccessControlHeaders`).
-_PROVES_IDENTITY = r"\w*(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request)"
-_ACCESS_TO = rf"(?:To|For|On)(?![a-z])(?!{_PROVES_IDENTITY})\w*"
-_ACCESS_BY = rf"(?:{_ACCESS_TO}|(?:In|Of|By|With|Level|Rights?|Control|Policy)(?![a-z])(?!{_PROVES_IDENTITY})\w*)"
+_PROVES_IDENTITY = r"\w{0,60}(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request)"
+_ACCESS_TO = rf"(?:To|For|On)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}}"
+_ACCESS_BY = rf"(?:{_ACCESS_TO}|(?:In|Of|By|With|Level|Rights?|Control|Policy)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}})"
 _PERM_FN = (
     r"can|cannot|can[A-Z]\w*|can_\w+|authori[sz]e\w*|isAuthorized|is_authorized|checkPermissions?|check_permissions?|"
     r"hasPermissions?|has_permissions?|has_perms?|has_object_permission|check_object_permissions|requirePermissions?|"
     r"require_permissions?|assertCan\w*|assert_can\w*|ensureCan\w*|ensure_can\w*|isAllowed|is_allowed|isPermitted|"
     r"is_permitted|checkAccess|check_access|assertAccess|assert_access|enforce|checkResources?|check_resources?|"
     r"bulkCheck|bulk_check|batchCheck|batch_check|requireScopes?|require_scopes?|hasScope|has_scope|"
-    rf"(?:assert|require|ensure|verify|check)\w*Access{_ACCESS_BY}?|has\w*Access{_ACCESS_TO}|"
-    rf"(?:assert|require|check)\w*Permissions?{_ACCESS_BY}?|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
+    rf"(?:assert|require|ensure|verify|check)\w{{0,60}}Access{_ACCESS_BY}?|has\w{{0,60}}Access{_ACCESS_TO}|"
+    rf"(?:assert|require|check)\w{{0,60}}Permissions?{_ACCESS_BY}?|(?:assert|require|check)\w{{0,60}}Member\w{{0,60}}"
 )
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
 PERMISSION_CALL = re.compile(
     rf"(?<![\w$.])(?:[\w$]+\s*\.\s*){{0,8}}(?:{_PERM_FN})\s*\(|\b{_PERM_RECEIVER}\w*\s*\.\s*(?:check|evaluate|decide|allowed|is_allowed)\s*\("
-    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
     r"|\bauth\s*\.\s*api\s*\.\s*(?:hasPermission|userHasPermission)\s*\("
 )
 # `hasInvoiceAccess(user.id, invoiceId)` checks a record, `hasPremiumAccess(user.id)` what the caller paid for: see ``_takes_a_record``.
-_HAS_ACCESS = re.compile(r"(?<![\w$.])(?:[\w$]+\s*\.\s*){0,8}has\w*Access\s*\(")
+_HAS_ACCESS = re.compile(r"(?<![\w$.])(?:[\w$]+\s*\.\s*){0,8}has\w{0,60}Access\s*\(")
 _NOT_PERMISSION = re.compile(r"^(?:URL|MediaSource|document|navigator|window|crypto)\.|(?:^|\.)can(?:Parse|PlayType|Goback|GoForward)$")
 FORBID = re.compile(
     r"\b(?:401|403)\b|(?i:forbidden|unauthori[sz]ed|unauthenticated|permission_?denied|access_?denied|not_?authori[sz]ed)|"
@@ -939,6 +939,7 @@ _SLOT_PATTERNS = [
     re.compile(r"\.\s*(?:eq|match|(?:and|or)?[wW]here|filter)\s*\(\s*['\"](?:\w+\.)?(\w+)['\"]\s*,\s*(?:['\"]=+['\"]\s*,\s*)?([^)]+)\)"),  # .eq('id', v)
 ]
 _DRIZZLE_FILTER = re.compile(r"\b(?:eq|ne|inArray)\s*(\()\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,")  # eq(table.column, value)
+_MAX_FILTER_VALUE = 2_000
 _SHORTHAND = re.compile(r"[{,]\s*([A-Za-z_$][\w$]*)\s*(?=[,}])")
 
 
@@ -952,7 +953,7 @@ def _slots(text: str) -> List[Tuple[str, str]]:
     for m in drizzle:
         close = lexer.find_matching(skel, m.start(1))
         if close > m.end():
-            out.append((m.group(2), text[m.end():close].strip()))
+            out.append((m.group(2), text[m.end():min(close, m.end() + _MAX_FILTER_VALUE)].strip()))
     for m in _SHORTHAND.finditer(text):
         out.append((m.group(1), m.group(1)))
     return out
@@ -1725,7 +1726,7 @@ def _py_handler(code: str, offset: int) -> Optional[str]:
 _THROWS_ON_DENY = re.compile(
     r"(?i)(?:^|\.)(?:assert\w*|require\w*|ensure\w*|enforce\w*|authori[sz]e\w*|must\w*|verify\w*|validate\w*|"
     r"guard\w*|check_?object_?permissions?|check_?permissions?|check_?acl\w*|deny_?unless\w*|forbid_?unless\w*)\s*\("
-    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*protect\s*\("
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*protect\s*\("
 )
 _APPROVAL_DECLARATIVE = re.compile(
     r"(?i)(?:needs_?approval|requires?_?(?:user_?)?approval|approval_?(?:required|gate)|"
@@ -1963,8 +1964,8 @@ def _is_callers_role(code: str, skel: str, m: "re.Match[str]", taint: "_Taint") 
     return root != path and root.lower() in _CALLER_NAMES and not re.search(rf"\bof\s+\w+|\b(?:const|let|var)\s+{re.escape(root)}\b", skel[max(0, m.start() - 400): m.start()])
 
 
-_A_USER = re.compile(r"(?i)user(?:_?(?:id|uuid))?(?:\s*[?!]?\.\s*_?id)?\s*[!;]?\s*$")
-_WHOLE_REQUEST = re.compile(r"\s*(?:req|request|ctx|context|c|event)\s*(?:\.\s*(?:req|request))?\s*|.*\b(?:headers|cookies)\b.*", re.S)
+_A_USER = re.compile(r"(?i)user(?:_?(?:id|uuid))?(?:\s*[?!]?\.\s*_?id)?\s*(?:[!;]\s*)?$")
+_WHOLE_REQUEST = re.compile(r"\s*(?:req|request|ctx|context|c|event)(?:\s*\.\s*(?:req|request))?\s*|.*\b(?:headers|cookies)\b.*", re.S)
 
 
 def _parts_of(args: str) -> List[Tuple[str, str]]:

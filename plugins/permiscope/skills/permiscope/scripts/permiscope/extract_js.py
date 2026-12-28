@@ -2470,9 +2470,10 @@ _GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
 _ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
 _CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
 _LOOKS_UP = re.compile(r"\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
-_ONE_CALL = re.compile(r"\s*(?:await\s+)?[\w$.\s]+\(")
+_ONE_CALL = re.compile(r"[\w$.\s]+\(")
 _TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
 _MAX_TENANT_KEYS = 200
+_MAX_BEFORE_TENANT = 20_000
 
 
 def _context_tenants(p: _Project) -> Dict[str, str]:
@@ -2481,7 +2482,7 @@ def _context_tenants(p: _Project) -> Dict[str, str]:
     found: Dict[str, Set[str]] = {}
     for f in p.files.values():
         for m in list(_TENANT_KEY.finditer(f.skel))[:_MAX_TENANT_KEYS]:
-            value = _context_value(f, m)
+            value = _context_value(f, m) if "client" not in found.get(m.group(1), ()) else ""
             if value and not _NO_VALUE.fullmatch(value) and not _TYPE.fullmatch(value):
                 found.setdefault(m.group(1), set()).add(_who_chose(p, f, value, m.start()))
     return {key: next(who for who in ("client", "", "caller") if who in chosen) for key, chosen in found.items()}
@@ -2506,6 +2507,7 @@ def _context_value(f: JsFile, m: "re.Match[str]") -> str:
 def _who_chose(p: _Project, f: JsFile, expr: str, at: int) -> str:
     """``caller`` when a value comes from the session, or from a record found by it; ``client`` when the request holds it."""
     floor = min((k for k in lexer.openers(f.skel, at, 20) if f.skel[k] == "{" and re.search(r"(?:=>|\))\s*$", f.skel[max(0, k - 80): k])), default=0)
+    floor = max(floor, at - _MAX_BEFORE_TENANT)
     code, skel = f.code[floor:at], f.skel[floor:at]
 
     def origins(text: str, before: int, depth: int = 0) -> Set[str]:
