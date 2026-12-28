@@ -1074,6 +1074,32 @@ def lookup(item_id: str):
                     found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name)}), "PSC-AGENT-002")
                     self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
 
+    def test_only_a_verifier_that_is_always_static_needs_no_audience(self):
+        static, checked = "StaticTokenVerifier(tokens={})", "JWTVerifier(jwks_uri='https://idp.example.com/jwks', issuer='idp')"
+        server = "mcp = FastMCP('notes', auth=verifier)\n"
+        reported = {
+            "a branch": f"if DEV:\n    verifier = {static}\nelse:\n    verifier = {checked}\n" + server,
+            "a conditional": f"verifier = {static} if DEV else {checked}\n" + server,
+            "a conditional argument": f"mcp = FastMCP('notes', auth={static} if DEV else {checked})\n",
+            "assigned again": f"verifier = {static}\nif not DEV:\n    verifier = {checked}\n" + server,
+            "a helper": f"def pick():\n    if DEV:\n        return {static}\n    return {checked}\nmcp = FastMCP('notes', auth=pick())\n",
+            "an attribute": f"mcp = FastMCP('notes')\nif DEV:\n    mcp.auth = {static}\nelse:\n    mcp.auth = {checked}\n",
+            "one of several": f"mcp = FastMCP('notes', auth=MultiAuth(verifiers=[{static}, {checked}]))\n",
+            "a parameter": f"verifier = {static}\ndef build(verifier):\n    mcp = FastMCP('notes', auth=verifier)\n    mcp.run(transport='http')\nbuild({checked})\n",
+        }
+        quiet = {
+            "both branches": f"if DEV:\n    verifier = {static}\nelse:\n    verifier = {static}\n" + server,
+            "a helper that is always static": f"def pick():\n    chosen = {static}\n    return chosen\nmcp = FastMCP('notes', auth=pick())\n",
+            "a static attribute": f"mcp = FastMCP('notes')\nmcp.auth = {static}\n",
+        }
+        head = "import os\nfrom fastmcp import FastMCP\nfrom fastmcp.server.auth import MultiAuth\n" \
+            "from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier\nDEV = os.environ.get('DEV')\n"
+        for cases, expected in ((reported, [("high", "medium")]), (quiet, [])):
+            for name, code in cases.items():
+                with self.subTest(name):
+                    found = hits(scan_files({"app/server.py": f"{head}{code}mcp.run(transport='http')\n"}), "PSC-MCP-003")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
+
     def test_near_miss_agentic_and_mcp_vulnerabilities_remain_reported(self):
         # 1. Camel-case exec/shell/terminal & powershell tools still report PSC-AGENT-003
         exec_tools = scan_files({

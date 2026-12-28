@@ -1318,7 +1318,7 @@ class _Py:
             return
         auth_mod, auth_node = mod, _kw(call, "token_verifier") or _kw(call, "auth") or _kw(call, "auth_server_provider")
         if auth_node is None or (isinstance(auth_node, ast.Constant) and auth_node.value is None):
-            auth_mod, auth_node = self._assigned_auth(srv) or (mod, None)
+            auth_mod, auth_node = next(iter(self._assigned_auth(srv)), (mod, None))
         if auth_node is not None:
             srv.auth = "enforced"
             srv.auth_line = auth_node.lineno
@@ -1327,12 +1327,8 @@ class _Py:
             klass = auth_mod.classes.get(target.split(".")[-1]) if target else None
             if klass is not None:
                 verifier_src = auth_mod.seg(klass)
-            is_static_token = bool(
-                re.search(r"\bStaticTokenVerifier\b", target + " " + ctor_src + " " + auth_mod.seg(auth_node))
-                or (isinstance(auth_node, ast.Name) and re.search(rf"\b{re.escape(auth_node.id)}\s*=\s*StaticTokenVerifier\b", auth_mod.code))
-            )
             srv.audience_validated = bool(
-                is_static_token
+                all(self._is_static_verifier(m, node) for m, node in [(auth_mod, auth_node), *self._assigned_auth(srv)])
                 or re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
                 or re.search(r"\baudience\s*=|['\"]aud['\"]|check_resource_allowed\s*\(", verifier_src)
             )
@@ -1352,15 +1348,53 @@ class _Py:
             srv.origin_validation = "unknown"
             srv.evidence.append("no transport_security; recent MCP Python SDKs protect localhost hosts by default")
 
-    def _assigned_auth(self, srv: McpServer) -> Optional[Tuple[PyModule, ast.AST]]:
-        """The value of ``mcp.auth = JWTVerifier(...)``."""
+    def _is_static_verifier(self, mod: PyModule, node: Optional[ast.AST], depth: int = 0) -> bool:
+        """Whether a value can only be a ``StaticTokenVerifier``, which compares with a list of tokens and so has no audience."""
+        if depth > 3:
+            return False
+        if isinstance(node, ast.IfExp):
+            return self._is_static_verifier(mod, node.body, depth + 1) and self._is_static_verifier(mod, node.orelse, depth + 1)
+        if isinstance(node, ast.Name):
+            values = self._values_in_scope(mod, node)
+            return bool(values) and all(self._is_static_verifier(mod, value, depth + 1) for value in values)
+        if not isinstance(node, ast.Call):
+            return False
+        name = _call_name(node)
+        origin = self._import_of(mod, name) + name[len(name.split(".")[0]):]
+        if origin.startswith("fastmcp."):
+            return origin.endswith(".StaticTokenVerifier")
+        helper_mod, helper = self.p.resolve_func(mod, name)
+        if helper_mod is None or helper is None:
+            return False
+        returned = [n.value for n in _own_statements(helper) if isinstance(n, ast.Return)]
+        return bool(returned) and all(self._is_static_verifier(helper_mod, value, depth + 1) for value in returned)
+
+    def _values_in_scope(self, mod: PyModule, name: ast.Name) -> List[Optional[ast.AST]]:
+        """Everything that is assigned to a name in the innermost function, or else the module, that assigns it."""
+        around = self._parents(mod).get(id(name))
+        while around is not None:
+            if isinstance(around, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                nodes = list(_own_statements(around))
+                bound = sum(isinstance(n, ast.Name) and n.id == name.id and isinstance(n.ctx, ast.Store) for n in nodes)
+                if not isinstance(around, ast.Module) and any(arg.arg == name.id for arg, _ in _parameters(around)):
+                    return [None]
+                if bound:
+                    values = [n.value for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and any(
+                        isinstance(t, ast.Name) and t.id == name.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+                    return values if len(values) == bound else [None]  # also bound by a loop, a `with`, or an unpacking
+            around = self._parents(mod).get(id(around))
+        return []
+
+    def _assigned_auth(self, srv: McpServer) -> List[Tuple[PyModule, ast.AST]]:
+        """The values of ``mcp.auth = JWTVerifier(...)``."""
+        found: List[Tuple[PyModule, ast.AST]] = []
         for mod in self.p.modules.values():
             for node in ast.walk(mod.tree) if mod.tree is not None and ".auth" in mod.src else ():
                 if isinstance(node, ast.Assign) and not (isinstance(node.value, ast.Constant) and node.value.value is None):
                     for t in node.targets:
                         if isinstance(t, ast.Attribute) and t.attr == "auth" and self._server_of(mod, _call_name(t.value)) is srv:
-                            return mod, node.value
-        return None
+                            found.append((mod, node.value))
+        return found
 
     def _middleware_auth(self, srv: McpServer, var: str, mod: PyModule, runs: Sequence[Tuple[str, PyModule, ast.Call]]) -> Tuple[str, List[str]]:
         """(authentication, evidence) of the HTTP middleware around a server: that of its least protected way in."""
