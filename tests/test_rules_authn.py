@@ -2241,6 +2241,15 @@ export async function POST(req: Request) {
             ("src/components/badge.tsx", component, ("critical", "medium")),
             # A server component, and names of folders that servers have too.
             ("app/admin/badge.tsx", component, ("critical", "high")),
+            # The same file also runs on a server.
+            ("src/routes/badge.tsx", hook + "export function loader({ request }) { return rows(request); }\n", ("critical", "high")),
+            ("src/routes/badge.tsx", hook + "export let action = async (args) => save(args);\n", ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "const other = req.get('authorization') || window.localStorage.getItem('t');"),
+             ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "document.querySelector(event.headers.accept);"), ("critical", "high")),
+            ("src/report/user.js", "import puppeteer from 'puppeteer';" + service.replace("BROWSER", "document.querySelector('a');"),
+             ("critical", "high")),
+            ("src/report/user.js", service.replace("BROWSER", "document.querySelector('a'); await db.query(sql);"), ("critical", "high")),
             ("src/app/components/badge.jsx", component, ("critical", "high")),
             ("src/client/session.service.js", service.replace("BROWSER", ""), ("critical", "high")),
             ("src/hooks/authenticate.js", service.replace("BROWSER", ""), ("critical", "high")),
@@ -2266,6 +2275,8 @@ def NAME(token: str) -> bool:
         quiet = [
             ("is_jwt", ""), ("looks_like_jwt", ""), ("is_jwt_format", ""), ("is_well_formed", ""),
             ("is_jwt", "def kind(token):\n    return 'jwt' if is_jwt(token) else 'opaque'\n"),
+            ("is_jwt", "def kind(token):\n    readable = is_jwt(token)\n    if not readable:\n        log.info('opaque')\n    elif token:\n"
+                       "        form = 'jwt'\n    return form\n"),
             ("is_jwt", gate + "    return jwt.decode(request.token, KEY, algorithms=['HS256'])\n"),
             ("is_jwt", gate + "    return verify_token(request.token)\n"),
         ]
@@ -2275,6 +2286,10 @@ def NAME(token: str) -> bool:
             ("is_jwt", "def may_read(request):\n    return bool(request.token) and is_jwt(request.token)\n"),
             ("is_jwt", "def view(request):\n    return rows() if is_jwt(request.token) else None\n"),
             ("is_jwt", "def view(request):\n    if is_jwt(request.token):\n        return rows()\n"),
+            ("is_jwt", "def view(request):\n    if not is_jwt(request.token):\n        return error(), 400\n    return rows()\n"),
+            ("is_jwt", "def view(request):\n    ok = is_jwt(request.token)\n    if ok:\n        g.user = user(request)\n    return rows()\n"),
+            ("is_jwt", "def view(request):\n    return serve(rows, allowed=is_jwt(request.token))\n"),
+            ("is_jwt", "def view(request):\n    return 1 if is_jwt(request.token) else 0\n"),
             ("is_jwt", "@app.get('/rows')\ndef view(ok=Depends(is_jwt)):\n    return rows()\n"),
             ("is_jwt", "app.before_request(is_jwt)\n"),
         ]
@@ -2303,6 +2318,7 @@ def NAME(token: str) -> bool:
             ["reply = requests.post(TOKEN_URL)", "tokens = json.loads(reply.text)", take],
             ["tokens = oauth.fetch_token(TOKEN_URL, code=code)", "id_token = tokens.get('id_token')"],
             ["tokens = token_response.json()", take],
+            ["url = discover(ISSUER)", "tokens = requests.post(url, data=request.form).json()", take],
         ):
             with self.subTest(lines=lines):
                 self.assertEqual([("low", "low")], grade(lines))
@@ -2313,6 +2329,8 @@ def NAME(token: str) -> bool:
             ["token_data = await request.json()", "id_token = token_data['id_token']"],
             ["token_data = request.post('tokens')", "id_token = token_data['id_token']"],
             ["client.post(AUDIT_URL)", "token_data = json.loads(request.body)", "id_token = token_data['id_token']"],
+            ["tokens = requests.post(request.args['token_url']).json()", take],
+            ["url = request.form['issuer'] + '/token'", "tokens = client.fetch_token(url=url, code=code)", take],
             ["tokens = client.post(TOKEN_URL).json()", "if request.body:", "    tokens = json.loads(request.body)", take],
             ["tokens = client.post(TOKEN_URL).json()", take, "id_token = request.args['id_token'] or id_token"],
         ):
@@ -2373,9 +2391,46 @@ def NAME(token: str) -> bool:
             ("app/pw.py", python, "hash_password", "if breach_check(password): raise ValueError()", [("high", "high")]),
             ("app/pw.py", python, "hash_password", "k_anonymity.check(password)", [("high", "high")]),
             ("src/pw.ts", script, "hashPassword", "await breachCheck(password);", [("high", "high")]),
+            ("app/pw.py", python, "create_user_after_breach_check", "pass", [("high", "high")]),
+            ("src/pw.ts", script, "registerWithBreachCheck", "", [("high", "high")]),
         ):
             with self.subTest(name=name, work=work):
                 self.assertEqual(expected, self.graded({path: code.replace("NAME", name).replace("WORK", work)}, "PSC-AUTHN-009"))
+
+    def test_a_digest_is_a_cipher_key_only_when_the_function_gives_it_back(self):
+        code = ("import bcrypt, hashlib\nfrom cryptography.fernet import Fernet\ndef check(password, user):\n    return bcrypt.checkpw(password, user.hash)\n"
+                "def rotate_key(password, user):\n    LINE\n")
+        for line, expected in (
+            ("return Fernet(hashlib.sha256(password).digest())", []),
+            ("key = hashlib.sha256(password).digest()\n    return Fernet(key).decrypt(user.vault)", []),
+            ("user.digest = hashlib.sha256(password).hexdigest()\n    user.vault = Fernet(MASTER).encrypt(user.vault)", [("high", "high")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"app/keys.py": code.replace("LINE", line)}, "PSC-AUTHN-009"))
+
+    def test_a_name_that_describes_a_secret_does_not_hide_one(self):
+        value = "k9Xv2mQp7LrT" + "4wZs8NbY"
+        for line, expected in (
+            ("STOP_TOKEN = '<|im_end|>'", []), ("PAD_TOKEN = '<extra_id_0>'", []), ("SEP_TOKEN = '[unused1]'", []),
+            ("DB_SECRET_MOUNT = 'kv-prod-2'", []), ("SYSTEM_SECRET_PROMPT = 'Keep it to yourself'", []),
+            ("SESSION_SECRET = 'Env.schema.secret()'", []),
+            (f"STOP_TOKEN = '{value}'", [("high", "medium")]), (f"SPECIAL_TOKENS = '{value}'", [("high", "medium")]),
+            (f"JWT_SECRET_CLUSTER = '{value}'", [("high", "high")]), (f"AUTH_SECRET_PROMPT = '{value}'", [("high", "high")]),
+            ("SESSION_SECRET = 'letmein()'", [("high", "high")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"app/config.py": line + "\n"}, "PSC-AUTHN-004"))
+
+    def test_a_key_lookup_only_hands_the_decoded_token_on(self):
+        code = ("const { decode } = require('jsonwebtoken');\nmodule.exports = async (req, provider, token) => {\n"
+                "  const decoded = decode(token, { complete: true });\n  LINE\n  return provider(decoded.header, decoded.payload);\n};\n")
+        for line, expected in (
+            ("if (!decoded) throw new Error('unreadable');", []),
+            ("req.user = decoded.payload;", [("critical", "medium")]),
+            ("if (decoded.payload.role !== 'admin') throw new Error('forbidden');", [("critical", "medium")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"lib/key.js": code.replace("LINE", line)}, "PSC-AUTHN-001"))
 
     def test_open_actions_and_pages_are_quiet_only_when_the_code_shows_why(self):
         def action(signature, body):
@@ -2398,6 +2453,7 @@ def NAME(token: str) -> bool:
             page(["return HTMLResponse('<h1>Customers</h1>')"]), page(['"The shell."', html]), page(["return render_template('customers.html')"]),
             express("app.get('/admin', (req, res) => { res.sendFile('admin.html'); });"),
             trpc("const handler = (req) => fetchRequestHandler({ req, router });\nexport { handler as GET, handler as POST };\n"),
+            action("signOutAction(redirectTo, formData)", "await clearSession(); redirect(redirectTo);"),
         ]
         actions = [
             action("deleteBlogOutline(id)", "await prisma.outline.delete({ where: { id } });"),
@@ -2405,6 +2461,10 @@ def NAME(token: str) -> bool:
             action("forceLogoutUser(userId)", write % "userId"),
             action("signOutAction(formData)", write % "formData.get('userId')"),
             action("signOutEveryone()", "await prisma.session.deleteMany({});"),
+            action("signOutAction(email)", "await prisma.session.deleteMany({ where: { email } });"),
+            action("logoutAction(formData)", "await prisma.session.deleteMany({ where: { owner: formData.get('who') } });"),
+            trpc("export async function POST(req) { await prisma.user.update({ where: { id: req.nextUrl.search }, data: { role: 'admin' } });"
+                 " return fetchRequestHandler({ req, router }); }\n"),
             trpc("export async function POST(req) { await prisma.user.delete({ where: { id: (await req.json()).id } }); return Response.json({}); }\n"),
         ]
         pages = [
