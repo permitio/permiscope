@@ -3437,6 +3437,28 @@ def _exported_middleware(p: _Project, f: JsFile) -> Tuple[Optional[Func], List[s
 _PLAIN_CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(")
 
 
+def _unauthenticated_paths(p: _Project, f: JsFile) -> Optional[List[str]]:
+    """The paths that AuthKit's ``unauthenticatedPaths`` leaves open, written in place or in a constant; None when they can't be read."""
+    keys = list(re.compile(r"(?<![\w$.])unauthenticatedPaths\s*(?=([:,}]))").finditer(f.skel))
+    if len(keys) != 1:
+        return None
+    key = keys[0]
+    span = (key.end() + 1, _value_end(f.skel, key.end() + 1, len(f.skel))) if key.group(1) == ":" else (key.start(), key.end())
+    for _ in range(_MAX_REEXPORTS):
+        name = f.code[span[0]:span[1]].strip()
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
+            break
+        const = _const_span(f, name)
+        if const is None:
+            found = p.imported(f, name)
+            const = _const_span(found[0], found[1]) if found else None
+            if found is None or const is None:
+                return None
+            f = found[0]
+        span = const
+    return _string_items(re.sub(r"\s+as\s+const\s*\Z", "", f.code[span[0]:span[1]]))
+
+
 def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
     exported, others = _exported_middleware(p, f)
     called = [exported] + [p.resolve_func(f, name) for name in set(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(", f.skel))]
@@ -3459,14 +3481,10 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
     elif re.search(r"\bauthkitMiddleware\s*\(", code):
         # WorkOS AuthKit only blocks unauthenticated routes when middlewareAuth.enabled is true.
         if re.search(r"\bmiddlewareAuth\s*:\s*\{[^}]{0,400}\benabled\s*:\s*true\b", code, re.S):
-            mw.auth = "enforced"
-            unauth = re.search(r"\bunauthenticatedPaths\s*:\s*(\[[^\]]*\])", code, re.S)
-            if unauth:
-                patterns = _string_items(unauth.group(1))
-                if patterns is None:
-                    mw.auth = "unknown"
-                else:
-                    mw.exempt = patterns
+            exempt = _unauthenticated_paths(p, f) if "unauthenticatedPaths" in code else []
+            mw.auth, mw.exempt = ("enforced", exempt) if exempt is not None else ("unknown", [])
+        elif re.search(r"\bmiddlewareAuth\b", code) and not re.search(r"\bmiddlewareAuth\s*:\s*\{[^}]{0,400}\benabled\s*:\s*false\b", code):
+            mw.auth = "unknown"
     elif _MW_REJECT.search(code) and (_MW_CHECK.search(code) or AUTHN_CALL.search(code)):
         mw.auth = "enforced"
         mw.checks_path = (lambda path: _PathChecks(p, path, path).made(exported)) if exported else None

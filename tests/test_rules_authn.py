@@ -2183,6 +2183,32 @@ export async function POST(req: Request) {
         })
         self.assertEqual(1, len(hits(workos_mw_passive, "PSC-AUTHN-011")))
 
+    def test_authkit_leaves_open_the_paths_that_it_is_given(self):
+        middleware = "import { authkitMiddleware } from '@workos-inc/authkit-nextjs';\nBEFORE\nexport default authkitMiddleware({ middlewareAuth: AUTH });\n"
+        route = "export async function DELETE(req: Request) {\n  const { id } = await req.json();\n  await prisma.task.delete({ where: { id } });\n}\n"
+        paths = "{ enabled: true, unauthenticatedPaths: PUBLIC_PATHS }"
+        cases = {  # (before the export, the options, another file) -> how the route is protected
+            "in a constant": ("const PUBLIC_PATHS = ['/', '/api/:path*'];", paths, "", "none"),
+            "as const": ("const PUBLIC_PATHS = ['/api/:path*'] as const;", paths, "", "none"),
+            "in another file": ("import { PUBLIC_PATHS } from './paths';", paths, "export const PUBLIC_PATHS = ['/api/:path*'];", "none"),
+            "short for a property": ("const unauthenticatedPaths = ['/api/:path*'];", "{ enabled: true, unauthenticatedPaths }", "", "none"),
+            "in place": ("", "{ enabled: true, unauthenticatedPaths: ['/api/:path*'] }", "", "none"),
+            "other paths": ("const PUBLIC_PATHS = ['/', '/about'];", paths, "", "enforced"),
+            "from a package": ("import { PUBLIC_PATHS } from '@acme/paths';", paths, "", "unknown"),
+            "from a function": ("", "{ enabled: true, unauthenticatedPaths: openPaths() }", "", "unknown"),
+            "options in a constant": ("const options = { enabled: true, unauthenticatedPaths: ['/api/:path*'] };", "options", "", "unknown"),
+            "on in some environments": ("", "{ enabled: isProduction }", "", "unknown"),
+            "off": ("", "{ enabled: false }", "", "none"),
+        }
+        for name, (before, options, other, expected) in cases.items():
+            with self.subTest(name):
+                result = scan_files({
+                    "src/middleware.ts": middleware.replace("BEFORE", before).replace("AUTH }", options + " }"),
+                    "src/paths.ts": other, "src/app/api/tasks/route.ts": route,
+                })
+                self.assertEqual([expected], [ep.authn for ep in result.entrypoints if ep.path == "/api/tasks"])
+                self.assertEqual([("high", "medium")] if expected == "none" else [], [(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")])
+
     def test_near_miss_real_authn_vulnerabilities_remain_reported(self):
         # 1. Server component (.tsx), is_logged_in, default-True flag, get-secret checking claims, request token_data
         jwt_real = scan_files({
