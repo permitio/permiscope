@@ -1379,7 +1379,7 @@ class _Py:
                 if not isinstance(around, ast.Module) and any(arg.arg == name.id for arg, _ in _parameters(around)):
                     return [None]
                 if bound:
-                    values = [n.value for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and any(
+                    values: List[Optional[ast.AST]] = [n.value for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and any(
                         isinstance(t, ast.Name) and t.id == name.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
                     return values if len(values) == bound else [None]  # also bound by a loop, a `with`, or an unpacking
             around = self._parents(mod).get(id(around))

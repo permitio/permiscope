@@ -2398,7 +2398,7 @@ export const closeAccount = WRAPPER(async (PARAMS) => {
         }
         for (name, given, passed, params), expected in cases.items():
             files = {"app/actions.ts": action.replace("WRAPPER", name).replace("PARAMS", params)}
-            if given and passed:
+            if given is not None and passed is not None:
                 files["lib/auth.ts"] = wrapper.replace("WRAPPER", name).replace("GIVEN", given).replace("PASSED", passed)
             with self.subTest(f"{name}({params})", passed=passed):
                 self.assertEqual([expected] if expected else [], self.found(files, "PSC-AUTHZ-001"))
