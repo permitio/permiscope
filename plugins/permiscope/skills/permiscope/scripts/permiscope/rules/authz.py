@@ -236,8 +236,8 @@ def _guard_reads(ctx: ScanContext, ep: Entrypoint, param: str) -> bool:
     return False
 
 
-_TENANT_UNREAD = ("The query is filtered by a tenant on the request context, but the scanned code does not show where it comes from; "
-                  "this is fine if it is the caller's own tenant and not a value that the client sends.")
+_SCOPE_UNREAD = ("The query is filtered by a value that is named like the caller's own, but the scanned code does not show where it "
+                 "comes from; this is fine if it comes from the session and not from what the client sends.")
 
 
 @rule(M001)
@@ -275,7 +275,7 @@ def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
             evidence.append("data access is delegated to code that could not be resolved")
         elif any(op.scope_unread for op in ops):
             confidence = "low"
-            assumptions.append(_TENANT_UNREAD)
+            assumptions.append(_SCOPE_UNREAD)
         elif "scoped-query" in authz:
             confidence = "medium"
         elif ctx.schema.has_rls(ops[0].model):
@@ -334,7 +334,7 @@ def _authz_002(ctx: ScanContext) -> Iterator[Finding]:
             assumptions = (
                 [f"PostgreSQL row-level security is enabled on `{op.model}` in SQL migrations; "
                  "verify that the policy covers this operation and database role."]
-                if rls else [_TENANT_UNREAD] if op.scope_unread else []
+                if rls else [_SCOPE_UNREAD] if op.scope_unread else []
             )
             yield ctx.finding(
                 M002, op.file or ep.file, op.line,

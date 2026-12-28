@@ -86,7 +86,7 @@ class DataOp(_Dict):
     raw_body: bool = False
     guarded: bool = False
     unguarded_mutation: bool = False
-    # Filtered by a tenant on the request context that nothing in the scan puts there.
+    # Filtered by a value named like the caller's (`ctx.orgId`, the `user` of a wrapped action) whose source is not in the scan.
     scope_unread: bool = False
     # An object named like a message (`QuoteRequest(**data)`) that nothing in the scan is seen to save.
     unsaved: bool = False

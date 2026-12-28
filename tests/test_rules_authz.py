@@ -2364,6 +2364,45 @@ export const updateAccount = validatedActionWithUser(schema, async (data, _, use
 """
         self.assertEqual([], hits(scan_files({"app/actions.ts": action}), "PSC-AUTHZ-001"))
 
+    def test_wrapper_tells_which_parameter_of_a_server_action_is_the_caller(self):
+        wrapper = """
+import { auth } from '@/auth';
+export function WRAPPER(action) {
+  return async (GIVEN) => {
+    const session = await auth();
+    if (!session) throw new Error('Unauthorized');
+    return action(PASSED);
+  };
+}
+"""
+        action = """
+'use server';
+import { WRAPPER } from '../lib/auth';
+export const closeAccount = WRAPPER(async (PARAMS) => {
+  await db.delete(users).where(eq(users.id, user.id));
+});
+"""
+        cases = {  # (wrapper, its parameters, what it passes on, the parameters of the action) -> the finding
+            ("withAuth", "...args", "...args", "reason, user"): ("high", "high"),
+            ("actionWithUser", "reason, user", "reason, user", "reason, user"): ("high", "high"),
+            ("withAuth", "user, reason", "session, user, reason", "session, user, reason"): ("high", "high"),
+            ("withAuth", "input", "{ input, user: input.user }", "{ input, user }"): ("high", "high"),
+            ("withAuth", "...args", "session.user, ...args", "user, reason"): None,
+            ("withAuth", "input", "input, session.user", "input, user"): None,
+            ("withAuth", "input", "{ input, user: session.user }", "{ input, user }"): None,
+            # The wrapper is not in the scan.
+            ("withAuth", None, None, "reason, user"): ("high", "low"),
+            ("withAuth", None, None, "session, user"): ("high", "high"),
+            ("actionWithUser", None, None, "ctx, user"): ("high", "medium"),
+            ("actionWithUser", None, None, "reason, user"): None,
+        }
+        for (name, given, passed, params), expected in cases.items():
+            files = {"app/actions.ts": action.replace("WRAPPER", name).replace("PARAMS", params)}
+            if given and passed:
+                files["lib/auth.ts"] = wrapper.replace("WRAPPER", name).replace("GIVEN", given).replace("PASSED", passed)
+            with self.subTest(f"{name}({params})", passed=passed):
+                self.assertEqual([expected] if expected else [], self.found(files, "PSC-AUTHZ-001"))
+
     def test_admin_login_and_session_routes_are_not_bfla(self):
         code = """
 import express from 'express';

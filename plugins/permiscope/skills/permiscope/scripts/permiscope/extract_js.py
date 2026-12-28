@@ -29,6 +29,7 @@ from .signals import (
     BodyAnalysis,
     Hit,
     _names_in_pattern,
+    _Taint,
     _value_of,
     analyze_body,
     classify_name,
@@ -2525,9 +2526,10 @@ class _Builder:
 
     def analyze_handler(self, fn: Optional[Func], *, id_params: Sequence[str], identity_vars: Sequence[str] = (),
                         request_vars: Sequence[str] = (), validated_vars: Sequence[str] = (),
-                        credential_vars: Optional[Dict[str, str]] = None, depth: int = 0) -> Tuple[BodyAnalysis, List[str], bool]:
+                        credential_vars: Optional[Dict[str, str]] = None, assumed_vars: Sequence[str] = (),
+                        depth: int = 0) -> Tuple[BodyAnalysis, List[str], bool]:
         """Analyze a handler, the calls it makes one level deep, and the function whose result it returns.
-        Returns (analysis, evidence, has_unresolved_delegation)."""
+        ``assumed_vars`` are request variables that may hold the caller. Returns (analysis, evidence, has_unresolved_delegation)."""
         if fn is None:
             return BodyAnalysis(), [], True
         f = self.p.files[fn.file]
@@ -2535,12 +2537,12 @@ class _Builder:
         code = f.code[fn.body_start: fn.body_end]
         tenants = self.p.tenants(code)
         known = [*identity_vars, *(f"ctx.{key}" for key, who in tenants.items() if who == "caller")]
-        assumed = [f"ctx.{key}" for key, who in tenants.items() if not who]
+        assumed = [*assumed_vars, *(f"ctx.{key}" for key, who in tenants.items() if not who)]
 
         def analyze(callers: Sequence[str]) -> BodyAnalysis:
             return analyze_body(
-                code, "javascript", id_params=id_params, identity_vars=callers, line_offset=f.line(fn.body_start) - 1,
-                config=self.config, request_vars=req_vars, validated_vars=validated_vars, credential_vars=credential_vars,
+                code, "javascript", id_params=id_params, identity_vars=callers, line_offset=f.line(fn.body_start) - 1, config=self.config,
+                request_vars=[x for x in req_vars if x not in callers], validated_vars=validated_vars, credential_vars=credential_vars,
             )
 
         body = analyze(known)
@@ -3858,6 +3860,82 @@ def _next_api_page(p: _Project, b: _Builder, path: str, f: JsFile, route_path: s
     b.out.append(ep)
 
 
+_CALLER_PARAM = re.compile(r"(?i)(?:current_?)?(?:user|session|auth|actor|principal|caller|viewer|identity)")
+_WRAPPER_PASSES_A_USER = re.compile(r"(?i)\w*with_?(?:current_?)?user")
+_WRAPPER_CHECKS_A_USER = re.compile(r"(?i)with_?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user")
+_CALLBACK_NAME = re.compile(r"(?i)\w*(?:action|handler|callback|function)|fn|func|cb|run|next")
+
+
+def _caller_params(p: _Project, fn: Func, wrappers: Sequence[Mw]) -> Tuple[List[str], List[str]]:
+    """The parameters of a wrapped action that hold the caller, and those that may: ``withUser(async (input, user) => ...)``.
+
+    The wrapper's own code tells which arguments come from the session. When that cannot be read, the last parameter is the
+    caller if the wrapper is named for passing a user, and may be the caller if it is named for a check of the user."""
+    wrapper = wrappers[-1] if wrappers else None
+    if wrapper is None:
+        return [], []
+    name = wrapper.name.partition("(")[0]
+    g = p.files[wrapper.file]
+    target = p.resolve_func(g, name)
+    chosen = _arguments_by_origin(p, target, fn) if target is not None else None
+    if chosen is not None:
+        return chosen
+    last = fn.params[-1] if len(fn.params) > 1 else ""
+    if not _CALLER_PARAM.fullmatch(last) or any(re.fullmatch(r"(?i)session|ctx|context|auth", x) for x in fn.params[:-1]):
+        return [], []
+    if target is None and _WRAPPER_PASSES_A_USER.fullmatch(name):
+        return [last], []
+    return [], [last] if _WRAPPER_CHECKS_A_USER.search(name) else []
+
+
+def _functions_made(f: JsFile, fn: Func) -> List[Func]:
+    """A function, the function that it returns, and so on: ``(role) => (action) => async (input) => ...``."""
+    out = [fn]
+    while len(out) < _MAX_DELEGATION:
+        fn = out[-1]
+        span = (fn.body_start, fn.body_end)
+        made = _made_function(f, fn) if f.skel[fn.body_start: fn.body_start + 1] == "{" else _inline_func(f, span, fn.name) if _is_function_arg(f, span) else None
+        if made is None:
+            break
+        out.append(made)
+    return out
+
+
+def _arguments_by_origin(p: _Project, wrapper: Func, action: Func) -> Optional[Tuple[List[str], List[str]]]:
+    """What a wrapper gives the parameters of the action that it calls: (from the session, not known). None when no call is found."""
+    f = p.files[wrapper.file]
+    made = _functions_made(f, wrapper)
+    names = {name for one in made for name in one.params if re.fullmatch(r"[\w$]+", name)}
+    called = [(m.group(1), m.end() - 1) for m in _PLAIN_CALL.finditer(f.skel, wrapper.body_start, wrapper.body_end) if m.group(1) in names]
+    called += [(m.group(1), m.end() - 1) for m in re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*(?:handler|action)\s*\(").finditer(
+        f.skel, wrapper.body_start, wrapper.body_end) if m.group(1) in names]
+    if len({name for name, _ in called}) > 1:
+        called = [one for one in called if _CALLBACK_NAME.fullmatch(one[0])]
+    if len({name for name, _ in called}) != 1:
+        return None
+    sent = _Taint(request=set(made[-1].params) - {called[0][0]}, raw_body=set(), validated=set(), identity=set(), fetched=set())
+    origins: Dict[str, Set[str]] = {}
+    for _, open_idx in called:
+        close = lexer.find_matching(f.skel, open_idx)
+        spans = lexer.split_args(f.skel, open_idx, close) if close > 0 else []
+        for i, (param, parts) in enumerate(action.param_specs or [(x, []) for x in action.params]):
+            for name, given in _given_to(f, spans, i, param, parts):
+                start = max(wrapper.start, open_idx - _MAX_BEFORE_TENANT)
+                origins.setdefault(name, set()).add(who_chose(f.code[start:open_idx], f.skel[start:open_idx], given, open_idx - start, sent) if given else "client")
+    return [x for x, who in origins.items() if who == {"caller"}], [x for x, who in origins.items() if "client" not in who and "" in who]
+
+
+def _given_to(f: JsFile, spans: Sequence[Tuple[int, int]], index: int, param: Optional[str], parts: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """(name in the action, the expression it is given) for one parameter; "" for what a spread or nothing gives."""
+    given = f.code[spans[index][0]: spans[index][1]].strip() if index < len(spans) else ""
+    if any(f.skel[a:b].lstrip().startswith("...") for a, b in spans[: index + 1]):
+        given = ""
+    if param:
+        return [(param, given)]
+    entries, _ = _object_arg_entries(given)
+    return [(alias, entries.get(key, "") if given.startswith("{") else given) for key, alias in parts]
+
+
 def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
     candidates: List[Tuple[str, Func, List[Mw]]] = []
     if re.match(r"\s*['\"]use server['\"]", f.code):
@@ -3878,17 +3956,10 @@ def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
         if name in seen:
             continue
         seen.add(name)
-        auth_wrapped = any(
-            re.search(r"(?i)with_?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user", w.name)
-            for w in wrappers
-        )
-        id_vars = [
-            x for x in fn.params[1:]
-            if auth_wrapped and re.fullmatch(r"(?i)(?:current_?)?user|session|auth|actor|principal|caller|identity", x)
-        ]
-        req_vars = [x for x in fn.params if x not in id_vars]
+        callers, maybe = _caller_params(p, fn, wrappers)
+        req_vars = [x for x in fn.params if x not in callers]
         ids = [x for x in req_vars if ID_NAME.match(x)]
-        body, via, unresolved = b.analyze_handler(fn, id_params=ids, identity_vars=id_vars, request_vars=req_vars)
+        body, via, unresolved = b.analyze_handler(fn, id_params=ids, identity_vars=callers, request_vars=req_vars, assumed_vars=maybe)
         ep = b.make(
             kind="server-action", method="POST", path=name, framework="nextjs", file=path, line=fn.line,
             end_line=fn.end_line, handler=name, mws=wrappers, body=body, via=via, unresolved_calls=unresolved,
