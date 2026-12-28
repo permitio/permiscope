@@ -364,8 +364,22 @@ _ROLE_FIELD = re.compile(r"\b(?:role|roles|isAdmin|is_admin|permissions|is_super
 _ROLE_ASSIGN = re.compile(r"\.\s*(?:role|roles|is_admin|isAdmin|is_superuser|is_staff|permissions)\s*=(?!=)")
 # "METHOD /path" of a route that signs the caller in or out. An id in the path makes it an operation on somebody else.
 _SIGNS_CALLER_IN_OR_OUT = re.compile(
-    r"(?i)^(?:(?!PUT|PATCH|DELETE)\w+ [^:{<\[(*]*/(?:log-?in|sign-?in|callback)|(?!PUT|PATCH)\w+ [^:{<\[(*]*/(?:log-?out|sign-?out)|"
-    r"POST [^:{<\[(*]*/sessions?)/?$")
+    r"(?i)^(?!.*/(?:users|members|accounts|customers|all|impersonat\w*)/)(?:(?!PUT|PATCH|DELETE)\w+ [^:{<\[(*]*/(?:log-?in|sign-?in|callback)|"
+    r"(?!PUT|PATCH)\w+ [^:{<\[(*]*/(?:log-?out|sign-?out)|POST [^:{<\[(*]*/sessions?)/?$")
+# A handler that names a person without a password, or hands on all that it was sent, may work on somebody else.
+_NAMES_SOMEONE = re.compile(
+    r"(?i)(?:(?<![\w$.])|\b(?:body|query|params|form|json|input|data|payload)\s*\??\.\s*)"
+    r"(?:(?:user|member|account|customer|employee|target)_?(?:id|name)|e_?mail)\b(?!\s*=(?!=))|every_?(?:body|one)|all_?(?:users|sessions)")
+_HANDS_ON_BODY = re.compile(r"(?i)[(,]\s*(?:await\s+)?(?:req|request)\s*\.\s*(?:body|json(?:\s*\(\s*\))?)\s*[,)]")
+_PASSWORD = re.compile(r"(?i)password|passcode|passwd")
+
+
+def _signs_caller_in_or_out(ctx: ScanContext, ep: Entrypoint) -> bool:
+    if ep.data_ops or not _SIGNS_CALLER_IN_OR_OUT.match(f"{ep.method} {ep.path}"):
+        return False
+    code = ctx.entrypoint_code(ep)
+    handed_on = _HANDS_ON_BODY.search(code) and not re.search(r"(?i)in/?$", ep.path)  # `login(req.body)` takes a name and a password
+    return _PASSWORD.search(code) is not None or not (handed_on or _NAMES_SOMEONE.search(code))
 
 
 def _written_text(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> str:
@@ -385,7 +399,7 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
         # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role,
         # and one that signs an administrator in or out has no role to ask for yet.
         admin = ("admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
-                 and (ep.data_ops or not _SIGNS_CALLER_IN_OR_OUT.match(f"{ep.method} {ep.path}")))
+                 and not _signs_caller_in_or_out(ctx, ep))
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):
@@ -936,7 +950,8 @@ _CLIENT_FOLDER = re.compile(r"(?i)(?:^|/)(?:components|hooks|frontend|client|ui|
 _READS_REQUEST = re.compile(r"\breq(?:uest)?\s*\.\s*(?:body|query|params|json|formData|headers|cookies)\b")
 # `addChat(`, `messages.create(`, `ChatMessage(`: the call that a chat message goes to, with the role its author has in the chat.
 _TAKES_A_MESSAGE = re.compile(r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)\w*)?$")
-_TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile")
+_TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile|owner|moderator|operator|staff|employee|person|people|"
+                             r"collaborator|contact|customer|role")
 _OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
 
 
@@ -1228,7 +1243,7 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|"
+_TRUE_DENIES = re.compile(r"(?i)expired|^(?!.*(?:verif|valid|check|ensure|require)).*expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|"
                           r"limited|(?:^|[._])is_?\w*required$")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
 # Rate limits, robots.txt, liveness and file modes: letting these through on an error gives nobody access to anything.
@@ -1239,8 +1254,14 @@ _IDENTIFIES_CALLER = re.compile(
     r"(?i)(?<![\w$])\w{0,60}?(?:verif|auth|token(?!_?bucket)|jwt|session|credential|api_?key|role|permi|admin|owner)\w*\s*\(|"
     r"(?<![\w$])(?:sessions|session_?\w+|tokens|auth\w*|jwt|jose|polic(?:y|ies))\s*\.\s*\w+\s*\(|"
     r"\b(?:req|request|ctx|g|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\w*\s*=(?!=)")
-_ANY_CALL = re.compile(r"(?<![\w$.])(?!(?:if|while|for|switch|return|await|and|or|not|in|next)\b)[\w$][\w$.]*\s*\(")
-_SAYS_ACCESS = re.compile(r"(?i)auth|login|logged|admin|owner|member|role|permi|jwt|token|access")
+# What may be the check beside a rate limit: a call that does more than answer, log, or convert, a comparison of two values,
+# or a field of the caller that is tested or returned.
+_MAY_CHECK = re.compile(
+    r"(?i)(?<![\w$.])(?!(?:if|while|for|switch|return|await|and|or|not|in|next|str|int|float|len|bool|print|number|string|boolean)\s*\(|"
+    r"(?:(?:self|this)\s*\.\s*)?_?(?:log|logger|logging|console|metrics?|time|date|datetime|json|math|res|response|reply|nextresponse)\s*\.)"
+    r"[\w$][\w$.]*\s*\(|"
+    r"[\w$)\]]\s*[!=]==?\s*(?!(?:true|false|null|none|undefined)\b)[A-Za-z_$]|"
+    r"(?:\b(?:return|if|and|or|not)\b|[!(]|&&|\|\|)\s*(?:(?:req|request|ctx)\s*\.\s*)?(?:user|caller|principal|member|viewer|actor)\s*\??\.")
 _NAMES_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|uid|caller|principal|member|viewer|actor)(?![a-z])")
 _CHECKS = re.compile(
     r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|"
@@ -1263,7 +1284,7 @@ def _decides(name: str, *, allow_next: bool = False) -> bool:
 def _access_doubt(name: str, try_body: str) -> str:
     """How likely it is that a function which fails open decides something else than access, as a rate limit does.
 
-    Returns "sure" when all that the ``try`` does says so, "maybe" when only a name does or when the body also calls something
+    Returns "sure" when all that the ``try`` does says so, "maybe" when only a name does or when the body also holds something
     that could be the check, and "" when the ``try`` looks at the caller or nothing speaks of another subject.
     """
     in_name, in_body = _NON_AUTHZ_FAILOPEN.search(name), _NON_AUTHZ_FAILOPEN.search(try_body)
@@ -1272,9 +1293,7 @@ def _access_doubt(name: str, try_body: str) -> str:
     rest = _NON_AUTHZ_CALL.sub(";", try_body)
     if any(p.search(rest) for p in (PERMISSION_CALL, AUTHN_CALL, ROLE_GATES, _IDENTIFIES_CALLER, *ROLE_COMPARISONS)):
         return ""
-    if in_body and (in_name or not _ANY_CALL.search(rest) or not (_SAYS_ACCESS.search(name) or _NAMES_CALLER.search(rest))):
-        return "sure"
-    return "maybe"
+    return "sure" if in_body and not _MAY_CHECK.search(rest) else "maybe"
 
 
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
@@ -1347,14 +1366,16 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                     try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
                     try_src = "\n".join(py_lines[try_start:try_end])
                     doubt = _access_doubt(fn.name, try_src)
-                    if not doubt and not any(p.search(text) for text in (fn.name, try_src) for p in (_CHECKS, PERMISSION_CALL)):
-                        doubt = "sure" if _only_reads_an_address(node) else "maybe"
+                    if not doubt and not any(p.search(text) for text in (fn.name, try_src) for p in (_CHECKS, PERMISSION_CALL, _NAMES_CALLER)):
+                        doubt = "sure" if _REACHES.search(fn.name) and _only_reads_an_address(node) else "maybe"
                     for stmt in _py_fails_open(fn, node) if doubt != "sure" else ():
                         yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="low" if doubt else "high")
 
 
 _PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
 _PY_ADDRESS = re.compile(r"(?:^|\.)ip_(?:address|network|interface)$")
+# `can_connect`, `_proxy_can_reach`: about a network, unlike `network_guard`.
+_REACHES = re.compile(r"(?i)(?:^|_)(?:can|may)(?:_|$)")
 
 
 def _only_reads_an_address(node: ast.Try) -> bool:
