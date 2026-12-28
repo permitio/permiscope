@@ -105,12 +105,25 @@ _UNTRUSTED_SOURCE = re.compile(
     r"(?i)\b(?:browse|scrape|crawl|read_?emails?|readInbox|(?:the|your|my|their|his|her|a|an|user'?s?|person'?s?)\s+(?:e-?mail\s+)?inbox|"
     r"search_?web|web_?search|tavily|serpapi|similarity_?search|similaritySearch|load_?url|playwright|puppeteer)\b"
 )
+_READ_ONLY_TOOL_NAME = re.compile(
+    r"^(?:(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)(?:_|-|[A-Z])|"
+    r"(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)$)"
+)
+_NON_DESTRUCTIVE_DROP = re.compile(r"(?i)dropbox|dropdown|dropzone|drag[_-]?and[_-]?drop|dragAndDrop|backdrop|teardrop|raindrop")
+_NON_EXEC_TOOL_NAME = re.compile(
+    r"(?i)(?:execution_(?:summary|output|log|logs|status|history|result|results|info|detail|details|report)|"
+    r"symbolic_execution|evaluate_(?:candidate|plan|plans|response|answer|quality|score|metric|result|model)|"
+    r"self_evaluate|retrieval|revalidate|interval)"
+)
 _NAME_CAPS = {
-    "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
+    "destructive": re.compile(r"(?i)(?:delete|remove|destroy|purge|revoke|wipe|erase|truncate|(?:^|[_-])drop(?:$|[_-]|(?=[A-Z])))"),
     "payments": re.compile(r"(?i)refund|charge|payout|transfer_?funds|send_?money|capture_?payment|issue_?credit"),
     "external-communication": re.compile(r"(?i)send|e_?mail|notify|post_?message|sms|tweet|publish"),
     "untrusted-input": re.compile(r"(?i)fetch_?url|read_?url|browse|scrape|crawl|search.*web|web.*search|read_?e?mails?|inbox"),
-    "code-execution": re.compile(r"(?i)exec|shell|bash|terminal|eval|python_?repl|run_?(?:code|command|script|python|sql|query)"),
+    "code-execution": re.compile(
+        r"(?i)(?:^|[_-])(?:exec|execute|shell|bash|terminal|eval|evaluate)(?:$|[_-]|(?=[A-Z]))"
+        r"|(?:execute|exec|eval)[A-Z]|python_?repl|run_?(?:code|command|script|python|sql|query)"
+    ),
 }
 PERMISSION_MODE = re.compile(
     r"permissionMode\s*:\s*['\"]bypassPermissions['\"]|permission_mode\s*=\s*['\"]bypassPermissions['\"]"
@@ -206,7 +219,15 @@ def _capabilities(body: BodyAnalysis, name: str, description: str, inputs: Seque
     caps = set(body.capabilities)
     if "untrusted-input" in caps and not _reads_untrusted(handler_code, inputs, lang):
         caps.discard("untrusted-input")
+    read_only = bool(_READ_ONLY_TOOL_NAME.search(name))
     for cap, pat in _NAME_CAPS.items():
+        if cap in ("destructive", "payments") and read_only:
+            continue
+        if cap == "destructive" and _NON_DESTRUCTIVE_DROP.search(name) and not re.search(
+                r"(?i)delete|remove|destroy|purge|revoke|wipe|erase|truncate", name):
+            continue
+        if cap == "code-execution" and _NON_EXEC_TOOL_NAME.search(name):
+            continue
         if pat.search(name):
             caps.add(cap)
     if description and _UNTRUSTED_SOURCE.search(description):
@@ -1309,8 +1330,14 @@ class _Py:
             klass = auth_mod.classes.get(target.split(".")[-1]) if target else None
             if klass is not None:
                 verifier_src = auth_mod.seg(klass)
+            is_static_token = bool(
+                re.search(r"\bStaticTokenVerifier\b", target + " " + ctor_src + " " + auth_mod.seg(auth_node))
+                or (isinstance(auth_node, ast.Name) and re.search(rf"\b{re.escape(auth_node.id)}\s*=\s*StaticTokenVerifier\b", auth_mod.code))
+                or re.search(r"\bStaticTokenVerifier\s*\(", auth_mod.code)
+            )
             srv.audience_validated = bool(
-                re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
+                is_static_token
+                or re.search(r"validate_(?:token_)?resource\s*=\s*True|\baudience\s*=", ctor_src + "\n" + auth_mod.seg(auth_node))
                 or re.search(r"\baudience\s*=|['\"]aud['\"]|check_resource_allowed\s*\(", verifier_src)
             )
             srv.evidence.append("token verification configured")

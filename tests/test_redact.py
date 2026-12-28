@@ -189,7 +189,8 @@ class Redact(unittest.TestCase):
 class EveryFormat(unittest.TestCase):
     """Each known format is masked by itself, where no name or call around it says it is a secret."""
 
-    ALONE = (AWS, GITHUB, SLACK, STRIPE, "sk_test_" + BODY[:24], "SK" + HEX, OPENAI, ANTHROPIC, GOOGLE, PERMIT, JWT)
+    ALONE = (AWS, GITHUB, SLACK, STRIPE, "sk_test_" + BODY[:24], "SK" + HEX, OPENAI, ANTHROPIC,
+             "sk-helicone-" + BODY[:20], "sk-or-v1-" + BODY[:24], GOOGLE, PERMIT, JWT)
 
     def test_masked_without_a_telling_name(self):
         for secret in self.ALONE:

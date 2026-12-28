@@ -22,6 +22,8 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("Stripe live key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),
     ("Stripe test key", re.compile(r"\b(?:sk|rk)_test_[A-Za-z0-9]{16,}\b")),
     ("Anthropic API key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}")),
+    ("Helicone API key", re.compile(r"\bsk-helicone-[A-Za-z0-9_-]{16,}")),
+    ("OpenRouter API key", re.compile(r"\bsk-or-v1-[A-Za-z0-9_-]{20,}")),
     ("OpenAI API key", re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("Permit.io API key", re.compile(r"\bpermit_key_[A-Za-z0-9]{10,}\b")),

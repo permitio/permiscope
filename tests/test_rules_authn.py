@@ -1884,3 +1884,186 @@ class TestRunnerConfiguration(unittest.TestCase):
         config = 'export default defineConfig({ webServer: { env: { BETTER_AUTH_SECRET: "e2e-only-secret-not-for-real-deployments" } } });\n'
         self.assertEqual([], hits(scan_files({"playwright.config.ts": config}), "PSC-AUTHN-004"))
         self.assertEqual(1, len(hits(scan_files({"src/auth.config.ts": config}), "PSC-AUTHN-004")))
+
+
+class RealWorldSecretFalsePositives(unittest.TestCase):
+    def test_llm_special_tokens_and_code_call_strings_are_not_secrets(self):
+        files = {
+            "prepare.py": 'BOS_TOKEN = "<|reserved_0|>"\nEOS_TOKEN = "<|endoftext|>"\n_SECRET_GUARDRAIL = "Never reveal keys"\n',
+            "commands/env/add.ts": "const validation = { secret: 'Env.schema.secret()', string: 'Env.schema.string()' };\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-004"))
+
+    def test_bare_pem_headers_and_sanitizer_regexes_are_not_committed_keys(self):
+        pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
+        pem_end = "-----END " + "PRIVATE KEY-----"
+        files = {
+            "src/vertex.ts": f'const pemHeader = "{pem_hdr}";\nconst cleaned = key.replace("{pem_hdr}", "");\n',
+            "src/sanitize.ts": "const RE = /-----BEGIN " + "(?:RSA )?PRIVATE KEY-----/;\n",
+            ".env.example": "OPENAI_API_KEY=sk-your-openai-api-key-placeholder-12345\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-005"))
+        real_pem = f"const k = `{pem_hdr}\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" + f"{pem_end}`;\n"
+        self.assertEqual(1, len(hits(scan_files({"src/key.ts": real_pem}), "PSC-AUTHN-005")))
+
+    def test_presigned_s3_url_and_browser_google_keys(self):
+        aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        s3 = f'screenshot: "https://example.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={aws_key}%2F20241220"\n'
+        self.assertEqual([], hits(scan_files({"app.yaml": s3}), "PSC-AUTHN-005"))
+        crux = "const url = 'https://chromeuxreport.googleapis.com/v1/records?key=AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q';\n"
+        found = hits(scan_files({"src/perf.ts": crux}), "PSC-AUTHN-005")
+        self.assertEqual(["low"], [f.confidence for f in found])
+        helicone = 'const h = "Bearer sk-helicone-' + 'aaaa111-bbbb222-cccc333-dddd444";\n'
+        h_found = hits(scan_files({"src/agent.ts": helicone}), "PSC-AUTHN-005")
+        self.assertEqual(1, len(h_found))
+        self.assertIn("Helicone API key", h_found[0].message)
+
+    def test_jwt_format_check_key_lookup_opt_in_and_backchannel_are_not_critical(self):
+        py_files = {
+            "app/jwt_helper.py": """
+import jwt
+def is_jwt(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+
+def decode_with_key_lookup(encoded_token: str):
+    unverified = jwt.decode(encoded_token, options={"verify_signature": False})
+    secret = lookup_key(unverified)
+    kwargs = {"encoded_token": encoded_token, "secret": secret}
+    return _decode_jwt(**kwargs)
+
+def opt_in_unsecured(self, token, key):
+    if self.get_settings("OIDC_ALLOW_UNSECURED_JWT", False):
+        return jwt.decode(token, options={"verify_signature": False})
+    return self._verify_jws(token, key)
+""",
+            "app/oidc_cb.py": """
+import jwt
+def callback(token_response):
+    token_data = token_response.json()
+    access_token = token_data["access_token"]
+    return jwt.decode(access_token, options={"verify_signature": False})
+""",
+            "lib/get-secret.js": """
+const { decode } = require('jsonwebtoken');
+module.exports = async (provider, token) => {
+  const decoded = decode(token, { complete: true });
+  return provider(decoded.header, decoded.payload);
+};
+""",
+            "client/pages/_app.tsx": """
+import jwt from 'jsonwebtoken';
+export default function App({ token }) {
+  return <div>{jwt.decode(token)?.sub}</div>;
+}
+""",
+        }
+        found = hits(scan_files(py_files), "PSC-AUTHN-001")
+        self.assertEqual([], [f for f in found if f.severity == "critical"], [(f.location.path, f.location.line, f.severity) for f in found])
+
+    def test_mcp_transport_routes_are_not_double_counted_by_authn_011(self):
+        files = {
+            "package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import express from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+const app = express();
+const server = new McpServer({ name: 'demo', version: '1.0.0' });
+app.post('/mcp', async (req, res) => {
+  const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(t);
+  await t.handleRequest(req, res, req.body);
+});
+app.delete('/mcp', async (req, res) => { res.sendStatus(200); });
+""",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-011"))
+
+    def test_secrets_volume_config_field_is_not_a_hardcoded_secret(self):
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = '/var/run/secrets'\n"}), "PSC-AUTHN-004"))
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = 'my-secrets-vol'\n"}), "PSC-AUTHN-004"))
+
+    def test_round3_authn_false_positives_are_suppressed(self):
+        # 1. Explicit unverified-claim helpers & browser localStorage decode
+        res1 = scan_files({
+            "app/token_verifier.py": """
+import jwt
+def get_unverified_claims(token):
+    return dict(jwt.decode(token, options={"verify_signature": False}))
+def _log_unverified_claims(token):
+    return jwt.decode(token, options={"verify_signature": False})
+""",
+            "src/router/index.js": """
+import jwt from 'jsonwebtoken';
+export function check(to) {
+  const token = localStorage.getItem('token');
+  return token && jwt.decode(token).username === to.params.username;
+}
+""",
+        })
+        self.assertEqual([], [f for f in hits(res1, "PSC-AUTHN-001") if f.severity == "critical"])
+
+        # 2. Supabase public client role:anon JWT is not a hardcoded secret
+        import base64 as _b64
+        import json as _json
+        hdr = _b64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+        pay = _b64.urlsafe_b64encode(_json.dumps({"iss": "supabase", "ref": "abc", "role": "anon"}).encode()).decode().rstrip("=")
+        anon_jwt = f"{hdr}.{pay}.sig1234567890"
+        self.assertEqual([], hits(scan_files({"src/ext.ts": f"const apiKey = '{anon_jwt}';\n"}), "PSC-AUTHN-004"))
+
+        # 3. Synthetic placeholder API keys and EXPO_PUBLIC Google keys
+        res3 = scan_files({
+            "src/cli.ts": 'const apiKey = "sk-ant-YOUR_CLAUDE_API_KEY_HERE";\nconst t = "sk-must-not-echo-secret-1234567890";\n',
+            ".env": "EXPO_PUBLIC_GOOGLE_API_KEY=AIzaSyD" + "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6\n",
+        })
+        self.assertEqual([], [f for f in hits(res3, "PSC-AUTHN-005") if f.confidence != "low"])
+
+        # 4. Non-storage password hashing (timingSafeEqual, HIBP breach check, Apache apr1, Fernet legacy shim)
+        res4 = scan_files({
+            "src/auth.ts": """
+import crypto from 'crypto';
+export function verify(input, expected) {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+export function apacheHash(password) {
+  const magic = '$apr1$';
+  return crypto.createHash('md5').update(password + magic).digest('hex');
+}
+""",
+            "app/breach.py": """
+import hashlib
+def breach_check(password: str):
+    return hashlib.sha1(password.encode()).hexdigest().upper()[:5]
+""",
+            "app/enc.py": """
+import hashlib
+from cryptography.fernet import Fernet
+def derive_key(password: str, salt: bytes):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200000)
+def _derive_legacy_fernet_key(password: str):
+    return Fernet(hashlib.sha256(password.encode()).digest())
+""",
+        })
+        self.assertEqual([], hits(res4, "PSC-AUTHN-009"))
+
+        # 5. Better-Auth mount, tRPC catch-all, signOut action, static admin HTML page
+        res5 = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "express": "4.21.0"}}',
+            "src/app/api/trpc/[trpc]/route.ts": "export async function POST(req) { return fetchRequestHandler({ req }); }\n",
+            "src/app/actions/signOut.ts": "'use server';\nexport async function handleSignOutAction() { await clearSession(); }\n",
+            "app/main.py": """
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+app = FastAPI()
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    return HTMLResponse("<h1>Admin</h1>")
+""",
+        })
+        self.assertEqual([], hits(res5, "PSC-AUTHN-011"))

@@ -12,7 +12,10 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from .. import lexer
 from ..extract_py import _call_name
 from ..model import DataOp, Entrypoint, Finding
-from ..signals import FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, SENSITIVE_MODEL, analyze_body, name_words
+from ..signals import (
+    CLIENT_DIRECTIVE, FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, SENSITIVE_MODEL,
+    analyze_body, name_words,
+)
 from . import RuleMeta, ScanContext, py_function_at, rule
 from .common import (
     CODE, MEMBER_QUERY, found_between, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
@@ -368,8 +371,17 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
     for ep in request_entrypoints(ctx):
         if ep.authn != "enforced" or ep.authz != "none":
             continue
-        # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role.
-        admin = "admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+        # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role,
+        # and an admin login/auth/callback/session route authenticates the admin rather than requiring an admin role.
+        admin = (
+            "admin" in ep.tags
+            and "service-credential" not in ep.tags
+            and _ADMIN_SEGMENT.search(ep.path)
+            and not re.search(
+                r"(?i)(?:^|/)(?:login|log-in|signin|sign-in|logout|log-out|signout|sign-out|auth|oauth\d?|callback|sso|saml|sessions?)(?:/|$)",
+                ep.path,
+            )
+        )
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):
@@ -915,6 +927,27 @@ def _role_from_destructured_body(f: Any, op: DataOp) -> bool:
     return False
 
 
+_CHAT_ROLE_CONTEXT = re.compile(
+    r"(?i)\b(?:add_?chat|add_?(?:session_?)?message|chat_?message|chat_?session|conversation|messages?|prompt|assistant|llm|openai|anthropic|content\s*=|msg\b)"
+)
+_CLIENT_CODE_PATH = re.compile(r"(?i)(^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
+
+
+def _is_chat_role_assign(path: str, code: str, start: int, end: int) -> bool:
+    line_start = code.rfind("\n", 0, start) + 1
+    line_end = code.find("\n", end)
+    line = code[line_start:line_end if line_end >= 0 else len(code)]
+    # `const role = payload.role` or `this.role = data["role"]` in client DTOs/JWT readers is not server role assignment
+    if re.match(r"^\s*(?:const|let|var)\s+role\s*=", line):
+        return True
+    if _CLIENT_CODE_PATH.search(path) and "/api/" not in path:
+        return True
+    window = code[max(0, line_start - 180):min(len(code), (line_end if line_end >= 0 else len(code)) + 120)]
+    if _CHAT_ROLE_CONTEXT.search(window) or _CHAT_ROLE_CONTEXT.search(path):
+        return True
+    return False
+
+
 @rule(M006)
 def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
     chooses = "The caller chooses its own role from the request body, so anyone can grant themselves elevated privileges."
@@ -925,6 +958,8 @@ def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
 
     for path in ctx.paths(CODE):
         code = ctx.code(path)
+        if CLIENT_DIRECTIVE.match(code):
+            continue
         f = ctx.js_files.get(path)
         for start, end, flag in _client_privilege_reads(ctx, path):
             if _trusts_client_privilege(code, f.skel if f is not None else None, start, end, flag):
@@ -932,6 +967,8 @@ def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
                                   "An access decision trusts a role or privilege value sent by the client, so any "
                                   "caller can claim it.", confidence="high")
         for m in _ROLE_FROM_BODY.finditer(code):
+            if _is_chat_role_assign(path, code, m.start(), m.end()):
+                continue
             line = ctx.line_of(path, m.start())
             ep = _entrypoint_at(ctx, path, line)
             if not may_assign(ep):
@@ -1169,8 +1206,12 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es|ation)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
+_NON_AUTHZ_FAILOPEN = re.compile(
+    r"(?i)RobotFileParser|can_fetch|robots\.txt|RateLimiter|rate_?limit|throttle|heartbeat|"
+    r"check_environment_permissions|os\.access|\b[WRX]_OK\b"
+)
 _CHECKS = re.compile(r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|jwt|session|token|role|access")
 _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
@@ -1188,6 +1229,8 @@ def _decides(name: str) -> bool:
 
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
     """Offset of the statement in the catch block that lets the request through."""
+    if _NON_AUTHZ_FAILOPEN.search(try_body) or _NON_AUTHZ_FAILOPEN.search(name):
+        return None
     hit = _FAIL_OPEN_JS.search(f.code, *catch)
     if hit is None:
         return None
@@ -1231,23 +1274,56 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                 yield ctx.finding(M009, f.path, f.line(hit), message, confidence="high")
         for m in _CATCH_TRUE.finditer(f.code):
             statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
+            if re.search(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(", statement):
+                continue
             if PERMISSION_CALL.search(statement) or (_decides(js_function_name(f, m.start())) and _CHECKS.search(statement)):
                 yield ctx.finding(M009, f.path, f.line(m.start()), message, confidence="high")
     for mod in py_modules(ctx):
+        py_lines = ctx.code_lines(mod.path)
         for fn in ast.walk(mod.tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _decides(fn.name):
                 continue
             for node in ast.walk(fn):
                 if isinstance(node, ast.Try) and any(isinstance(c, ast.Call) for s in node.body for c in ast.walk(s)):
+                    try_start = node.body[0].lineno - 1
+                    try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
+                    try_src = "\n".join(py_lines[try_start:try_end])
+                    if _NON_AUTHZ_FAILOPEN.search(fn.name) or _NON_AUTHZ_FAILOPEN.search(try_src):
+                        continue
+                    if not (_CHECKS.search(try_src) or PERMISSION_CALL.search(try_src)):
+                        continue
                     for stmt in _py_fails_open(fn, node):
                         yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="high")
 
 
 _PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
+_PY_CONTROL_FLOW_EXCS = frozenset({
+    "ValueError", "TypeError", "FileNotFoundError", "IsADirectoryError",
+    "KeyError", "IndexError", "AttributeError", "UnicodeDecodeError",
+})
+
+
+def _is_control_flow_handler(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return False
+    names: List[str] = []
+    if isinstance(handler.type, ast.Name):
+        names.append(handler.type.id)
+    elif isinstance(handler.type, ast.Tuple):
+        for elt in handler.type.elts:
+            if isinstance(elt, ast.Name):
+                names.append(elt.id)
+            else:
+                return False
+    else:
+        return False
+    return bool(names) and all(n in _PY_CONTROL_FLOW_EXCS for n in names)
 
 
 def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:
     for handler in node.handlers:
+        if _is_control_flow_handler(handler):
+            continue
         for stmt in handler.body:
             if (isinstance(stmt, ast.Return) and is_const(stmt.value, True)) or (
                     isinstance(stmt, ast.Assign) and is_const(stmt.value, True)

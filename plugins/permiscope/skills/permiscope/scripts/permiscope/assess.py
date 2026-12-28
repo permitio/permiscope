@@ -140,8 +140,10 @@ def _grep_into(out: List[str], texts: Dict[str, str], pattern: "re.Pattern[str]"
     for path, text in texts.items():
         if len(out) >= _MAX:
             return
-        index = lexer.LineIndex(text)
+        index: Optional[lexer.LineIndex] = None
         for m in pattern.finditer(text):
+            if index is None:
+                index = lexer.LineIndex(text)
             item = fmt(path, index.line_of(m.start()), m)
             if item not in out:
                 out.append(item)
