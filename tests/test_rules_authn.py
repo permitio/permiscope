@@ -2067,3 +2067,118 @@ def admin_page():
 """,
         })
         self.assertEqual([], hits(res5, "PSC-AUTHN-011"))
+
+    def test_modern_ts_auth_providers_are_recognized(self):
+        # 1. Clerk auth.protect() and getAuth(req)
+        clerk = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@clerk/nextjs": "^6.0.0"}}',
+            "src/app/api/projects/route.ts": """
+import { auth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  await auth.protect();
+  const body = await req.json();
+  await prisma.project.create({ data: { name: body.name } });
+  return Response.json({ ok: true });
+}
+""",
+            "src/app/api/items/route.ts": """
+import { getAuth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  const { userId } = getAuth(req);
+  if (!userId) return new Response('Unauthorized', { status: 401 });
+  const body = await req.json();
+  await prisma.item.create({ data: { name: body.name, userId } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(clerk, "PSC-AUTHN-011"))
+
+        # 2. Better-Auth auth.api.getSession, org server API, Express toNodeHandler mount, and getSessionCookie middleware
+        better_auth = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "express": "4.21.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/orgs/route.ts": """
+import { auth } from '@/lib/auth';
+export async function POST(req: Request) {
+  const org = await auth.api.createOrganization({ body: { name: 'Acme' }, headers: req.headers });
+  return Response.json(org);
+}
+""",
+            "src/server.ts": """
+import express from 'express';
+import { toNodeHandler } from 'better-auth/node';
+const app = express();
+app.all('/api/auth/*', toNodeHandler(auth));
+""",
+        })
+        self.assertEqual([], hits(better_auth, "PSC-AUTHN-011"))
+
+        better_mw = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "better-auth": "^1.2.0"}}',
+            "src/middleware.ts": """
+import { NextResponse } from 'next/server';
+import { getSessionCookie } from 'better-auth/cookies';
+export function middleware(request: Request) {
+  const sessionCookie = getSessionCookie(request);
+  if (!sessionCookie) return NextResponse.redirect(new URL('/login', request.url));
+  return NextResponse.next();
+}
+export const config = { matcher: ['/api/private/:path*'] };
+""",
+            "src/app/api/private/notes/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.note.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(better_mw, "PSC-AUTHN-011"))
+
+        # 3. WorkOS withAuth({ ensureSignedIn: true }) and authkitMiddleware({ middlewareAuth: { enabled: true } })
+        workos_enforced = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/app/api/docs/route.ts": """
+import { withAuth } from '@workos-inc/authkit-nextjs';
+export async function POST(req: Request) {
+  const { user } = await withAuth({ ensureSignedIn: true });
+  const body = await req.json();
+  await prisma.doc.create({ data: { title: body.title, userId: user.id } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(workos_enforced, "PSC-AUTHN-011"))
+
+        workos_mw_enabled = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/middleware.ts": """
+import { authkitMiddleware } from '@workos-inc/authkit-nextjs';
+export default authkitMiddleware({ middlewareAuth: { enabled: true, unauthenticatedPaths: ['/'] } });
+""",
+            "src/app/api/tasks/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.task.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(workos_mw_enabled, "PSC-AUTHN-011"))
+
+        # Bare authkitMiddleware() without middlewareAuth.enabled does NOT block unauthenticated routes
+        workos_mw_passive = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/middleware.ts": """
+import { authkitMiddleware } from '@workos-inc/authkit-nextjs';
+export default authkitMiddleware();
+""",
+            "src/app/api/tasks/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.task.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual(1, len(hits(workos_mw_passive, "PSC-AUTHN-011")))

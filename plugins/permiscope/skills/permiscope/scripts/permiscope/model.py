@@ -200,6 +200,8 @@ class ProjectSignals(_Dict):
     token_lifetimes: List[str] = field(default_factory=list)
     revocation: List[str] = field(default_factory=list)
     agent_configs: List[str] = field(default_factory=list)
+    app_profile: str = "unknown"
+    app_profile_evidence: List[str] = field(default_factory=list)
 
 
 @dataclass

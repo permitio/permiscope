@@ -2259,6 +2259,54 @@ def _is_allowed(url: str) -> bool:
         }
         self.assertEqual([], hits(scan_files(files), "PSC-AUTHZ-009"))
 
+    def test_modern_ts_authz_and_scoping_extractors(self):
+        # 1. Clerk auth.protect({ role: ... }) and Better-Auth auth.api.hasPermission(...) satisfy PSC-AUTHZ-003
+        admin_routes = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@clerk/nextjs": "^6.0.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/admin/billing/route.ts": """
+import { auth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  await auth.protect({ role: 'org:admin' });
+  return Response.json({ ok: true });
+}
+""",
+            "src/app/api/admin/members/route.ts": """
+import { auth } from '@/lib/auth';
+export async function POST(req: Request) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new Response('Unauthorized', { status: 401 });
+  const allowed = await auth.api.hasPermission({ headers: req.headers, body: { permissions: { member: ['create'] } } });
+  if (!allowed?.success) return new Response('Forbidden', { status: 403 });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(admin_routes, "PSC-AUTHZ-003"))
+
+        # 2. Drizzle eq() with nested call expression + Better-Auth session.session.activeOrganizationId + tRPC ctx.orgId
+        scoped_routes = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "drizzle-orm": "^0.38.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/posts/[id]/route.ts": """
+import { and, eq } from 'drizzle-orm';
+import { auth } from '@/lib/auth';
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new Response('Unauthorized', { status: 401 });
+  await db.delete(posts).where(and(eq(posts.id, params.id), eq(posts.orgId, String(session.session.activeOrganizationId))));
+  return Response.json({ ok: true });
+}
+""",
+            "src/server/trpc/routers/doc.ts": """
+import { and, eq } from 'drizzle-orm';
+export const docRouter = createTRPCRouter({
+  remove: protectedProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    return ctx.db.delete(docs).where(and(eq(docs.id, input.id), eq(docs.orgId, ctx.orgId)));
+  }),
+});
+""",
+        })
+        self.assertEqual([], hits(scoped_routes, "PSC-AUTHZ-001"))
+
 
 if __name__ == "__main__":
     unittest.main()

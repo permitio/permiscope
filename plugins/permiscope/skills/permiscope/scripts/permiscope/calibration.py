@@ -174,6 +174,7 @@ FULL = {
     "signal:dev-guard": -0.274,
     "signal:django-dev-settings": -1.164,
     "signal:gateway-caveat": -0.102,
+    "signal:local-cli-app": -0.473,
     "signal:localhost-bind": -0.439,
     "signal:no-cookie-auth": -1.419,
     "signal:non-production-path": -2.482,
@@ -184,6 +185,7 @@ FULL = {
     "signal:rls": -0.734,
     "signal:scoped-data-op": -0.051,
     "signal:service-layer-nearby": -0.772,
+    "signal:single-user-mcp": -1.568,
     "signal:unbounded-range": -0.942,
     "signal:verify-in-module": -0.635,
 }

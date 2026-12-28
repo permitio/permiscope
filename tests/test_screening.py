@@ -2,7 +2,7 @@ import pathlib
 import re
 import unittest
 
-from tests.helpers import SCRIPTS
+from tests.helpers import SCRIPTS, scan_files
 
 from permiscope import screening
 from permiscope.config import Config
@@ -20,10 +20,10 @@ def entrypoint(path="/invoices/:id", **kwargs):
                       file="src/app.js", line=1, end_line=5, **kwargs)
 
 
-def keys(f, ep=None, files=None):
+def keys(f, ep=None, files=None, signals=None):
     fs = FileSet.from_mapping(pathlib.Path("/repo"), {k: v.encode() for k, v in (files or {}).items()}, Config(),
                               "test") if files is not None else None
-    return [s["key"] for s in screening.signals_for(f, ep, ProjectSignals(), fs, [])]
+    return [s["key"] for s in screening.signals_for(f, ep, signals or ProjectSignals(), fs, [])]
 
 
 class AccessSignals(unittest.TestCase):
@@ -254,6 +254,60 @@ class SignalsStayWithTheirRules(unittest.TestCase):
                                  ("dev-guard", "PSC-AUTHN-004", plain)):
             with self.subTest(key=key):
                 self.assertNotIn(key, keys(finding(rule, "authentication"), files=files))
+
+
+class AppProfileSignals(unittest.TestCase):
+    def test_single_user_mcp_profile_attaches_only_to_intent_sensitive_rules(self):
+        files = {
+            "package.json": '{"name": "local-mcp", "dependencies": {"@modelcontextprotocol/sdk": "^1.0.0"}}',
+            "src/index.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+const server = new McpServer({ name: "notes", version: "1.0.0" });
+server.tool("delete_note", { id: z.string() }, async ({ id }) => {
+  const apiKey = process.env.NOTES_API_KEY;
+  await fetch(`https://api.example.com/notes/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${apiKey}` } });
+});
+await server.connect(new StdioServerTransport());
+""",
+        }
+        res = scan_files(files)
+        self.assertEqual("single-user-mcp", res.signals.app_profile)
+        for rule_id in ("PSC-AGENT-002", "PSC-AGENT-004", "PSC-MCP-001"):
+            with self.subTest(rule=rule_id):
+                self.assertIn("single-user-mcp", keys(finding(rule_id, "agent"), files=files, signals=res.signals))
+        for rule_id in ("PSC-AGENT-003", "PSC-AGENT-005"):
+            with self.subTest(rule=rule_id):
+                self.assertNotIn("single-user-mcp", keys(finding(rule_id, "agent"), files=files, signals=res.signals))
+
+    def test_multi_tenant_service_never_gets_local_or_single_user_signals(self):
+        files = {
+            "package.json": '{"dependencies": {"next": "15.3.0", "@clerk/nextjs": "^6.0.0", "@modelcontextprotocol/sdk": "^1.0.0"}}',
+            "src/app/api/orders/route.ts": "export async function POST(req: Request) { return Response.json({}); }\n",
+            "src/mcp.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "saas-mcp", version: "1.0.0" });
+server.tool("get_order", { id: z.string() }, async ({ id }) => ({ id }));
+""",
+        }
+        res = scan_files(files)
+        self.assertIn(res.signals.app_profile, ("multi-tenant-service", "web-service"))
+        self.assertNotIn("single-user-mcp", keys(finding("PSC-AGENT-002", "agent"), files=files, signals=res.signals))
+        self.assertNotIn("local-cli-app", keys(finding("PSC-AUTHN-011", "authentication"), files=files, signals=res.signals))
+
+    def test_local_cli_profile_attaches_only_to_intent_sensitive_rules(self):
+        files = {
+            "package.json": '{"name": "my-cli", "bin": {"my-cli": "./bin/cli.js"}, "dependencies": {"commander": "^12.0.0"}}',
+            "bin/cli.js": "import { Command } from 'commander';\nconst program = new Command();\nprogram.parse();\n",
+        }
+        res = scan_files(files)
+        self.assertEqual("local-cli", res.signals.app_profile)
+        for rule_id in ("PSC-AUTHN-011", "PSC-AUTHZ-001", "PSC-AGENT-002"):
+            with self.subTest(rule=rule_id):
+                self.assertIn("local-cli-app", keys(finding(rule_id, "authentication"), files=files, signals=res.signals))
+        for rule_id in ("PSC-AGENT-003", "PSC-AUTHN-005"):
+            with self.subTest(rule=rule_id):
+                self.assertNotIn("local-cli-app", keys(finding(rule_id, "authentication"), files=files, signals=res.signals))
 
 
 if __name__ == "__main__":

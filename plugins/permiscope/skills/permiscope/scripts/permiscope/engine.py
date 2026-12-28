@@ -69,7 +69,7 @@ def scan(root, *, config: Optional[Config] = None, config_path: Optional[Path] =
 
     signals = ProjectSignals()
     with guard(errors, "project signals", "this step"):
-        signals = collect_signals(files, inventory, entrypoints, config, errors)
+        signals = collect_signals(files, inventory, entrypoints, config, errors, mcp_servers=agents.mcp_servers)
     signals.agent_configs = list(agents.agent_configs)
     schema_index = SchemaIndex()
     with guard(errors, "schema indexing", "this step"):

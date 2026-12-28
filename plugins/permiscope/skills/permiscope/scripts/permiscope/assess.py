@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from typing import Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import lexer, probability
 from .config import Config
@@ -65,8 +65,77 @@ _POLICY_KINDS = {".rego": "rego", ".cedar": "cedar", ".fga": "openfga"}
 _TENANCY_PY_BASES = re.compile(r"Base|Model|SQLModel|DeclarativeBase")
 
 
+_CLI_LIBS = re.compile(
+    r"(?i)\b(?:argparse|click|typer|fire|commander|yargs|oclif|cac|minimist|meow|inquirer|prompts|@clack/prompts)\b"
+)
+_CLI_MANIFEST_BIN = re.compile(r'"bin"\s*:|\[project\.scripts\]|\[tool\.poetry\.scripts\]|\bconsole_scripts\b')
+
+
+def _classify_app_profile(
+    files: FileSet,
+    inventory: Inventory,
+    entrypoints: Sequence[Entrypoint],
+    mcp_servers: Sequence[McpServer],
+    signals: ProjectSignals,
+    stripped: Dict[str, str],
+) -> Tuple[str, List[str]]:
+    """Classify the repository's deployment profile so screening can distinguish single-user local tools from services."""
+    req_eps = [e for e in entrypoints if e.kind in _REQUEST_KINDS]
+    has_enforced_authn = any(e.authn == "enforced" for e in req_eps)
+    has_remote_mcp = any(s.bind_all_interfaces or s.auth == "enforced" for s in mcp_servers)
+
+    if signals.tenancy_fields or signals.rls or signals.policy_files or signals.role_literals or signals.authz_mechanisms:
+        ev = []
+        if signals.tenancy_fields:
+            ev.append(f"tenancy fields ({len(signals.tenancy_fields)})")
+        if signals.rls:
+            ev.append("row-level security")
+        if signals.policy_files:
+            ev.append("policy files")
+        if signals.role_literals:
+            ev.append(f"roles ({len(signals.role_literals)})")
+        if signals.authz_mechanisms:
+            ev.append("authz mechanisms")
+        return "multi-tenant-service", ev
+
+    if signals.identity_mechanisms or has_enforced_authn or has_remote_mcp or len(req_eps) >= 3:
+        ev = []
+        if signals.identity_mechanisms:
+            ev.append(f"identity libraries ({', '.join(signals.identity_mechanisms[:3])})")
+        if has_enforced_authn:
+            ev.append("enforced route authentication")
+        if has_remote_mcp:
+            ev.append("remote or authenticated MCP server")
+        if len(req_eps) >= 3:
+            ev.append(f"{len(req_eps)} HTTP/RPC entrypoints")
+        return "web-service", ev
+
+    if mcp_servers:
+        transports = sorted({s.transport for s in mcp_servers})
+        return "single-user-mcp", [
+            f"{len(mcp_servers)} MCP server(s) ({', '.join(transports)}) with no identity, tenancy, or remote-bind signals"
+        ]
+
+    manifest_bin = any(
+        _CLI_MANIFEST_BIN.search(files.text(p)[:8000])
+        for p in files.paths()
+        if p.rsplit("/", 1)[-1] in ("package.json", "pyproject.toml", "setup.py", "setup.cfg")
+    )
+    cli_code = any(_CLI_LIBS.search(t[:4000]) for t in stripped.values())
+    if manifest_bin or (cli_code and len(req_eps) <= 2):
+        ev = []
+        if manifest_bin:
+            ev.append("CLI entrypoint declared in manifest")
+        if cli_code:
+            ev.append("CLI argument parser detected with no auth or web-service surface")
+        return "local-cli", ev
+
+    return "unknown", []
+
+
 def collect_signals(files: FileSet, inventory: Inventory, entrypoints: Sequence[Entrypoint],
-                    config: Optional[Config] = None, errors: Optional[List[str]] = None) -> ProjectSignals:
+                    config: Optional[Config] = None, errors: Optional[List[str]] = None,
+                    mcp_servers: Sequence[McpServer] = ()) -> ProjectSignals:
     errors = [] if errors is None else errors
     s = ProjectSignals()
     s.identity_mechanisms = _labels(lib for c in _IDENTITY_CATEGORIES for lib in inventory.by_category(c))
@@ -118,6 +187,7 @@ def collect_signals(files: FileSet, inventory: Inventory, entrypoints: Sequence[
             s.negative_authz_tests += len(_NEGATIVE_TEST.findall(_strip(path, files.text(path))))
 
     s.authz_mechanisms = _authz_mechanisms(inventory, s, entrypoints)
+    s.app_profile, s.app_profile_evidence = _classify_app_profile(files, inventory, entrypoints, mcp_servers, s, stripped)
     return s
 
 

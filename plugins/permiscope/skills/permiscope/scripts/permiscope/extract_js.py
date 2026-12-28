@@ -3311,7 +3311,7 @@ class _NextMiddleware:
 
 
 _MW_CHECK = re.compile(
-    r"(?i)cookies\s*(?:\(\s*\)\s*)?\.\s*(?:get|has)\s*\(|getToken\s*\(|jwtVerify\s*\(|\breq(?:uest)?\s*\.\s*auth\b|"
+    r"(?i)cookies\s*(?:\(\s*\)\s*)?\.\s*(?:get|has)\s*\(|getSessionCookie\s*\(|getToken\s*\(|jwtVerify\s*\(|\breq(?:uest)?\s*\.\s*auth\b|"
     r"headers\s*\.\s*get\s*\(\s*['\"]authorization|\.\s*auth\s*\.\s*(?:getUser|getSession|getClaims)\s*\(")
 _MW_REJECT = re.compile(r"\bredirect\s*\(|\b40[13]\b|(?i:unauthori[sz]ed|forbidden)")
 _MW_WRAPPER = re.compile(
@@ -3378,6 +3378,17 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
                 mw.only = patterns
     elif _MW_WRAPPER.search(code):
         mw.auth = "enforced"
+    elif re.search(r"\bauthkitMiddleware\s*\(", code):
+        # WorkOS AuthKit only blocks unauthenticated routes when middlewareAuth.enabled is true.
+        if re.search(r"\bmiddlewareAuth\s*:\s*\{[^}]{0,400}\benabled\s*:\s*true\b", code, re.S):
+            mw.auth = "enforced"
+            unauth = re.search(r"\bunauthenticatedPaths\s*:\s*(\[[^\]]*\])", code, re.S)
+            if unauth:
+                patterns = _string_items(unauth.group(1))
+                if patterns is None:
+                    mw.auth = "unknown"
+                else:
+                    mw.exempt = patterns
     elif _MW_REJECT.search(code) and (_MW_CHECK.search(code) or AUTHN_CALL.search(code)):
         mw.auth = "enforced"
         mw.checks_path = (lambda path: _PathChecks(p, path, path).made(exported)) if exported else None

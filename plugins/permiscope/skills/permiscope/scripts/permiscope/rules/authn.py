@@ -1806,6 +1806,10 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
         ep_handler_low = (ep.handler or "").lower()
         if re.search(r"/api/auth/(?:\*|:|\[\[?\.\.\.)|/api/trpc/(?:\[|:|\*)|(?:^|/)authorize/?$", ep_path_low):
             continue
+        if ep.file in ctx.js_files and "/auth" in ep_path_low:
+            ep_code = ctx.entrypoint_code(ep)
+            if re.search(r"\b(?:toNodeHandler|toNextJsHandler|auth\.handler)\s*\(", ep_code):
+                continue
         if re.search(r"\b(?:sign_?out|log_?out)\b", ep_handler_low) or re.search(r"sign-?out|log-?out", ep_path_low):
             continue
         if ep.method == "GET" and "admin" in tags and not ep.data_ops:

@@ -248,6 +248,17 @@ def signals_for(f: Finding, ep: Optional[Entrypoint], project: ProjectSignals, f
             out.append(signal("django-dev-settings", INTENT,
                               "Django starter development key inside a settings file with `DEBUG = True`"))
 
+    if project.app_profile == "single-user-mcp" and f.rule_id in ("PSC-AGENT-002", "PSC-AGENT-004", "PSC-MCP-001"):
+        out.append(signal("single-user-mcp", INTENT,
+                          "Repository looks like a single-user local MCP server ("
+                          + ("; ".join(project.app_profile_evidence[:2]) or "no identity or tenancy signals") + ")"))
+    elif project.app_profile == "local-cli" and f.rule_id in (
+        "PSC-AUTHN-011", "PSC-AUTHZ-001", "PSC-AUTHZ-002", "PSC-AGENT-002", "PSC-AGENT-004"
+    ):
+        out.append(signal("local-cli-app", INTENT,
+                          "Repository looks like a local CLI tool rather than a multi-user network service ("
+                          + ("; ".join(project.app_profile_evidence[:2]) or "CLI manifest/parser detected") + ")"))
+
     out.extend(_intent_signals(f, files if readable else None))
     return out
 

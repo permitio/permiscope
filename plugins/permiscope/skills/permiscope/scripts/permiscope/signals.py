@@ -113,10 +113,12 @@ IDENTITY_TOKEN = re.compile(
     r"state\s*\.\s*(?:user|auth)|locals\s*\.\s*(?:user|auth))\b"
     r"|\bres\s*\.\s*locals\s*\.\s*(?:user|auth|session|principal|membership|member|tenant|org|organization|workspace|"
     r"account|team|actor|viewer)\b"
-    r"|\bsession\s*[?!]?\.\s*user\b|\bsession\s*(?:\[\s*|\.\s*get\s*\(\s*)['\"](?:id|user_?id|account_?id|org_?id|tenant_?id|member_?id)['\"]\s*[\])]"
+    r"|\bsession\s*[?!]?\.\s*(?:user|userId|user_id|session\s*[?!]?\.\s*(?:userId|activeOrganizationId))\b"
+    r"|\bsession\s*(?:\[\s*|\.\s*get\s*\(\s*)['\"](?:id|user_?id|account_?id|org_?id|tenant_?id|member_?id)['\"]\s*[\])]"
     r"|\bcurrent_?user\b|\bcurrentUser\b|\bg\s*\.\s*user\b|\bself\s*\.\s*request\s*\.\s*user\b"
-    r"|\bctx\s*\.\s*(?:user|session|auth|userId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
+    r"|\bctx\s*\.\s*(?:user|session|auth|userId|orgId|tenantId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
     r"|\bc\s*\.\s*var\s*\.\s*(?:user|session|auth)\b|\bauthInfo\b|\bget_access_token\s*\(\s*\)|\bauth\s*\(\s*\)"
+    r"|\bgetAuth\s*\(\s*(?:req|request)\s*\)|\bwithAuth\s*\("
     r"|\bget_(?:jwt_identity|current_user)\s*\(\s*\)"  # Flask-JWT-Extended; get_jwt() holds every claim, so only these count
     r"|\b(?:get_jwt\s*\(\s*\)|claims)\s*(?:\[|\.\s*get\s*\()\s*['\"](?:sub|(?:user|account|org|organization|tenant|workspace|team|"
     r"company|customer|member)_?(?:id|uuid)?)['\"]\s*[\])]"
@@ -126,9 +128,10 @@ _REQUEST_ARG = r"\s*(?:req|request|ctx|c|event|event\s*\.\s*request|cookies\s*\(
 AUTHN_CALL = re.compile(
     r"\b(?:getServerSession|getSession|auth|currentUser|getCurrentUser|get_current_user|get_current_active_user|requireAuth|"
     r"requireUser|requireSession|verifySession|validateSession|verifyToken|verify_token|verifyJwt|verify_jwt|jwtVerify|"
-    r"getAuth|getKindeServerSession|withApiAuthRequired|authenticate|"
+    r"getAuth|getKindeServerSession|withApiAuthRequired|withAuth|authenticate|"
     r"ensureLoggedIn|ensureAuthenticated|isAuthenticated|getServerAuthSession|getUserOrThrow|requireUserId|"
     r"getLoggedInUser|getAuthenticatedUser|assertAuthenticated|get_user_from_token)\s*\("
+    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*(?:protect|api\s*\.\s*getSession)\s*\("
     r"|\b(?:check|require|ensure|verify|validate|assert)_?(?i:auth(?!or|z)\w*|session\w*|login\w*|logged_?in\w*|"
     r"signed_?in\w*|api_?key\w*|bearer\w*)\s*\(|\b(?:require|ensure|assert)_?(?i:user)\s*\("
     rf"|(?<![\w$.])getUser\s*\((?:{_REQUEST_ARG})?\)|\b(?:auth|kinde|clerk|session)\w*\s*\.\s*getUser\s*\("
@@ -167,6 +170,8 @@ _PERM_FN = (
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
 PERMISSION_CALL = re.compile(
     rf"(?<![\w$.])(?:[\w$]+\s*\.\s*){{0,8}}(?:{_PERM_FN})\s*\(|\b{_PERM_RECEIVER}\w*\s*\.\s*(?:check|evaluate|decide|allowed|is_allowed)\s*\("
+    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
+    r"|\bauth\s*\.\s*api\s*\.\s*(?:hasPermission|userHasPermission)\s*\("
 )
 _NOT_PERMISSION = re.compile(r"^(?:URL|MediaSource|document|navigator|window|crypto)\.|(?:^|\.)can(?:Parse|PlayType|Goback|GoForward)$")
 FORBID = re.compile(
@@ -916,7 +921,7 @@ _SLOT_PATTERNS = [
     re.compile(r"(?<![\w$.])['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:\s*([^,{}\n)\s][^,{}\n)]*)"),  # key: value
     re.compile(r"(?<![\w$.=!<>])([A-Za-z_][\w]*)\s*=(?!=)\s*([^,)\n]+)"),  # Python kwarg
     re.compile(r"\.\s*([A-Za-z_][\w]*)\s*(?:===?|!=|is)\s*([^,)\n&|]+)"),  # SQLAlchemy / generic compare
-    re.compile(r"\b(?:eq|ne|inArray)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^)]+)\)"),  # drizzle eq/inArray(col, v)
+    re.compile(r"\b(?:eq|ne|inArray)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^()\n]+(?:\([^()\n]*\)[^()\n]*)?)\)"),  # drizzle eq/inArray(col, v)
     re.compile(r"\.\s*(?:eq|match|(?:and|or)?[wW]here|filter)\s*\(\s*['\"](?:\w+\.)?(\w+)['\"]\s*,\s*(?:['\"]=+['\"]\s*,\s*)?([^)]+)\)"),  # .eq('id', v)
 ]
 _SHORTHAND = re.compile(r"[{,]\s*([A-Za-z_$][\w$]*)\s*(?=[,}])")
@@ -1361,7 +1366,8 @@ _RAISING_CALL = re.compile(
     r"^(?:jwt|jsonwebtoken|JWT|jose)\.verify$|^auth(?:\(\))?\.protect$"
     # Better Auth's server API runs these endpoints behind its session middleware: without a session they throw 401.
     r"|(?:^|\.)api\.(?:setPassword|changePassword|changeEmail|updateUser|deleteUser|listSessions|revokeSessions?|"
-    r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts)$")
+    r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts|createOrganization|updateOrganization|"
+    r"deleteOrganization|inviteMember|removeMember|updateMemberRole|setActiveOrganization|hasPermission|userHasPermission)$")
 _CALLEE = re.compile(r"(?<![\w$.])((?:[A-Za-z_$][\w$]*(?:\s*\(\s*\))?\s*[?!]?\s*\.\s*){0,5}[A-Za-z_$][\w$]*)\s*\(")
 
 
@@ -1521,6 +1527,10 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
         raising = _RAISING_CALL.search(callee) or (is_py and callee in ("jwt.decode", "jose.jwt.decode")) or (
             classify_name(callee.rsplit(".", 1)[-1]) == "authn" and set(words) & (_REQUIRE_WORDS | _VERIFY_WORDS)
             and not set(words) & {"is", "has"})
+        if not raising and not is_py and callee.rsplit(".", 1)[-1] == "withAuth":
+            close = lexer.find_matching(skel, m.end() - 1)
+            if close > m.end() - 1 and re.search(r"\bensureSignedIn\s*:\s*true\b", code[m.end() - 1: close + 1]):
+                raising = True
         if raising and not _swallowed(code, skel, m.start(), is_py):
             yield m.start()
     forbids = bool(FORBID.search(code))
@@ -1696,6 +1706,7 @@ def _py_handler(code: str, offset: int) -> Optional[str]:
 _THROWS_ON_DENY = re.compile(
     r"(?i)(?:^|\.)(?:assert\w*|require\w*|ensure\w*|enforce\w*|authori[sz]e\w*|must\w*|verify\w*|validate\w*|"
     r"guard\w*|check_?object_?permissions?|check_?permissions?|check_?acl\w*|deny_?unless\w*|forbid_?unless\w*)\s*\("
+    r"|\bauth\s*(?:\(\s*\))?\s*\.\s*protect\s*\("
 )
 _APPROVAL_DECLARATIVE = re.compile(
     r"(?i)(?:needs_?approval|requires?_?(?:user_?)?approval|approval_?(?:required|gate)|"
