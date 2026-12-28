@@ -971,7 +971,8 @@ server.tool("{name}", async ({{ text, amount }}) => {{
     def test_a_name_that_starts_with_a_word_for_reading_may_go_on_to_delete(self):
         acts = (
             "get_or_delete_user", "find-and-delete-emails", "getOrDeleteUser", "list_then_delete_items", "findThenRemove", "count_or_wipe",
-            "fetchDelete", "search_delete", "check_and_refund_order", "listOrDropTables", "tableDrop", "drop_dropbox_table",
+            "fetchDelete", "search_delete", "check_and_refund_order", "listOrDropTables", "tableDrop", "drop_dropbox_table", "search_purge_users",
+            "check_out_charge_card", "checkOutChargeCard",
         )
         reads = (
             "list_deleted_users", "getDeletedUsers", "listRefunds", "get_refund_status", "get_delete_status", "describe_purge_policy", "get_dropdown_options",
@@ -989,11 +990,16 @@ server.tool("{name}", async ({{ text, amount }}) => {{
             'await knex("orders").truncate();', "await Order.truncate();", "await this.orders.truncate();", "await Order.truncate({ restartIdentity: true });",
             "await getRepository(Order)\n    .truncate();", 'await truncate("orders");', 'const count = truncateTable("orders");', "await truncateOrders();",
             "await handle.truncate(0);", "await db.removeTags(text);", "await removeComments(text);", "await cms.removeHtmlPage(text);", "await dns.dropZone(text);", "await db.dropLevels(text);",
+            "await Message.truncate();", "await Summary.truncate({ cascade: true });", "return db.messages.truncate();", "return truncate(table);",
+            'return truncate("orders");', "const count = removeTags(text.postId);", "return removeComments(post);", "await Promise.all([removeTags(post)]);",
+            "await cache.removePrefix(text);", "await crm.removeQuotes(text);",
         )
         edits = (
             "const out = truncate(text, 80);", "const out = _.truncate(text, { length: 24 });", "const out = text.truncate(80);",
             "const out = item.about.truncate(MAX_LENGTH);", "const out = truncateToTokens(text, limit);", "go({\n    text: truncate(text, 80),\n  });",
             "const out = removeTags(text);", "const out = removeWhitespace(text);", 'page.removeEventListener("load", go);', "const out = frame.dropna();", "const out = frame.droplevel(0);",
+            "const out = StringUtils.truncate(text);", "const out = body.summary.truncate();", "return truncate(text);", "return removeTags(await page.content());",
+            "const out = removePrefix(text, amount);",
         )
         for bodies, expected in ((deletes, [("high", "medium")]), (edits, [])):
             for body in bodies:
@@ -1001,8 +1007,10 @@ server.tool("{name}", async ({{ text, amount }}) => {{
                     self.assertEqual(expected, self.tool("tool_x", body, "PSC-AGENT-001"))
 
     def test_a_call_on_transfers_is_a_payment_unless_it_reads_them(self):
-        pays = ("await dwolla.transfers.create(text, amount);", "await client\n    .transfers\n    .initiate(amount);", "await account.transfer.create({ amount });")
-        reads = ("await dwolla.transfers.list(text);", "const ids = transfers.map(one => one.id);", "go(transfer.amount);")
+        pays = ("await dwolla.transfers.create(text, amount);", "await client\n    .transfers\n    .initiate(amount);", "await account.transfer.create({ amount });",
+                "await wise.transfers.batch.create({ amount });", "await column.transfers.ach.initiate(amount);")
+        reads = ("await dwolla.transfers.list(text);", "const ids = transfers.map(one => one.id);", "go(transfer.amount);", "go(transfer.amount.toFixed(2));",
+                 "const ids = transfers.data.map(one => one.id);")
         for bodies, expected in ((pays, [("high", "medium")]), (reads, [])):
             for body in bodies:
                 with self.subTest(body):
@@ -1014,6 +1022,14 @@ server.tool("{name}", async ({{ text, amount }}) => {{
             for name in names:
                 with self.subTest(name):
                     self.assertEqual(expected, self.tool(name, "await go(text);", "PSC-AGENT-003"))
+
+    def test_a_tool_that_takes_code_runs_it_whatever_its_name_says(self):
+        tool = "from fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef NAME(INPUT: str):\n    return sandbox.go(INPUT)\n"
+        for name in ("get_execution_result", "evaluate_model", "run_symbolic_execution"):
+            for given, expected in (("code", [("high", "medium")]), ("expression", [("high", "medium")]), ("run_id", []), ("country_code", [])):
+                with self.subTest(name, given=given):
+                    found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name).replace("INPUT", given)}), "PSC-AGENT-003")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
 
     def test_execution_summary_and_evaluate_plans_are_not_code_execution(self):
         files = {
@@ -1065,7 +1081,7 @@ def lookup(item_id: str):
         credentials = (
             "ROOT_DB_PASSWORD", "MASTER_DB_PASSWORD", "MASTER_AUTH_TOKEN", "MASTER_ENCRYPTION_KEY", "ROOT_PWD", "ROOT_CREDS", "ROOTPASSWORD",
             "PASSWORD_ROOT", "DB_PASS_MASTER", "VAULT_ROOT_LOGIN_TOKEN", "KEYCLOAK_MASTER_CREDENTIALS", "MASTER_AUTHORIZATION", "ROOT_USERNAME",
-            "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT",
+            "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT", "MASTER_CONNECTION_STRING", "MASTER_DB_URI", "ROOT_PW", "MASTER_JWT", "MASTER_MNEMONIC",
         )
         others = ("PROJECT_ROOT", "DATA_ROOT", "ROOT_DIR", "ROOT_URL", "ROOT_VIDEO_FOLDER", "ROOT_AUTHOR", "MASTER_BRANCH", "KEYCLOAK_ROOT_URL")
         for names, expected in ((credentials, [("high", "high")]), (others, [])):
@@ -1085,6 +1101,7 @@ def lookup(item_id: str):
             "a helper": f"def pick():\n    if DEV:\n        return {static}\n    return {checked}\nmcp = FastMCP('notes', auth=pick())\n",
             "an attribute": f"mcp = FastMCP('notes')\nif DEV:\n    mcp.auth = {static}\nelse:\n    mcp.auth = {checked}\n",
             "one of several": f"mcp = FastMCP('notes', auth=MultiAuth(verifiers=[{static}, {checked}]))\n",
+            "a function that sets the global": f"verifier = {static}\ndef configure():\n    global verifier\n    verifier = {checked}\nconfigure()\n" + server,
             "a parameter": f"verifier = {static}\ndef build(verifier):\n    mcp = FastMCP('notes', auth=verifier)\n    mcp.run(transport='http')\nbuild({checked})\n",
         }
         quiet = {

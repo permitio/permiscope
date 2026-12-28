@@ -228,6 +228,7 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"|\btransfer(?!_?(?:encoding|file|data|state|list|able|control))\w*\s*\("
         r"|\btransfers?\s*\.\s*(?!(?:get|list|find|fetch|retrieve|search|count|map|filter|reduce|sort|slice|join|push|append|includes)(?![a-z])"
         r"|for_?each|extend|items|keys|values)\w+\s*\("
+        r"|\btransfers?\s*\.\s*(?:\w{1,40}\s*\.\s*){1,3}(?:create|initiate|execute|submit|send|make|schedule|confirm|fund|reverse)\w*\s*\("
         r"|\b(?:create|make|send|fund|money|wire|bank)_?transfer\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"
     ),
     "code-execution": re.compile(
@@ -248,15 +249,20 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
 }
 # Calls that share a word with a deletion. The first ones never delete a record: listeners, strings, and data frames in memory.
 _NEVER_DELETES = re.compile(
-    r"(?i:remove_?(?:all_?)?(?:event_?)?listeners?|remove_?(?:all_?|extra_?|leading_?|trailing_?)*(?:prefix|suffix|white_?spaces?|spaces|"
-    r"ansi\w*|quotes|new_?lines|punctuation|formatting)|drop_?(?:na|duplicates))|droplevel|[dD]rop(?:box|down|zone)\w*")
+    r"(?i:remove_?(?:all_?)?(?:event_?)?listeners?|remove_?(?:all_?|extra_?|leading_?|trailing_?)*(?:white_?spaces?|ansi\w*|new_?lines|punctuation|"
+    r"formatting)|drop_?(?:na|duplicates))|remove(?:prefix|suffix)|droplevel|[dD]rop(?:box|down|zone)\w*")
 # The others clean or shorten a text, or delete: `truncate(text, 80)`, `truncateTable("orders")`, `removeTags(html)`, `removeTags(postId)`.
-_MAY_EDIT_A_TEXT = re.compile(r"(?i)truncate\w*|remove_?(?:color|comments|duplicates|empty|html|markdown|tags|trailing|leading)\w*")
+_MAY_EDIT_A_TEXT = re.compile(
+    r"(?i)truncate\w*|remove_?(?:color|comments|duplicates|empty|html|markdown|tags|trailing|leading)\w*|"
+    r"remove_?(?:all_?|extra_?)?(?:prefix|suffix|spaces|quotes)")
 _EMPTIES_A_TABLE = re.compile(r"(?i)truncate_?(?:all|\w*(?:table|database|collection|schema))s?\w*")
 _HOLDS_RECORDS = re.compile(r"(?i)(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*|fh?|handle|fd")
+_NAMES_RECORDS = re.compile(r"(?i)(?:db|conn|cursor)\w*|\w*(?:table|collection|model|entity)(?:_?name)?|['\"`][^'\"`]*['\"`]")
+_TEXT_TOOLS = re.compile(r"(?i)_|lodash|\w*(?:utils?|helpers?|formatter|tokenizer)")
+# A class (`Message`) and a plural (`messages`) hold records, not a text.
 _HOLDS_A_TEXT = re.compile(
-    r"(?i)_|lodash|s|v|str\w*|\w*(?:text|string|utils?|helpers?|formatter|description|summary|title|content|message|body|output|result|snippet|"
-    r"line|word|name|label|tokenizer|amount|price|decimal)s?")
+    r"(?![A-Z])(?i:s|v|str|\w*(?:text|string|description|summary|title|content|message|body|output|result|snippet|line|word|name|label|"
+    r"html|markdown|source|code|amount|price|decimal))")
 _A_LENGTH = re.compile(r"(?i)[1-9][\d_]*|[\w$.]*(?:len(?:gth)?|limit|size|max|min|chars|words|tokens|width)|max\w*|n")
 _DESTRUCTIVE_SQL = re.compile(r"(?i)[\"\x27`;(]\s*(?:DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\s+\S")
 CREDENTIAL_ENV = re.compile(
@@ -265,7 +271,8 @@ CREDENTIAL_ENV = re.compile(
     r"|\b(?:settings|config|env|Deno\.env\.get\(|import\.meta\.env)\s*\.?\s*([A-Z][A-Z0-9_]{3,})\b"
 )
 CREDENTIAL_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DATABASE_URL|DB_URL|SERVICE_ROLE|ADMIN|ROOT|MASTER|PRIVATE")
-_HOLDS_CREDENTIAL = r"(?:PASS|PWD|KEY(?!CLOAK|BOARD|WORD|SPACE)|SECRET|TOKEN|CRED|AUTH(?!OR(?!I[SZ]))|DSN)"
+_HOLDS_CREDENTIAL = (r"(?:PASS|PWD|PW(?![A-Z])|KEY(?!CLOAK|BOARD|WORD|SPACE)|SECRET|TOKEN|JWT|CRED|AUTH(?!OR(?!I[SZ]))|MNEMONIC|SEED(?![A-Z])|"
+                     r"DSN|CONN(?:ECTION)?_?STR|(?:DB|DATABASE|SQL|MONGO|MONGODB|POSTGRES|PG)_UR[IL])")
 # For the name of an environment variable. `ROOT` and `MASTER` are also folders, branches, and nodes, so a name with one of
 # them needs a word for a credential too, wherever it stands.
 PRIVILEGED_CREDENTIAL = re.compile(
@@ -2433,6 +2440,10 @@ _OPTION_OFF = re.compile(
     r"\boptional\s*=\s*True\b|\bauto_error\s*=\s*False\b|\b(?:credentialsRequired|authRequired|required)\s*:\s*false\b|['\"]anonymous['\"]")
 
 
+_OWNERS = re.compile(r"(?:[\w$]{1,60}\s*[?!]?\s*\.\s*){1,8}\Z|\.\s*\Z")
+_HANDS_ON = re.compile(r"\breturn\s*(?:(?:self|this)\s*\.\s*)?\Z|\bPromise\s*\.\s*\w+\s*\(\s*\[[^\]]*\Z")
+
+
 def _only_edits_a_value(skel: str, call: "re.Match[str]", is_py: bool) -> bool:
     """Whether a call that is named like a deletion only shortens or cleans a value: ``truncate(text, 80)``, ``df.dropna()``."""
     name = call.group()[:-1].rstrip()
@@ -2440,22 +2451,29 @@ def _only_edits_a_value(skel: str, call: "re.Match[str]", is_py: bool) -> bool:
         return True
     if not _MAY_EDIT_A_TEXT.fullmatch(name) or _EMPTIES_A_TABLE.fullmatch(name):
         return False
-    before = skel[max(0, call.start() - 200):call.start()]
-    method = re.search(r"([\w$]*)\s*[?!]?\.\s*\Z", before)
-    if method and method.group(1) not in ("self", "this"):
-        receiver = method.group(1)
-        if _HOLDS_RECORDS.fullmatch(receiver):
-            return False
-        return bool(_HOLDS_A_TEXT.fullmatch(receiver)) or _takes_a_length(skel, call.end() - 1)
-    if method:
-        before = before[:method.start()]
-    return not re.search(r"\bawait\s*\Z", before) and not _is_a_statement(before, skel, call.end() - 1, is_py)
-
-
-def _takes_a_length(skel: str, open_idx: int) -> bool:
+    before, open_idx = skel[max(0, call.start() - 400):call.start()], call.end() - 1
     close = lexer.find_matching(skel, open_idx)
     args = [skel[a:b].strip() for a, b in lexer.split_args(skel, open_idx, close)] if close > 0 else []
-    return any(_A_LENGTH.fullmatch(arg) or re.match(r"\{\s*(?:length|max\w*|omission|separator)\b", arg) for arg in args)
+    shortens = any(_A_LENGTH.fullmatch(arg) or re.match(r"\{\s*(?:length|max\w*|omission|separator)\b", arg) for arg in args)
+    chain = _OWNERS.search(before)
+    owners = _IDENT.findall(chain.group()) if chain else []
+    if chain and owners not in (["self"], ["this"]):
+        receiver = owners[-1] if owners else ""
+        if _HOLDS_RECORDS.fullmatch(receiver):
+            return False
+        if shortens:
+            return True
+        if any(map(_HOLDS_RECORDS.fullmatch, owners)) or not (_HOLDS_A_TEXT.fullmatch(receiver) or (args and _TEXT_TOOLS.fullmatch(receiver))):
+            return False
+    elif not shortens:
+        given, removes = [arg.rstrip("!").rsplit(".", 1)[-1] for arg in args], name.lower().startswith("remove")
+        if not given or any(_NAMES_RECORDS.fullmatch(arg) or (removes and ID_NAME.match(arg)) for arg in given):
+            return False
+        # `return removeTags(post)` hands on what a deletion answers as well as a text.
+        if _IDENT.fullmatch(given[0]) and not _HOLDS_A_TEXT.fullmatch(given[0]) and _HANDS_ON.search(before):
+            return False
+    before = before[:chain.start()] if chain else before
+    return not re.search(r"\bawait\s*\Z", before) and not _is_a_statement(before, skel, open_idx, is_py)
 
 
 def _is_a_statement(before: str, skel: str, open_idx: int, is_py: bool) -> bool:

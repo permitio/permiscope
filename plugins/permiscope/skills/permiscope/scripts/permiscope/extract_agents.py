@@ -106,12 +106,12 @@ _UNTRUSTED_SOURCE = re.compile(
     r"search_?web|web_?search|tavily|serpapi|similarity_?search|similaritySearch|load_?url|playwright|puppeteer)\b"
 )
 _READ_ONLY_TOOL_NAME = re.compile(
-    r"^(?:(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)(?:_|-|[A-Z])|"
+    r"^(?!check[_-]?(?:[oO]ut|[iI]n)(?![a-z]))(?:(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)(?:_|-|[A-Z])|"
     r"(?:get|list|read|check|fetch|find|search|query|view|show|describe|inspect|count|status)$)"
 )
 # A name that starts with a word for reading and goes on to something else: `get_or_delete_user`, `findThenRemove`, `fetch_delete`.
 _ALSO_ACTS = re.compile(
-    r"_(?:and|or|then|plus)_|_(?:delete|remove|destroy|drop|revoke|wipe|erase|truncate)"
+    r"_(?:and|or|then|plus)_|_(?:delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate)"
     r"(?!_(?:status|polic|histor|log|event|request|permission|option|preview|marker))(?:_|\Z)")
 # Parts of a name that only look like a word for deleting or for running code.
 _LOOKALIKES = {
@@ -120,6 +120,8 @@ _LOOKALIKES = {
         r"(?i)execution_(?:summary|output|log|status|history|result|info|detail|report)|symbolic_execution|"
         r"evaluate_(?:candidate|plan|response|answer|quality|score|metric|result|model)|self_evaluate|retrieval|revalidate|medieval"),
 }
+# A tool that takes one of these runs it, whatever its name goes on to say: `get_execution_result(code)`.
+_TAKES_CODE = re.compile(r"(?i)(?:(?:source|python|js|javascript|shell|bash)_?)?(?:code|script|command|cmd|expression|expr|program)s?")
 _NAME_CAPS = {
     "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
     "payments": re.compile(r"(?i)refund|charge|payout|transfer_?funds|send_?money|capture_?payment|issue_?credit"),
@@ -225,7 +227,8 @@ def _capabilities(body: BodyAnalysis, name: str, description: str, inputs: Seque
     for cap, pat in _NAME_CAPS.items():
         if cap in ("destructive", "payments") and read_only:
             continue
-        if pat.search(_LOOKALIKES[cap].sub(" ", name) if cap in _LOOKALIKES else name):
+        lookalike = None if cap == "code-execution" and any(map(_TAKES_CODE.fullmatch, inputs)) else _LOOKALIKES.get(cap)
+        if pat.search(lookalike.sub(" ", name) if lookalike else name):
             caps.add(cap)
     if description and _UNTRUSTED_SOURCE.search(description):
         caps.add("untrusted-input")
@@ -1370,7 +1373,10 @@ class _Py:
         return bool(returned) and all(self._is_static_verifier(helper_mod, value, depth + 1) for value in returned)
 
     def _values_in_scope(self, mod: PyModule, name: ast.Name) -> List[Optional[ast.AST]]:
-        """Everything that is assigned to a name in the innermost function, or else the module, that assigns it."""
+        """Everything that is assigned to a name in the innermost function, or else the module, that assigns it. ``None`` stands
+        for a value that isn't known, as when a function assigns it with ``global``."""
+        if any(isinstance(n, ast.Global) and name.id in n.names for n in ast.walk(mod.tree)):
+            return [None]
         around = self._parents(mod).get(id(name))
         while around is not None:
             if isinstance(around, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
