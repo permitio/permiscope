@@ -2483,6 +2483,12 @@ async def create(request: Request):
                 "class LeaveRequest(BaseModel):\n    model_config = ConfigDict(extra='allow')\n", saves[0], [("medium", "high")]),
             "nothing that says so": ("LeaveRequest = load('LeaveRequest')\n", handed_on, [("medium", "low")]),
             "not in the scan": ("", handed_on, [("medium", "low")]),
+            "its own method": ("", "row = LeaveRequest(**data)\n    await row.submit()", [("medium", "low")]),
+            "a field that is set before a commit": ("", "row = LeaveRequest(**data)\n    row.owner = request.user\n    db.commit()", [("medium", "low")]),
+            "a schema that names the owner": (
+                "class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", "await leave.insert_one(LeaveRequest(**data).model_dump())", [("medium", "high")]),
+            "a schema that names the owner, not saved": ("class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", handed_on, []),
+            "sent on as a dictionary": ("", "ask = LeaveRequest(**data)\n    ask.source = 'web'\n    return ask.model_dump()", []),
             "a schema": ("class LeaveRequest(BaseModel):\n    days: int\n", "await leave_repo.create(LeaveRequest(**data))", []),
             "a schema through a base named Base": ("class Base(BaseModel):\n    pass\nclass LeaveRequest(Base):\n    days: int\n", handed_on, []),
             "a dataclass": ("@dataclass\nclass LeaveRequest:\n    days: int\n", handed_on, []),

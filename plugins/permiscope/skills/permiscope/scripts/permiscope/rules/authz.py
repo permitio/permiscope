@@ -683,7 +683,7 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
         if parsed == "yes":
             return
         assumed = (["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else []) + (
-            [f"Assumes that `{model}` is stored: its class is not in the scan, and nothing here saves it."] if unsaved else [])
+            [f"Assumes that `{model}` is stored: the scan has no database model for it, and nothing here saves it."] if unsaved else [])
         fields = _privileged_fields(ctx.code(ep.file if ep else path))
         privileged = bool(_PRIV_MODEL.search(model) or _PRIV_MODEL.search(where) or fields)
         extra = f" (this code base has fields such as {', '.join(f'`{x}`' for x in fields)})" if fields else ""

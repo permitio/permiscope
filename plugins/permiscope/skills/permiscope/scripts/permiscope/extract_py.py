@@ -915,17 +915,20 @@ def _join(prefix: str, path: str) -> str:
 
 _MESSAGE_NAME = re.compile(r"(?:Request|Response|Schema|Input|Output|Params|Payload|DTO|Dto|Args|Headers)$")
 _SAVES = re.compile(r"(?i)^(?:add|add_all|merge|(?:save|insert|create|persist|store|upsert|bulk)(?:_?\w+)?|put(?:_item)?|replace_one)$")
+_READS_ITSELF = re.compile(r"(?i)^(?:dict|json|as_?dict|copy|validate\w*|items|keys|values|encode|(?:to|from|is|has|get|model|dump|parse|format|serialize)(?:_\w*)?)$")
 _STORE = re.compile(r"(?i)(?:repo|repository|repositories|dao|crud|store|storage|table|collection)$")
 _DECLARED_FIELDS_ONLY = {"BaseModel", "RootModel", "GenericModel", "SQLModel", "Struct"}
 _ANY_FIELDS = {"TypedDict", "Schema"}
 _RECORD_BASE = re.compile(r"(?:Base|Model|Document|Entity|User)$")
 _KEEPS_EXTRA = re.compile(r"\bextra\s*=\s*(?:['\"]allow|Extra\s*\.\s*allow)|['\"]extra['\"]\s*:\s*['\"]allow")
+_OWNER_FIELDS = re.compile(r"(?m)^\s+(?:(?:user|owner|author|org|organization|tenant|workspace|account)_?id|roles?|is_(?:admin|superuser|staff|approved)|"
+                           r"approved(?:_by)?|created_by)\s*:")
 _COLUMNS = re.compile(r"__tablename__|\b(?:Column|mapped_column|relationship|ForeignKey|models\s*\.\s*\w+Field)\s*\(")
 
 
 def _message_class(p: _PyProject, mod: PyModule, name: str) -> str:
-    """What a class is: ``record`` for a database model, ``message`` for one that takes its declared fields only, ``dict`` for
-    one that lets others through, "" when it is not in the scan or says none of that."""
+    """What a class is: ``record`` for a database model, ``message`` for one that takes its declared fields only, ``open`` for one
+    that lets others through or declares who owns a record or what they may do, "" when it is not in the scan or says none of that."""
     cmod, local = p.resolve_symbol(mod, name)
     klass = cmod.classes.get(local) if cmod is not None and local else None
     if cmod is None or klass is None:
@@ -937,8 +940,8 @@ def _message_class(p: _PyProject, mod: PyModule, name: str) -> str:
     if table or _COLUMNS.search(source) or any(_RECORD_BASE.search(base) for base in bases - _DECLARED_FIELDS_ONLY):
         return "record"
     if bases & _DECLARED_FIELDS_ONLY or any(_call_name(d.func if isinstance(d, ast.Call) else d).split(".")[-1] == "dataclass" for d in klass.decorator_list):
-        return "" if _KEEPS_EXTRA.search(source) else "message"
-    return "dict" if bases & _ANY_FIELDS else ""
+        return "" if _KEEPS_EXTRA.search(source) else "open" if _OWNER_FIELDS.search(source) else "message"
+    return "open" if bases & _ANY_FIELDS else ""
 
 
 class _Objects:
@@ -953,6 +956,7 @@ class _Objects:
                 self.reads.setdefault(n.id, []).append(n)
             elif isinstance(n, ast.Call):
                 self.calls.setdefault((n.lineno, _call_name(n.func)), n)
+        self.commits = any(name.rpartition(".")[2] in ("commit", "flush") for _, name in self.calls)
 
     def use(self, made: ast.AST) -> str:
         """``saved``, ``passed`` to other code, or ``returned`` when the function only returns the object or reads its fields."""
@@ -973,15 +977,18 @@ class _Objects:
 
     def _end(self, node: ast.AST) -> Tuple[str, List[ast.AST]]:
         """What becomes of an expression that holds the object, and what else holds it afterwards."""
+        reached = ""
         targets: List[ast.AST] = []
         parent = self.parents.get(id(node))
         while parent is not None and not isinstance(parent, (ast.stmt, ast.comprehension)):
             if isinstance(parent, ast.Attribute):
                 call = self.parents.get(id(parent))
-                if not isinstance(call, ast.Call) or call.func is not parent:
-                    return "", targets  # one of its fields
+                if not isinstance(call, ast.Call) or call.func is not parent:  # one of its fields; `row.owner = user` before a commit stores it
+                    return "passed" if self.commits and isinstance(parent.ctx, ast.Store) else reached, targets
                 if _SAVES.match(parent.attr):
                     return "saved", targets
+                if not _READS_ITSELF.match(parent.attr):
+                    reached = "passed"  # to its own method: `LeaveRequest(**data).submit()`
                 node, parent = call, self.parents.get(id(call))
                 continue
             if isinstance(parent, ast.Call) and node is not parent.func:
@@ -989,7 +996,7 @@ class _Objects:
                 if _SAVES.match(method) or _STORE.search(receiver):
                     return "saved", targets
                 if method == "append" and isinstance(parent.func, ast.Attribute):
-                    return "", [*targets, parent.func.value]
+                    return reached, [*targets, parent.func.value]
                 return "passed", targets
             if isinstance(parent, ast.NamedExpr):
                 targets.append(parent.target)
@@ -998,7 +1005,7 @@ class _Objects:
             targets += parent.targets
         elif isinstance(parent, (ast.AnnAssign, ast.For, ast.AsyncFor, ast.comprehension)):
             targets.append(parent.target)
-        return "", targets
+        return reached, targets
 
 
 _MAX_MESSAGES = 50
@@ -1017,7 +1024,7 @@ def _judge_messages(p: _PyProject, mod: PyModule, fn: ast.AST, ops: List[DataOp]
         if made is None or not any(kw.arg is None for kw in made.keywords):
             continue
         kind, use = _message_class(p, mod, _call_name(made.func)), objects.use(made)
-        if kind == "message" or kind != "record" and use != "saved" and (kind == "dict" or use == "returned"):
+        if kind == "message" or kind != "record" and use != "saved" and (kind == "open" or use == "returned"):
             messages.append(id(op))
         op.unsaved = kind != "record" and use != "saved"
     return [op for op in ops if id(op) not in messages]
