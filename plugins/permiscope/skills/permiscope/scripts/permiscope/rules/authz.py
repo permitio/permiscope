@@ -955,6 +955,9 @@ _TAKES_A_MESSAGE = re.compile(
 _TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile|owner|moderator|operator|staff|employee|person|people|"
                              r"collaborator|contact|customer|role")
 _OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
+# The table that a chain of calls writes to: `db.update(users).set(`, `supabase.from('users').update(`, `knex('users').insert(`.
+_CALL_CHAIN = re.compile(r"(?:[\w$.]|\([^()]*\))+$")
+_CHAIN_TABLE = re.compile(r"(?i)(?:from|into|table|collection|model|update|insert|query|knex|db)\(\s*['\"`]?([\w.]+)['\"`]?\s*\)")
 
 
 @lru_cache(maxsize=256)
@@ -965,7 +968,14 @@ def _keys(skel: str, open_idx: int) -> FrozenSet[str]:
     return frozenset(m.group() for m in (re.match(r"[\w$]+(?=\s*(?:[:=]|$))", skel[a:b]) for a, b in items) if m)
 
 
-def _is_chat_role(skel: str, start: int) -> bool:
+def _writes_a_person(code: str, end: int) -> bool:
+    """Whether the chain of calls that ends at ``end`` writes to a table of people."""
+    chain = _CALL_CHAIN.search(re.sub(r"\s*\.\s*", ".", code[max(0, end - 160):end].rstrip()))
+    return chain is not None and any(_TAKES_A_PERSON.search(table) and not _TAKES_A_MESSAGE.search(table)
+                                     for table in _CHAIN_TABLE.findall(chain.group()))
+
+
+def _is_chat_role(code: str, skel: str, start: int) -> bool:
     """Whether the ``role`` that is written at ``start`` belongs to a chat message and not to a person."""
     if skel[max(0, start - 200):start].rstrip()[-1:] not in tuple("({,"):
         return False  # `user.role = data.role`, `const role = body.role`
@@ -978,10 +988,11 @@ def _is_chat_role(skel: str, start: int) -> bool:
         keys = _keys(skel, at)
         if any(_OF_A_PERSON.search(key) for key in keys):
             return False
-        message = message or "content" in keys
+        message = message or ("content" in keys and "name" not in keys)  # an author has a name and a content too
         callee = re.search(r"[\w$.]+$", before) if skel[at] == "(" else None
-        if callee:
-            return (message or _TAKES_A_MESSAGE.search(callee.group()) is not None) and not _TAKES_A_PERSON.search(callee.group())
+        if callee and callee.group() != "dict":
+            return (message or _TAKES_A_MESSAGE.search(callee.group()) is not None) and not (
+                _TAKES_A_PERSON.search(callee.group()) or _writes_a_person(code, at))
     return message
 
 
@@ -1010,7 +1021,7 @@ def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
         for m in roles:
             line = ctx.line_of(path, m.start())
             ep = _entrypoint_at(ctx, path, line)
-            if not may_assign(ep) and not _is_chat_role(skel, m.start()):
+            if not may_assign(ep) and not _is_chat_role(code, skel, m.start()):
                 yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "low" if in_browser else "medium",
                                   entrypoint=ep.id if ep is not None else None)
     for ep in request_entrypoints(ctx):
