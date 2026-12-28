@@ -2471,7 +2471,9 @@ _AUDIT_ENTRY = re.compile(r"(?i)(?:^|\.)audit(?:_?(?:logs?|logger|trail|events?)
 _TENANT_KEY = re.compile(r"(?<![\w$])(orgId|tenantId)(?![\w$])")
 _CONTEXT_OBJECT = re.compile(
     r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\(|\bassign\s*\(\s*(?:ctx|context)\s*,)\s*$")
-_ADDS_TO_CONTEXT = re.compile(r"(?<![\w$])(?:ctx|context)\s*:\s*(?=\{)|\bassign\s*\(\s*(?:ctx|context)\s*,\s*")
+_ADDS_TO_CONTEXT = re.compile(
+    r"(?<![\w$])(?:ctx|context)\s*:\s*(?=\{|(?:[\w$]+\s*\.\s*)?(?:merge\w*|assign|extend|defaults\w*)\s*\()|\bassign\s*\(\s*(?:ctx|context)\s*,\s*|"
+    r"(?<![\w$.])(?:ctx|context)\s*\[[^\]\n]{1,80}\]\s*=(?!=)\s*")
 _EITHER = re.compile(r"\bOR\s*:|\bor\s*\(")
 _TESTS_ABSENCE = re.compile(r"!|\b(?:null|undefined)\b|[\w$]\s*\(|<\s*1\b|==\s*0\b")
 _GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")

@@ -121,7 +121,7 @@ _LOOKALIKES = {
         r"evaluate_(?:candidate|plan|response|answer|quality|score|metric|result|model)|self_evaluate|retrieval|revalidate|medieval"),
 }
 # A tool that takes one of these runs it, whatever its name goes on to say: `get_execution_result(code)`.
-_TAKES_CODE = re.compile(r"(?i)(?:(?:source|python|js|javascript|shell|bash)_?)?(?:code|script|command|cmd|expression|expr|program)s?")
+_TAKES_CODE = re.compile(r"(?i)(?:(?:source|python|js|javascript|shell|bash)_?)?(?:code|script|command|cmd|expression|expr|program|snippet)s?|python|javascript|js|shell|bash")
 _NAME_CAPS = {
     "destructive": re.compile(r"(?i)delete|remove|destroy|drop|purge|revoke|wipe|erase|truncate"),
     "payments": re.compile(r"(?i)refund|charge|payout|transfer_?funds|send_?money|capture_?payment|issue_?credit"),

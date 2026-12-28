@@ -1026,7 +1026,7 @@ server.tool("{name}", async ({{ text, amount }}) => {{
     def test_a_tool_that_takes_code_runs_it_whatever_its_name_says(self):
         tool = "from fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef NAME(INPUT: str):\n    return sandbox.go(INPUT)\n"
         for name in ("get_execution_result", "evaluate_model", "run_symbolic_execution"):
-            for given, expected in (("code", [("high", "medium")]), ("expression", [("high", "medium")]), ("run_id", []), ("country_code", [])):
+            for given, expected in (("code", [("high", "medium")]), ("expression", [("high", "medium")]), ("snippet", [("high", "medium")]), ("python", [("high", "medium")]), ("run_id", []), ("country_code", [])):
                 with self.subTest(name, given=given):
                     found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name).replace("INPUT", given)}), "PSC-AGENT-003")
                     self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
@@ -1081,7 +1081,7 @@ def lookup(item_id: str):
         credentials = (
             "ROOT_DB_PASSWORD", "MASTER_DB_PASSWORD", "MASTER_AUTH_TOKEN", "MASTER_ENCRYPTION_KEY", "ROOT_PWD", "ROOT_CREDS", "ROOTPASSWORD",
             "PASSWORD_ROOT", "DB_PASS_MASTER", "VAULT_ROOT_LOGIN_TOKEN", "KEYCLOAK_MASTER_CREDENTIALS", "MASTER_AUTHORIZATION", "ROOT_USERNAME",
-            "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT", "MASTER_CONNECTION_STRING", "MASTER_DB_URI", "ROOT_PW", "MASTER_JWT", "MASTER_MNEMONIC",
+            "ROOT_PIN", "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT", "MASTER_CONNECTION_STRING", "MASTER_DB_URI", "ROOT_PW", "MASTER_JWT", "MASTER_MNEMONIC",
         )
         others = ("PROJECT_ROOT", "DATA_ROOT", "ROOT_DIR", "ROOT_URL", "ROOT_VIDEO_FOLDER", "ROOT_AUTHOR", "MASTER_BRANCH", "KEYCLOAK_ROOT_URL")
         for names, expected in ((credentials, [("high", "high")]), (others, [])):

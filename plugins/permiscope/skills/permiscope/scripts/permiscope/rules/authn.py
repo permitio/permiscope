@@ -442,7 +442,7 @@ _JS_SERVER_CODE = re.compile(
     r"""['"]use server['"]|['"](?:next/headers|server-only|@remix-run/node|async_hooks|node-localstorage|node:[\w/]+)['"]"""
     r"""|\b(?:getServerSideProps|getInitialProps|createServerFn)\b"""
     r"""|\bexport\s+(?:async\s+)?(?:function|const|let|var)\s+(?:loader|action)\b"""
-    r"""|\b(?:req|request|ctx|event)\s*\.\s*(?:headers|cookies)\b|\b(?:req|request)\s*\.\s*(?:get|header)\s*\("""
+    r"""|\b(?:req|request|ctx|event)\s*\.\s*(?:raw\s*\.\s*)?(?:headers|cookies)\b|\b(?:req|request|ctx)\s*\.\s*(?:get|header)\s*\("""
     r"""|\b(?:await\s+)?cookies\s*\(\s*\)\s*\.\s*get\b|\bprisma\s*\.|\b(?:db|pool)\s*\.\s*(?:select|query|insert|execute)\b"""
 )
 # What only a browser has. `document.title` and `window.start` may as well read a record and a span of time.
@@ -534,12 +534,18 @@ def _py_refuses(mod: Any, fn: ast.AST) -> bool:
 _PY_LOGS = re.compile(r"(?i)^(?:print|(?:self\.)?_?log(?:ger|ging)?\.\w+)$")
 
 
+_NAMES_A_RIGHT = re.compile(
+    r"(?i)(?:super[_ -]?)?(?:admin|administrator|owner|root|superuser|staff|member|editor)|"
+    r"authenticated|authori[sz]ed|(?:signed|logged)[_ -]?in|allow(?:ed)?|grant(?:ed)?|trusted|verified")
+
+
 def _py_only_describes(ctx: ScanContext, mod: Any, fn: ast.AST, call: ast.Call, is_word: bool, seen: Set[str]) -> bool:
     """The answer of a predicate only picks one of two words, or a line for the log: ``'jwt' if is_jwt(token) else 'opaque'``.
 
-    With ``is_word`` the call answers such a word. A word that is compared later is the predicate's answer again."""
+    With ``is_word`` the call answers such a word. A word that is compared later is the predicate's answer again, and
+    one that names a right, such as ``'admin'``, describes no token."""
     def word(node: Optional[ast.AST]) -> bool:
-        return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != ""
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != "" and not _NAMES_A_RIGHT.fullmatch(node.value)
 
     def harmless(step: ast.AST) -> bool:
         if isinstance(step, (ast.Return, ast.Assign)):
@@ -1264,7 +1270,7 @@ _PEM_BREAK = re.compile(r"\\+[nrt]|%0[ADad]|&#(?:10|13|x0?[aAdD]);")
 # `Proc-Type: 4,ENCRYPTED` and its like (RFC 1421) stand between the first line and the key.
 _PEM_FIELD = re.compile(r"Proc-Type:\s*\d\s*,\s*[A-Z-]+|DEK-Info:\s*[\w-]+\s*,\s*[0-9A-Fa-f]+"
                         r"|(?m:^)[\s'\"`+,-]*(?:Comment|Subject|[A-Za-z]+(?:-[A-Za-z0-9]+)+):.*")
-_PEM_FILLER = re.compile(r"(?m:^)[ \t]*(?:[-#*]|//)[ \t]|<br\s*/?>|['\"`\s+,|\\]+")
+_PEM_FILLER = re.compile(r"(?m:^)[ \t]*(?:[-#*]|//)[ \t]|<br\s*/?>|&nbsp;|['\"`\s+,;|\\]+")
 # How the encoded forms of a private key begin: RSA and PKCS#8, EC, Ed25519, encrypted PKCS#8, and OpenSSH.
 _KEY_BODY = re.compile(r"(?<![A-Za-z0-9+/])(?:MII[\w+/]{3}IBA|MI[GH][\w+/]AgE[AB]|MHcCAQEE|MC4CAQAw|MII[\w+/]{5,8}BgkqhkiG9w0BBQ"
                        r"|b3BlbnNzaC1rZXkt)[A-Za-z0-9+/]{24}")

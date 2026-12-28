@@ -274,7 +274,7 @@ CREDENTIAL_ENV = re.compile(
     r"|\b(?:settings|config|env|Deno\.env\.get\(|import\.meta\.env)\s*\.?\s*([A-Z][A-Z0-9_]{3,})\b"
 )
 CREDENTIAL_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DATABASE_URL|DB_URL|SERVICE_ROLE|ADMIN|ROOT|MASTER|PRIVATE")
-_HOLDS_CREDENTIAL = (r"(?:PASS|PWD|PW(?![A-Z])|KEY(?!CLOAK|BOARD|WORD|SPACE)|SECRET|TOKEN|JWT|CRED|AUTH(?!OR(?!I[SZ]))|MNEMONIC|SEED(?![A-Z])|"
+_HOLDS_CREDENTIAL = (r"(?:PASS|PWD|PW(?![A-Z])|KEY(?!CLOAK|BOARD|WORD|SPACE)|SECRET|TOKEN|JWT|CRED|AUTH(?!OR(?!I[SZ]))|MNEMONIC|SEED(?![A-Z])|(?<![A-Z])PIN(?![A-Z])|"
                      r"DSN|CONN(?:ECTION)?_?STR|(?:DB|DATABASE|SQL|MONGO|MONGODB|POSTGRES|PG)_UR[IL])")
 # For the name of an environment variable. `ROOT` and `MASTER` are also folders, branches, and nodes, so a name with one of
 # them needs a word for a credential too, wherever it stands.
@@ -1667,7 +1667,8 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
         if not raising and not is_py and _RAISES_WITH_HEADERS.search(callee):
             close = lexer.find_matching(skel, m.end() - 1)
             given = dict(_parts_of(code[m.end(): close]))
-            raising = "headers" in given and given.get("asResponse") != "true" and not _catches(skel, close)
+            raising = "headers" in given and given.get("asResponse") != "true" and (
+                _WAITED_FOR.search(skel[max(0, m.start() - 400):m.start()]) is not None and not _catches(skel, close))
         if not raising and not is_py and callee.rsplit(".", 1)[-1] == "withAuth":
             close = lexer.find_matching(skel, m.end() - 1)
             if close > m.end() - 1 and re.search(r"\bensureSignedIn\s*:\s*true\b", code[m.end() - 1: close + 1]):
@@ -1724,10 +1725,22 @@ def _identity_test(cond: str, skel: str, known: Set[str], is_py: bool) -> Option
     return None
 
 
+# A promise that nobody waits for rejects nothing, and `Promise.allSettled` keeps the failure to itself.
+_WAITED_FOR = re.compile(r"(?:\bawait|\breturn|=>)\s*(?:Promise\s*\.\s*all\s*\(\s*\[[^\]]*)?\Z")
+_SETTLED_BY = re.compile(r"\s*\.\s*(then|catch|finally)\s*\(")
+
+
 def _catches(skel: str, close: int) -> bool:
-    """Whether ``.catch(...)`` follows the call that ends at ``close``, and throws nothing itself."""
-    caught = re.compile(r"\s*\.\s*catch\s*\(").match(skel, close + 1)
-    return caught is not None and not re.search(r"\bthrow\b", skel[caught.end(): max(caught.end(), lexer.find_matching(skel, caught.end() - 1))])
+    """Whether ``.catch(...)`` or ``.then(..., ...)`` follows the call that ends at ``close``, and throws nothing itself."""
+    link = _SETTLED_BY.match(skel, close + 1)
+    while link:
+        close = lexer.find_matching(skel, link.end() - 1)
+        handlers = lexer.split_args(skel, link.end() - 1, close) if close > 0 else []
+        failed = handlers[1:] if link.group(1) == "then" else handlers if link.group(1) == "catch" else []
+        if failed and not any(re.search(r"\bthrow\b", skel[a:b]) for a, b in failed):
+            return True
+        link = _SETTLED_BY.match(skel, close + 1) if close > 0 else None
+    return False
 
 
 @lru_cache(maxsize=16)
