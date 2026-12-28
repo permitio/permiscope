@@ -433,7 +433,7 @@ class FileSet:
                 unsupported[ulang] = unsupported.get(ulang, 0) + 1
                 continue
             name = rel.rsplit("/", 1)[-1]
-            if not _is_lockfile(rel) and ((language_of(rel) is None and name not in ("Pipfile", "Dockerfile")) or name.endswith(_EXCLUDED_SUFFIXES[3:])):
+            if not _is_lockfile(rel) and ((language_of(rel) is None and name not in ("Pipfile", "Dockerfile", "Procfile")) or name.endswith(_EXCLUDED_SUFFIXES[3:])):
                 continue
             try:
                 data = read(raw)

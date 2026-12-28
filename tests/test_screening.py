@@ -273,12 +273,45 @@ await server.connect(new StdioServerTransport());
         }
         res = scan_files(files)
         self.assertEqual("single-user-mcp", res.signals.app_profile)
-        for rule_id in ("PSC-AGENT-002", "PSC-AGENT-004", "PSC-MCP-001"):
+        for rule_id in ("PSC-AGENT-002", "PSC-AGENT-004"):
             with self.subTest(rule=rule_id):
                 self.assertIn("single-user-mcp", keys(finding(rule_id, "agent"), files=files, signals=res.signals))
-        for rule_id in ("PSC-AGENT-003", "PSC-AGENT-005"):
+        for rule_id in ("PSC-AGENT-003", "PSC-AGENT-005", "PSC-MCP-001"):
             with self.subTest(rule=rule_id):
                 self.assertNotIn("single-user-mcp", keys(finding(rule_id, "agent"), files=files, signals=res.signals))
+
+    def test_a_server_that_others_can_reach_is_not_single_user(self):
+        tool = "@mcp.tool()\ndef delete_note(id: str) -> str:\n    httpx.delete(f'https://api.example.com/{id}')\n"
+        stdio = {"notes.py": f"import httpx\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('notes')\n{tool}mcp.run()\n"}
+        self.assertEqual("single-user-mcp", scan_files(stdio).signals.app_profile)
+        for transport in ("transport='streamable-http'", "transport='sse'", "transport=os.environ['TRANSPORT']"):
+            http = f"import httpx, os\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('remote')\n{tool}mcp.run({transport})\n"
+            for name, files in (("alone", {"remote.py": http}), ("next to a stdio server", {**stdio, "remote.py": http})):
+                with self.subTest(transport=transport, server=name):
+                    self.assertNotEqual("single-user-mcp", scan_files(files).signals.app_profile)
+        with self.subTest("next to a route"):
+            app = "from flask import Flask\napp = Flask(__name__)\n@app.post('/notes')\ndef add():\n    return {}\n"
+            self.assertNotEqual("single-user-mcp", scan_files({**stdio, "app.py": app}).signals.app_profile)
+
+    def test_a_command_line_tool_is_one_that_imports_a_command_line_library_and_serves_nothing(self):
+        for name, files in {
+            "argparse": {"main.py": "import argparse\nargparse.ArgumentParser().parse_args()\n"},
+            "click": {"main.py": "from click import command\n@command()\ndef main():\n    pass\n"},
+            "commander": {"cli.ts": 'import { Command } from "commander";\nnew Command().parse();\n'},
+            "yargs": {"cli.js": "const yargs = require('yargs/yargs');\nyargs(process.argv).parse();\n"},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual("local-cli", scan_files(files).signals.app_profile)
+        cli = {"cli.js": "const yargs = require('yargs');\nyargs.parse();\n"}
+        for name, files in {
+            "words that name a library": {"ui.js": "button.on('click', () => fire(prompts));\n"},
+            "a file of the project with the name of a library": {"ui.js": "import click from './click';\nclick();\n"},
+            "a route": {**cli, "app.js": "const app = require('express')();\napp.post('/run', (req, res) => res.json({}));\n"},
+            "a framework without a readable route": {**cli, "package.json": '{"dependencies": {"express": "4.18.2"}}'},
+            "an MCP server": {**cli, "mcp.py": "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('a')\nmcp.run(transport='sse')\n"},
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual("local-cli", scan_files(files).signals.app_profile)
 
     def test_multi_tenant_service_never_gets_local_or_single_user_signals(self):
         files = {
@@ -293,7 +326,7 @@ server.tool("get_order", { id: z.string() }, async ({ id }) => ({ id }));
         res = scan_files(files)
         self.assertIn(res.signals.app_profile, ("multi-tenant-service", "web-service"))
         self.assertNotIn("single-user-mcp", keys(finding("PSC-AGENT-002", "agent"), files=files, signals=res.signals))
-        self.assertNotIn("local-cli-app", keys(finding("PSC-AUTHN-011", "authentication"), files=files, signals=res.signals))
+        self.assertNotIn("local-cli-app", keys(finding("PSC-AGENT-002", "agent"), files=files, signals=res.signals))
 
     def test_local_cli_profile_attaches_only_to_intent_sensitive_rules(self):
         files = {
@@ -302,10 +335,10 @@ server.tool("get_order", { id: z.string() }, async ({ id }) => ({ id }));
         }
         res = scan_files(files)
         self.assertEqual("local-cli", res.signals.app_profile)
-        for rule_id in ("PSC-AUTHN-011", "PSC-AUTHZ-001", "PSC-AGENT-002"):
+        for rule_id in ("PSC-AGENT-002", "PSC-AGENT-004"):
             with self.subTest(rule=rule_id):
-                self.assertIn("local-cli-app", keys(finding(rule_id, "authentication"), files=files, signals=res.signals))
-        for rule_id in ("PSC-AGENT-003", "PSC-AUTHN-005"):
+                self.assertIn("local-cli-app", keys(finding(rule_id, "agent"), files=files, signals=res.signals))
+        for rule_id in ("PSC-AGENT-003", "PSC-AUTHN-005", "PSC-AUTHN-011", "PSC-AUTHZ-001"):
             with self.subTest(rule=rule_id):
                 self.assertNotIn("local-cli-app", keys(finding(rule_id, "authentication"), files=files, signals=res.signals))
 
@@ -317,6 +350,23 @@ class NewIntentScreeningSignals(unittest.TestCase):
         self.assertIn("no-cookie-auth", keys(f, files=plain))
         manual = {"src/app.js": "app.use(cors({ origin: true, credentials: true }));\nres.cookie('sid', v);\n"}
         self.assertNotIn("no-cookie-auth", keys(f, files=manual))
+        for name, path, code in (
+            ("Flask session", "app.py", "session['user_id'] = user.id\n"),
+            ("Flask session read", "app.py", "user_id = session.get('user_id')\n"),
+            ("Django session", "views.py", "request.session['user_id'] = user.id\n"),
+            ("Flask cookie", "app.py", "resp.set_cookie('sid', sid)\n"),
+            ("Fastify cookie", "src/login.js", "reply.setCookie('sid', sid, { path: '/' });\n"),
+            ("Next cookie", "app/login/route.ts", "(await cookies()).set('sid', sid);\n"),
+            ("Koa cookie", "src/login.js", "ctx.cookies.set('sid', sid);\n"),
+            ("browser credentials", "web/api.ts", "fetch(url, { credentials: 'include' });\n"),
+        ):
+            with self.subTest(name):
+                self.assertNotIn("no-cookie-auth", keys(f, files={**plain, path: code}))
+        for name, code in (("HTTP session", "requests.Session().get('https://api.example.com/users')\n"),
+                           ("HTTP session by name", "session.get('https://api.example.com/users')\n"),
+                           ("database session", "session.get(User, user_id)\n")):
+            with self.subTest(name):
+                self.assertIn("no-cookie-auth", keys(f, files={**plain, "client.py": code}))
         with_lib = ProjectSignals(identity_mechanisms=["passport"])
         self.assertNotIn("no-cookie-auth", keys(f, files=plain, signals=with_lib))
 
@@ -333,6 +383,27 @@ class NewIntentScreeningSignals(unittest.TestCase):
         self.assertIn("localhost-bind", keys(mcp_f, files=mcp_loopback))
         mcp_public = {"server.py": "mcp = FastMCP('demo', host='0.0.0.0')\nmcp.run(transport='streamable-http')\n"}
         self.assertNotIn("localhost-bind", keys(mcp_f, files=mcp_public))
+
+    def test_a_loopback_bind_that_only_development_uses_is_no_sign_of_a_local_server(self):
+        f = finding("PSC-AUTHN-011", "authentication", "main.py", 2)
+        always = {"main.py": "app = FastAPI()\nuvicorn.run(app, host='127.0.0.1')\n"}
+        self.assertIn("localhost-bind", keys(f, files=always))
+        for name, files in {
+            "run directly": {"main.py": "app = FastAPI()\nif __name__ == '__main__':\n    uvicorn.run(app, host='127.0.0.1')\n"},
+            "Dockerfile": {**always, "Dockerfile": 'CMD ["uvicorn", "main:app", "--host", "0.0.0.0"]\n'},
+            "compose file": {**always, "deploy/docker-compose.prod.yml": "services:\n  api:\n    command: uvicorn main:app --host 0.0.0.0\n"},
+            "Procfile": {**always, "Procfile": "web: gunicorn main:app --bind :$PORT\n"},
+        }.items():
+            with self.subTest(name):
+                self.assertNotIn("localhost-bind", keys(f, files=files))
+        with self.subTest("a host that the environment sets"):
+            node = {"src/app.js": "app.listen(3000, process.env.HOST || '127.0.0.1');\n"}
+            self.assertNotIn("localhost-bind", keys(finding("PSC-AUTHN-011", "authentication"), files=node))
+        with self.subTest("a Dockerfile that starts the file as it is"):
+            self.assertIn("localhost-bind", keys(f, files={**always, "Dockerfile": 'CMD ["python", "main.py"]\n'}))
+        mcp = {"server.py": "mcp = FastMCP('demo')\nif __name__ == '__main__':\n    mcp.run(transport='streamable-http')\n"}
+        with self.subTest("an MCP server is started by its own file"):
+            self.assertIn("localhost-bind", keys(finding("PSC-MCP-001", "mcp", "server.py", 3), files=mcp))
 
     def test_unbounded_range_and_django_dev_settings(self):
         f_dep = finding("PSC-AUTHN-020", "authentication", "requirements.txt", 1)

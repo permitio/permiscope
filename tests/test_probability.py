@@ -158,8 +158,10 @@ class BalancedFloor(unittest.TestCase):
     def test_stays_above_the_balanced_cutoff(self):
         for severity in ("critical", "high"):
             self.assertTrue(probability.meets(self.finding(severity=severity), probability.CUTOFF))
-        self.assertTrue(probability.meets(self.finding(screening=["project-authz", "policy-files"]), probability.CUTOFF),
-                        "project-wide hints say nothing about this finding")
+        for hints in (["project-authz", "policy-files"], ["single-user-mcp"], ["local-cli-app"], ["no-cookie-auth"]):
+            with self.subTest(hints=hints):
+                self.assertTrue(probability.meets(self.finding(screening=hints), probability.CUTOFF),
+                                "project-wide hints say nothing about this finding")
 
     def test_everything_else_is_filtered(self):
         for name, f in {
@@ -177,6 +179,17 @@ class BalancedFloor(unittest.TestCase):
                               "function auth(req, res, next) {\n  req.user = jwt.decode(req.headers.authorization);\n  next();\n}\n")}
         app.update({f"src/lib/f{i}.js": f"exports.x{i} = {i};\n" for i in range(300)})
         f = next(f for f in scan_files(app).findings if f.rule_id == "PSC-AUTHN-001")
+        self.assertLess(f.probability, probability.CUTOFF)
+        self.assertTrue(probability.meets(f, probability.CUTOFF))
+
+    def test_a_large_repository_cannot_hide_an_open_mcp_server(self):
+        app = {"requirements.txt": "mcp==1.12.0\n",
+               "server.py": ("import subprocess\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('ops', host='10.0.0.5')\n"
+                             "@mcp.tool()\ndef run(command: str) -> str:\n    return subprocess.check_output(command, shell=True)\n"
+                             "mcp.run(transport='streamable-http')\n")}
+        app.update({f"lib/f{i}.py": f"X{i} = {i}\n" for i in range(500)})
+        f = next(f for f in scan_files(app).findings if f.rule_id == "PSC-MCP-001")
+        self.assertEqual([], f.screening)
         self.assertLess(f.probability, probability.CUTOFF)
         self.assertTrue(probability.meets(f, probability.CUTOFF))
 

@@ -65,8 +65,9 @@ _POLICY_KINDS = {".rego": "rego", ".cedar": "cedar", ".fga": "openfga"}
 _TENANCY_PY_BASES = re.compile(r"Base|Model|SQLModel|DeclarativeBase")
 
 
-_CLI_LIBS = re.compile(
-    r"(?i)\b(?:argparse|click|typer|fire|commander|yargs|oclif|cac|minimist|meow|inquirer|prompts|@clack/prompts)\b"
+_CLI_IMPORT = re.compile(
+    r"(?m)^[ \t]*(?:from|import)[ \t]+(?:argparse|click|typer|fire)\b(?![^\n]*['\"])"
+    r"|(?:\bfrom|\bimport|\brequire[ \t]*\()[ \t]*['\"](?:commander|yargs|@oclif/core|cac|minimist|meow|inquirer|@inquirer/prompts|prompts|@clack/prompts)['\"/]"
 )
 _CLI_MANIFEST_BIN = re.compile(r'"bin"\s*:|\[project\.scripts\]|\[tool\.poetry\.scripts\]|\bconsole_scripts\b')
 
@@ -82,7 +83,7 @@ def _classify_app_profile(
     """Classify the repository's deployment profile so screening can distinguish single-user local tools from services."""
     req_eps = [e for e in entrypoints if e.kind in _REQUEST_KINDS]
     has_enforced_authn = any(e.authn == "enforced" for e in req_eps)
-    has_remote_mcp = any(s.bind_all_interfaces or s.auth == "enforced" for s in mcp_servers)
+    has_remote_mcp = any(s.bind_all_interfaces or s.auth == "enforced" or s.transport in ("streamable-http", "sse") for s in mcp_servers)
 
     if signals.tenancy_fields or signals.rls or signals.policy_files or signals.role_literals or signals.authz_mechanisms:
         ev = []
@@ -105,32 +106,27 @@ def _classify_app_profile(
         if has_enforced_authn:
             ev.append("enforced route authentication")
         if has_remote_mcp:
-            ev.append("remote or authenticated MCP server")
+            ev.append("MCP server that is reached over HTTP or authenticates its callers")
         if len(req_eps) >= 3:
             ev.append(f"{len(req_eps)} HTTP/RPC entrypoints")
         return "web-service", ev
 
+    if req_eps or inventory.frameworks:
+        return "unknown", []  # a service, however small, or one whose routes the scan can't read
+    if mcp_servers and all(s.transport == "stdio" for s in mcp_servers):
+        return "single-user-mcp", [f"{len(mcp_servers)} MCP server(s), all over stdio, and no route, identity library, or tenant field"]
     if mcp_servers:
-        transports = sorted({s.transport for s in mcp_servers})
-        return "single-user-mcp", [
-            f"{len(mcp_servers)} MCP server(s) ({', '.join(transports)}) with no identity, tenancy, or remote-bind signals"
-        ]
+        return "unknown", []
 
     manifest_bin = any(
         _CLI_MANIFEST_BIN.search(files.text(p)[:8000])
         for p in files.paths()
         if p.rsplit("/", 1)[-1] in ("package.json", "pyproject.toml", "setup.py", "setup.cfg")
     )
-    cli_code = any(_CLI_LIBS.search(t[:4000]) for t in stripped.values())
-    if manifest_bin or (cli_code and len(req_eps) <= 2):
-        ev = []
-        if manifest_bin:
-            ev.append("CLI entrypoint declared in manifest")
-        if cli_code:
-            ev.append("CLI argument parser detected with no auth or web-service surface")
-        return "local-cli", ev
-
-    return "unknown", []
+    ev = ["command declared in a manifest"] if manifest_bin else []
+    if any(_CLI_IMPORT.search(t) for t in stripped.values()):
+        ev.append("imports a command-line library")
+    return ("local-cli", [*ev, "no route and no MCP server"]) if ev else ("unknown", [])
 
 
 def collect_signals(files: FileSet, inventory: Inventory, entrypoints: Sequence[Entrypoint],
