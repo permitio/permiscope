@@ -1900,7 +1900,7 @@ class RealWorldSecretFalsePositives(unittest.TestCase):
         files = {
             "src/vertex.ts": f'const pemHeader = "{pem_hdr}";\nconst cleaned = key.replace("{pem_hdr}", "");\n',
             "src/sanitize.ts": "const RE = /-----BEGIN " + "(?:RSA )?PRIVATE KEY-----/;\n",
-            ".env.example": "OPENAI_API_KEY=sk-your-openai-api-key-placeholder-12345\n",
+            ".env.example": "OPENAI_API_KEY=sk-" + "your-openai-api-key-placeholder-12345\n",
         }
         self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-005"))
         real_pem = f"const k = `{pem_hdr}\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" + f"{pem_end}`;\n"
@@ -2017,7 +2017,7 @@ export function check(to) {
 
         # 3. Synthetic placeholder API keys and EXPO_PUBLIC Google keys
         res3 = scan_files({
-            "src/cli.ts": 'const apiKey = "sk-ant-YOUR_CLAUDE_API_KEY_HERE";\nconst t = "sk-must-not-echo-secret-1234567890";\n',
+            "src/cli.ts": 'const apiKey = "sk-ant-' + 'YOUR_CLAUDE_API_KEY_HERE";\nconst t = "sk-' + 'must-not-echo-secret-1234567890";\n',
             ".env": "EXPO_PUBLIC_GOOGLE_API_KEY=AIzaSyD" + "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6\n",
         })
         self.assertEqual([], [f for f in hits(res3, "PSC-AUTHN-005") if f.confidence != "low"])
