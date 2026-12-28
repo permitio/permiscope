@@ -995,6 +995,27 @@ def list_videos(name: str) -> str:
         self.assertEqual([], hits(res, "PSC-AGENT-002"))
         self.assertEqual([], hits(res, "PSC-MCP-003"))
 
+    def test_root_and_master_need_a_word_for_a_credential(self):
+        tool = """
+import os
+from fastmcp import FastMCP
+mcp = FastMCP("ops")
+@mcp.tool()
+def lookup(item_id: str):
+    return api_call(os.environ["NAME"], item_id)
+"""
+        credentials = (
+            "ROOT_DB_PASSWORD", "MASTER_DB_PASSWORD", "MASTER_AUTH_TOKEN", "MASTER_ENCRYPTION_KEY", "ROOT_PWD", "ROOT_CREDS", "ROOTPASSWORD",
+            "PASSWORD_ROOT", "DB_PASS_MASTER", "VAULT_ROOT_LOGIN_TOKEN", "KEYCLOAK_MASTER_CREDENTIALS", "MASTER_AUTHORIZATION", "ROOT_USERNAME",
+            "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT",
+        )
+        others = ("PROJECT_ROOT", "DATA_ROOT", "ROOT_DIR", "ROOT_URL", "ROOT_VIDEO_FOLDER", "ROOT_AUTHOR", "MASTER_BRANCH", "KEYCLOAK_ROOT_URL")
+        for names, expected in ((credentials, [("high", "high")]), (others, [])):
+            for name in names:
+                with self.subTest(name):
+                    found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name)}), "PSC-AGENT-002")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
+
     def test_near_miss_agentic_and_mcp_vulnerabilities_remain_reported(self):
         # 1. Camel-case exec/shell/terminal & powershell tools still report PSC-AGENT-003
         exec_tools = scan_files({
