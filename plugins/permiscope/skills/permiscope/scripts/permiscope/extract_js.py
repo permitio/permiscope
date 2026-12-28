@@ -3807,7 +3807,7 @@ def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
             for w in wrappers
         )
         id_vars = [
-            x for x in fn.params
+            x for x in fn.params[1:]
             if auth_wrapped and re.fullmatch(r"(?i)(?:current_?)?user|session|auth|actor|principal|caller|identity", x)
         ]
         req_vars = [x for x in fn.params if x not in id_vars]

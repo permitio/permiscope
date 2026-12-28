@@ -310,5 +310,48 @@ server.tool("get_order", { id: z.string() }, async ({ id }) => ({ id }));
                 self.assertNotIn("local-cli-app", keys(finding(rule_id, "authentication"), files=files, signals=res.signals))
 
 
+class NewIntentScreeningSignals(unittest.TestCase):
+    def test_no_cookie_auth_fires_only_when_no_library_or_manual_cookies(self):
+        f = finding("PSC-AUTHN-019", "authentication", "src/app.js", 2)
+        plain = {"src/app.js": "app.use(cors({ origin: true, credentials: true }));\n"}
+        self.assertIn("no-cookie-auth", keys(f, files=plain))
+        manual = {"src/app.js": "app.use(cors({ origin: true, credentials: true }));\nres.cookie('sid', v);\n"}
+        self.assertNotIn("no-cookie-auth", keys(f, files=manual))
+        with_lib = ProjectSignals(identity_mechanisms=["passport"])
+        self.assertNotIn("no-cookie-auth", keys(f, files=plain, signals=with_lib))
+
+    def test_localhost_bind_reads_server_bind_not_db_host_and_yields_to_all_interfaces(self):
+        f = finding("PSC-AUTHN-011", "authentication", "src/server.js", 2)
+        loopback = {"src/server.js": "app.listen(3000, '127.0.0.1');\n"}
+        self.assertIn("localhost-bind", keys(f, files=loopback))
+        db_only = {"src/server.js": "const pool = new pg.Pool({ host: 'localhost' });\napp.listen(3000, '0.0.0.0');\n"}
+        self.assertNotIn("localhost-bind", keys(f, files=db_only))
+        db_no_bind = {"src/server.js": "const pool = new pg.Pool({ host: 'localhost' });\napp.listen(3000);\n"}
+        self.assertNotIn("localhost-bind", keys(f, files=db_no_bind))
+        mcp_f = finding("PSC-MCP-001", "mcp", "server.py", 3)
+        mcp_loopback = {"server.py": "mcp = FastMCP('demo')\nmcp.run(transport='streamable-http')\n"}
+        self.assertIn("localhost-bind", keys(mcp_f, files=mcp_loopback))
+        mcp_public = {"server.py": "mcp = FastMCP('demo', host='0.0.0.0')\nmcp.run(transport='streamable-http')\n"}
+        self.assertNotIn("localhost-bind", keys(mcp_f, files=mcp_public))
+
+    def test_unbounded_range_and_django_dev_settings(self):
+        f_dep = finding("PSC-AUTHN-020", "authentication", "requirements.txt", 1)
+        self.assertIn("unbounded-range", keys(f_dep, files={"requirements.txt": "pyjwt>=2.0.0\n"}))
+        self.assertNotIn("unbounded-range", keys(f_dep, files={"requirements.txt": "pyjwt==2.0.0\n"}))
+        f_dj = finding("PSC-AUTHN-004", "authentication", "myproj/settings.py", 2)
+        dev_dj = {"myproj/settings.py": "DEBUG = True\nSECRET_KEY = 'django-insecure-abc1234567890'\n"}
+        self.assertIn("django-dev-settings", keys(f_dj, files=dev_dj))
+        prod_dj = {"myproj/settings.py": "DEBUG = False\nSECRET_KEY = 'django-insecure-abc1234567890'\n"}
+        self.assertNotIn("django-dev-settings", keys(f_dj, files=prod_dj))
+
+    def test_nonproduction_paths_do_not_hide_shipped_product_modules(self):
+        for p in ("sim/run.py", "challenges/c1.py", "evaluations/eval1.py", "tutorials/t1.py", "src/mock-server.ts"):
+            with self.subTest(nonprod=p):
+                self.assertIn("non-production-path", keys(finding(path=p)))
+        for p in ("app/evaluations/router.py", "src/challenges/routes.js", "src/routes/mock-interviews.js"):
+            with self.subTest(prod=p):
+                self.assertNotIn("non-production-path", keys(finding(path=p)))
+
+
 if __name__ == "__main__":
     unittest.main()

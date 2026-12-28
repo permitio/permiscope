@@ -164,7 +164,7 @@ _PERM_FN = (
     r"require_permissions?|assertCan\w*|assert_can\w*|ensureCan\w*|ensure_can\w*|isAllowed|is_allowed|isPermitted|"
     r"is_permitted|checkAccess|check_access|assertAccess|assert_access|enforce|checkResources?|check_resources?|"
     r"bulkCheck|bulk_check|batchCheck|batch_check|requireScopes?|require_scopes?|hasScope|has_scope|"
-    r"assert\w*Access\w*|require\w*Access\w*|ensure\w*Access\w*|verify\w*Access\w*|check\w*Access\w*|has\w*Access\w*|"
+    r"(?:assert|require|ensure|verify|check|has)\w*Access(?!Token|Key|Code|Log|ibility)\w*|"
     r"assert\w*Permission\w*|require\w*Permission\w*|check\w*Permission\w*|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
 )
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
@@ -220,7 +220,11 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"|(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*\s*\.\s*truncate\w*"
         r")\s*\("
     ),
-    "payments": re.compile(r"(?i)\b(?:refund|charge|payout|capture)s?\b\w*\s*[.(]|\b(?:transfer_?funds|fund_?transfer|money_?transfer|wire_?transfer|bank_?transfer)\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),
+    "payments": re.compile(
+        r"(?i)\b(?:refund|charge|payout|capture)s?\b\w*\s*[.(]"
+        r"|\btransfer(?!_?(?:encoding|file|data|state|list|able|control))\w*\s*\("
+        r"|\b(?:create|make|send|fund|money|wire|bank)_?transfer\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"
+    ),
     "code-execution": re.compile(
         r"\bchild_process\b|\bexec(?:Sync|File|FileSync)\s*\(|\b(?:child_process|childProcess|cp|shell\w*|ssh\w*|docker\w*|container)\s*\.\s*exec\s*\("
         r"|\bspawn(?:Sync)?\s*\(|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*)\s*\("
@@ -246,9 +250,9 @@ CREDENTIAL_ENV = re.compile(
 CREDENTIAL_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DATABASE_URL|DB_URL|SERVICE_ROLE|ADMIN|ROOT|MASTER|PRIVATE")
 PRIVILEGED_CREDENTIAL = re.compile(
     r"ADMIN|SERVICE_ROLE|SERVICE_KEY|SERVICE_ACCOUNT|"
-    r"ROOT_(?:PASSWORD|PASSWD|PASS|KEY|SECRET|TOKEN|CREDENTIAL|USER|AUTH)|"
+    r"ROOT_(?:PASSWORD|PASSWD|PASS|KEY|API_KEY|ACCESS_KEY|SECRET|TOKEN|CREDENTIAL|USER|AUTH)|"
     r"(?:MYSQL|DB|MONGO|MINIO|POSTGRES|REDIS)_[\w_]*ROOT|"
-    r"MASTER_(?:KEY|SECRET|PASSWORD|TOKEN)|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
+    r"MASTER_(?:KEY|API_KEY|ACCESS_KEY|SECRET|PASSWORD|TOKEN)|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
     r"SECRET_KEY|PRIVATE_KEY|API_SECRET"
 )
 VALIDATION_CALL = re.compile(
@@ -1283,9 +1287,7 @@ def _data_ops_py(code: str, skel: str, lines: lexer.LineIndex, taint: _Taint, id
                 verb, model = _sql_verb(sql)
             elif kind == "ctor":
                 if (m.group(1) in _NOT_MODELS or not re.search(r"\*\*", stmt)
-                        or re.search(r"(?:Request|Response|Schema|Input|Output|Params|Payload|Query|Filter|"
-                                     r"Options|Config|Settings|DTO|Dto|Args|Command|Event|Message|Headers|"
-                                     r"Context|State|Metadata)$", m.group(1))):
+                        or re.search(r"(?:Request|Response|Schema|Input|Output|Params|Payload|DTO|Dto|Args|Headers)$", m.group(1))):
                     continue
                 model, verb = m.group(1), "create"
             elif kind == "orm-model":

@@ -377,9 +377,12 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
             "admin" in ep.tags
             and "service-credential" not in ep.tags
             and _ADMIN_SEGMENT.search(ep.path)
-            and not re.search(
-                r"(?i)(?:^|/)(?:login|log-in|signin|sign-in|logout|log-out|signout|sign-out|auth|oauth\d?|callback|sso|saml|sessions?)(?:/|$)",
-                ep.path,
+            and not (
+                not ep.data_ops
+                and re.search(
+                    r"(?i)/(?:login|log-in|signin|sign-in|logout|log-out|signout|sign-out|callback|sessions?)/?$",
+                    ep.path,
+                )
             )
         )
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
@@ -937,15 +940,9 @@ def _is_chat_role_assign(path: str, code: str, start: int, end: int) -> bool:
     line_start = code.rfind("\n", 0, start) + 1
     line_end = code.find("\n", end)
     line = code[line_start:line_end if line_end >= 0 else len(code)]
-    # `const role = payload.role` or `this.role = data["role"]` in client DTOs/JWT readers is not server role assignment
-    if re.match(r"^\s*(?:const|let|var)\s+role\s*=", line):
+    if not path.endswith(".py") and _CLIENT_CODE_PATH.search(path) and "/api/" not in path:
         return True
-    if _CLIENT_CODE_PATH.search(path) and "/api/" not in path:
-        return True
-    window = code[max(0, line_start - 180):min(len(code), (line_end if line_end >= 0 else len(code)) + 120)]
-    if _CHAT_ROLE_CONTEXT.search(window) or _CHAT_ROLE_CONTEXT.search(path):
-        return True
-    return False
+    return _CHAT_ROLE_CONTEXT.search(line) is not None
 
 
 @rule(M006)
@@ -1206,13 +1203,16 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es|ation)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_TRUE_DENIES = re.compile(r"(?i)expired|expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
 _NON_AUTHZ_FAILOPEN = re.compile(
     r"(?i)RobotFileParser|can_fetch|robots\.txt|RateLimiter|rate_?limit|throttle|heartbeat|"
     r"check_environment_permissions|os\.access|\b[WRX]_OK\b"
 )
-_CHECKS = re.compile(r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|jwt|session|token|role|access")
+_CHECKS = re.compile(
+    r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|"
+    r"jwt|session|token|role|access|user|owner|member|admin|tenant|principal|scope|claims|decision|\bresult\b|\bresp\b"
+)
 _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
                            r"isAuthorized|hasAccess)\s*=\s*true\b|\bresolve\s*\(\s*true\s*\)")
@@ -1223,20 +1223,22 @@ _CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:us
 _LEAVES = re.compile(r"\breturn\b|\bthrow\b|=\s*false\b|\bnext\s*\(\s*\w|\bres\s*\.|\bprocess\s*\.\s*exit")
 
 
-def _decides(name: str) -> bool:
-    return bool(_DECIDES.search(name)) and not _TRUE_DENIES.search(name) and not _OPTIONAL.search(name)
+def _decides(name: str, *, allow_next: bool = False) -> bool:
+    return bool(_DECIDES.search(name)) and (allow_next or not _TRUE_DENIES.search(name)) and not _OPTIONAL.search(name)
 
 
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
     """Offset of the statement in the catch block that lets the request through."""
-    if _NON_AUTHZ_FAILOPEN.search(try_body) or _NON_AUTHZ_FAILOPEN.search(name):
+    has_perm = bool(PERMISSION_CALL.search(try_body))
+    if not has_perm and (_NON_AUTHZ_FAILOPEN.search(try_body) or _NON_AUTHZ_FAILOPEN.search(name)):
         return None
     hit = _FAIL_OPEN_JS.search(f.code, *catch)
     if hit is None:
         return None
     if not name:  # an inline middleware: only an authorization call says what it decides
-        return hit.start() if PERMISSION_CALL.search(try_body) else None
-    if not _decides(name) or not _CHECKS.search(try_body):
+        return hit.start() if has_perm else None
+    is_next = bool(re.match(r"next\s*\(", hit.group(0)))
+    if not _decides(name, allow_next=is_next) or not (_CHECKS.search(try_body) or has_perm):
         return None
     anonymous = _CLEARS_USER.search(f.code, *catch) and not re.match(r"(?i)require|ensure|assert|enforce|protect", name)
     return None if anonymous else hit.start()
@@ -1274,9 +1276,11 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                 yield ctx.finding(M009, f.path, f.line(hit), message, confidence="high")
         for m in _CATCH_TRUE.finditer(f.code):
             statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
-            if re.search(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(", statement):
+            has_perm = bool(PERMISSION_CALL.search(statement))
+            if not has_perm and re.search(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(", statement):
                 continue
-            if PERMISSION_CALL.search(statement) or (_decides(js_function_name(f, m.start())) and _CHECKS.search(statement)):
+            is_next = bool(re.search(r"\bnext\s*\(\s*\)", m.group(0)))
+            if has_perm or (_decides(js_function_name(f, m.start()), allow_next=is_next) and _CHECKS.search(statement)):
                 yield ctx.finding(M009, f.path, f.line(m.start()), message, confidence="high")
     for mod in py_modules(ctx):
         py_lines = ctx.code_lines(mod.path)
@@ -1288,42 +1292,20 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
                     try_start = node.body[0].lineno - 1
                     try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
                     try_src = "\n".join(py_lines[try_start:try_end])
-                    if _NON_AUTHZ_FAILOPEN.search(fn.name) or _NON_AUTHZ_FAILOPEN.search(try_src):
+                    has_perm = bool(PERMISSION_CALL.search(try_src))
+                    if not has_perm and (_NON_AUTHZ_FAILOPEN.search(fn.name) or _NON_AUTHZ_FAILOPEN.search(try_src)):
                         continue
-                    if not (_CHECKS.search(try_src) or PERMISSION_CALL.search(try_src)):
+                    if not (_CHECKS.search(try_src) or has_perm):
                         continue
                     for stmt in _py_fails_open(fn, node):
                         yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="high")
 
 
 _PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
-_PY_CONTROL_FLOW_EXCS = frozenset({
-    "ValueError", "TypeError", "FileNotFoundError", "IsADirectoryError",
-    "KeyError", "IndexError", "AttributeError", "UnicodeDecodeError",
-})
-
-
-def _is_control_flow_handler(handler: ast.ExceptHandler) -> bool:
-    if handler.type is None:
-        return False
-    names: List[str] = []
-    if isinstance(handler.type, ast.Name):
-        names.append(handler.type.id)
-    elif isinstance(handler.type, ast.Tuple):
-        for elt in handler.type.elts:
-            if isinstance(elt, ast.Name):
-                names.append(elt.id)
-            else:
-                return False
-    else:
-        return False
-    return bool(names) and all(n in _PY_CONTROL_FLOW_EXCS for n in names)
 
 
 def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:
     for handler in node.handlers:
-        if _is_control_flow_handler(handler):
-            continue
         for stmt in handler.body:
             if (isinstance(stmt, ast.Return) and is_const(stmt.value, True)) or (
                     isinstance(stmt, ast.Assign) and is_const(stmt.value, True)

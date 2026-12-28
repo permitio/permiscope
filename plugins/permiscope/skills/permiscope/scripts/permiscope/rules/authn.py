@@ -434,27 +434,37 @@ def _py_verified_after(mod: Any, call: ast.Call) -> bool:
 
 _JS_CLIENT_UI_PATH = re.compile(r"(?i)(?:^|/)(?:client|frontend|components|hooks|pages)/|\.[jt]sx$")
 _JS_SERVER_IMPORT = re.compile(r"(?i)\b(?:express|fastify|koa|hono|@nestjs|next/server|http|https)\b")
-_JS_KEY_LOOKUP_FILE = re.compile(r"(?i)(?:^|/)get[-_]?secret\.[cm]?[jt]s$")
+_JS_SERVER_CODE = re.compile(
+    r"""['"]use server['"]|['"](?:next/headers|server-only|@remix-run/node|async_hooks|node:[\w/]+)['"]"""
+    r"""|\b(?:getServerSideProps|getInitialProps)\b|\bexport\s+(?:async\s+function|const)\s+(?:loader|action)\b"""
+    r"""|\b(?:req|request|ctx)\s*\.\s*(?:headers|cookies)\b|\b(?:await\s+)?cookies\s*\(\s*\)\s*\.\s*get\b|\bprisma\s*\."""
+)
+_JS_BROWSER_STORAGE = re.compile(r"\b(?:localStorage|sessionStorage)\s*\.\s*(?:get|set|remove)Item\b")
 _PY_OPT_IN_UNSECURED = re.compile(r"(?i)ALLOW_UNSECURED_JWT|allow_unsecured|unsecured_jwt")
+_PY_FORMAT_CHECK_NAME = re.compile(r"(?i)jwt|format|well_?formed|decodable|pars(?:e|able)")
 _PY_BACKCHANNEL_TOKEN = re.compile(r"(?i)(?:token_?response|token_?data|oidc_?response|oauth_?response|token_?res)\s*(?:\.\s*json\s*\(\s*\)|\[)")
+_PY_FROM_REQUEST = re.compile(r"(?i)\b(?:token_?response|token_?data|oidc_?response|oauth_?response|token_?res)\s*=\s*(?:await\s+)?(?:request|req)\s*\.")
 
 
 def _js_key_lookup_helper(f: Any, offset: int, close: int) -> bool:
-    """A key-lookup helper (like `koa-jwt`'s `lib/get-secret.js`) that passes decoded header+payload to a secret provider."""
-    if _JS_KEY_LOOKUP_FILE.search(f.path):
-        return True
+    """A key-lookup helper that passes decoded `<var>.header` to a secret/key provider."""
+    line_start = f.code.rfind("\n", 0, offset) + 1
+    m_var = re.search(r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=", f.code[line_start:offset])
+    if not m_var:
+        return False
+    var = re.escape(m_var.group(1))
     end = js_scopes(f, offset)[0][1]
     tail = f.code[close:min(end, close + 400)]
-    return bool(re.search(r"(?i)\breturn\s+(?:await\s+)?(?:provider|secretProvider|getSecret|keyProvider)\s*\(", tail))
+    return bool(re.search(rf"(?i)\breturn\s+(?:await\s+)?(?:provider|secretProvider|getSecret|keyProvider)\s*\([^)]*\b{var}\s*\.\s*header\b", tail))
 
 
 def _js_browser_ui_decode(f: Any) -> bool:
     """Client-side browser code decoding a JWT for UI/telemetry display cannot verify server signing secrets."""
+    if _JS_SERVER_CODE.search(f.code) or "/api/" in f.path or _JS_SERVER_IMPORT.search(f.code[:1500]):
+        return False
     if CLIENT_DIRECTIVE.match(f.code):
         return True
-    if "/api/" in f.path or _JS_SERVER_IMPORT.search(f.code[:1500]):
-        return False
-    if re.search(r"\b(?:localStorage|sessionStorage)\b", f.code):
+    if _JS_BROWSER_STORAGE.search(f.code):
         return True
     return bool(_JS_CLIENT_UI_PATH.search(f.path))
 
@@ -473,7 +483,7 @@ def _py_explicit_unverified_helper(mod: Any, call: ast.Call) -> bool:
 def _py_format_check_only(mod: Any, call: ast.Call) -> bool:
     """`jwt.decode(token, options={'verify_signature': False})` used purely as a format predicate whose value is discarded."""
     fn = py_function_at(mod, call.lineno)
-    if fn is None or _PROVES.search(fn.name):
+    if fn is None or _PROVES.search(fn.name) or not _PY_FORMAT_CHECK_NAME.search(fn.name):
         return False
     body = _py_body(mod, fn)
     if not isinstance(body.parents.get(call), ast.Expr):
@@ -486,12 +496,17 @@ def _py_format_check_only(mod: Any, call: ast.Call) -> bool:
 def _py_opt_in_unsecured(mod: Any, call: ast.Call) -> bool:
     """Guarded behind an explicit default-off opt-in config flag (`OIDC_ALLOW_UNSECURED_JWT`) with verification elsewhere."""
     fn = py_function_at(mod, call.lineno)
-    if fn is None:
+    if fn is None or not _py_body(mod, fn).verifies:
         return False
-    src = mod.seg(fn)
-    if not _PY_OPT_IN_UNSECURED.search(src):
-        return False
-    return bool(_py_body(mod, fn).verifies)
+    for node in ast.walk(fn):
+        if isinstance(node, ast.If) and node.body:
+            body_start = node.body[0].lineno
+            body_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
+            if body_start <= call.lineno <= body_end:
+                test_src = mod.seg(node.test)
+                if _PY_OPT_IN_UNSECURED.search(test_src) and re.search(r",\s*(?:default\s*=\s*)?False\s*\)", test_src):
+                    return True
+    return False
 
 
 def _py_oidc_backchannel(mod: Any, call: ast.Call) -> bool:
@@ -504,6 +519,8 @@ def _py_oidc_backchannel(mod: Any, call: ast.Call) -> bool:
     if not isinstance(token, ast.Name):
         return False
     before = "\n".join(src.splitlines()[:max(0, call.lineno - fn.lineno + 1)])
+    if _PY_FROM_REQUEST.search(before):
+        return False
     return bool(_PY_BACKCHANNEL_TOKEN.search(before) and re.search(rf"\b{re.escape(token.id)}\s*=\s*\w+\s*(?:\[|\.\s*get\s*\()", before))
 
 
@@ -560,9 +577,10 @@ def _authn_001(ctx: ScanContext) -> Iterator[Finding]:
         else:
             continue
         if (_py_verified_decode_nearby(mod, node) or _py_verified_after(mod, node)
-                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)
-                or _py_explicit_unverified_helper(mod, node)):
+                or _py_format_check_only(mod, node) or _py_opt_in_unsecured(mod, node)):
             continue
+        if _py_explicit_unverified_helper(mod, node):
+            confidence = "medium"
         times = _py_only_times(mod, node)
         if times or _py_only_routes(mod, node):
             yield peek(mod.path, line, times)
@@ -779,8 +797,9 @@ _NOT_SECRET_NAME = re.compile(
     r"help|error|pattern|regex|format|cache|backend|class|engine|hasher|validator|storage|scheme|policy|provider|"
     r"(?:secret|key|token)_?(?:id|ref)s?$|"
     r"manager|service|client_?id|var$|key_?id|placeholder|description|title|dir$|_dirs?$|directory|folder|mask|sentinel|"
-    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash|volume|mount|bucket|namespace|cluster|"
-    r"guardrail|prompt|(?:bos|eos|pad|unk|sep|cls|mask|eot|fim|start|end|stop|special|im_start|im_end)_?token"
+    r"required|characters|chars$|strength|complexity|regenerate|rotate|hash|"
+    r"(?:volume|mount|bucket|namespace|cluster|guardrail|prompt)s?$|"
+    r"(?:^|_)(?:bos|eos|pad|unk|sep|cls|mask|eot|fim|start|end|stop|special|im_start|im_end)_?tokens?$"
 )
 _JS_ENV_FALLBACK = re.compile(
     r"(?:process\.env|import\.meta\.env)\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])\s*"
@@ -1037,31 +1056,28 @@ _SYNTHETIC_ANYWHERE = re.compile(
     r"|YOUR_[A-Z0-9_]*(?:API_)?KEY"
 )
 _PEM_HEADER_END = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")
-_REGEX_LITERAL_LINE = re.compile(r"(?:^|[=(,\s])/(?!/)(?:\\[^\n]|[^/\\\n])+/|re\.compile\s*\(|new\s+RegExp\s*\(")
+_PEM_FILLER = re.compile(r"(?:\\+[nrt]|['\"`\s+,\\])+")
 
 
-def _is_real_private_key(matched: str, line_text: str) -> bool:
-    """A committed private key must carry key body material, not just a PEM header constant or regex."""
-    if _REGEX_LITERAL_LINE.search(line_text):
-        return False
-    after = _PEM_HEADER_END.sub("", matched, count=1)
-    body_chars = re.sub(r"\s+", "", after)
-    return len(body_chars) >= 24
+def _is_real_private_key(after_header: str) -> bool:
+    """A committed private key must carry key body material, not just a PEM header constant."""
+    return re.match(r"[A-Za-z0-9+/=]{24,}", _PEM_FILLER.sub("", after_header)) is not None
 
 
-_PRESIGNED_AWS_URL = re.compile(r"(?i)X-Amz-Credential=|X-Amz-Algorithm=AWS4-HMAC-SHA256")
+_PRESIGNED_AWS_PREFIX = re.compile(r"(?i)X-Amz-Credential=$")
 _BROWSER_GOOGLE_KEY = re.compile(
-    r"(?i)chromeuxreport\.googleapis\.com|maps\.googleapis\.com|googleMap|firebaseConfig|firebase|"
-    r"\b(?:EXPO_PUBLIC|NEXT_PUBLIC|VITE|REACT_APP)_[\w]*GOOGLE|\.[jt]sx$|app\.module\.ts$"
+    r"(?i)chromeuxreport\.googleapis\.com|maps\.googleapis\.com|googleMap|firebaseConfig|"
+    r"\b(?:EXPO_PUBLIC|NEXT_PUBLIC|VITE|REACT_APP)_[\w]*GOOGLE"
 )
 
 
-def _is_synthetic_secret(label: str, matched: str, path: str, line_text: str) -> bool:
-    if label == "private key" and not _is_real_private_key(matched, line_text):
-        return True
-    if _REGEX_LITERAL_LINE.search(line_text) and label != "private key":
-        return True
-    if label == "AWS access key ID" and _PRESIGNED_AWS_URL.search(line_text):
+def _is_synthetic_secret(label: str, matched: str, path: str, text: str, start: int) -> bool:
+    if label == "private key":
+        hdr = _PEM_HEADER_END.search(text, start, start + 120)
+        after = text[hdr.end():hdr.end() + 400] if hdr else ""
+        if not _is_real_private_key(after):
+            return True
+    if label == "AWS access key ID" and _PRESIGNED_AWS_PREFIX.search(text[max(0, start - 40):start]):
         return True
     if _SYNTHETIC_ANYWHERE.search(matched):
         return True
@@ -1085,7 +1101,7 @@ def _authn_005(ctx: ScanContext) -> Iterator[Finding]:
                 if line in seen:
                     continue
                 line_text = ctx.code_line(path, line)
-                if _is_synthetic_secret(label, m.group(0), path, line_text):
+                if _is_synthetic_secret(label, m.group(0), path, text, m.start()):
                     continue
                 seen.add(line)
                 placeholder = _PLACEHOLDER.search(m.group(0)) or _PLACEHOLDER.search(path)
@@ -1392,7 +1408,7 @@ _HASH_WORD = re.compile(r"(?i)hash|bcrypt|argon|scrypt|pbkdf2|encrypt|digest|der
 _JS_HASH_HOOK = re.compile(r"(?:pre\s*\(\s*['\"]save|(?i:before)(?:Create|Save|Insert|Update)|\bset\s*\(|\$extends|\$use)"
                            r"[\s\S]{0,600}?(?i:bcrypt|argon2|scrypt|hash)")
 _PY_HASH_HOOK = re.compile(r"@password\.setter|@validates\s*\(\s*['\"]password|@hybrid_property\s+def\s+password")
-_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|k_?anonymity|breach_?check|timingSafeEqual|compare_digest|\$apr1\$|htpasswd|apache_?md5")
+_BREACH_CHECK = re.compile(r"(?i)pwned|hibp|haveibeenpwned|k_?anonymity|breach_?check|\$apr1\$|apache_?md5")
 _SYMMETRIC_CRYPTO = re.compile(r"(?i)fernet|\baes\b|cipher|decipher|decrypt|encrypt_?file|filecrypto")
 _MODULE_SLOW_KDF = re.compile(r"(?i)\b(?:pbkdf2\w*|scrypt\w*|argon2\w*|bcrypt\w*)\b")
 _PWD = r"(?:password|passwd|pwd)"
@@ -1593,7 +1609,9 @@ def _authn_009(ctx: ScanContext) -> Iterator[Finding]:
                 if (pattern is _PY_HASHLIB_NEW and m.group(1).lower().startswith(("scrypt", "argon"))) or found_between(
                         _BREACH_CHECK, mod.code, *py_func_span(mod, line)):
                     continue
-                if found_between(_SYMMETRIC_CRYPTO, mod.code, *py_func_span(mod, line)) and _MODULE_SLOW_KDF.search(mod.code):
+                if (fn is not None and re.search(r"(?i)key", fn.name)
+                        and found_between(_SYMMETRIC_CRYPTO, mod.code, *py_func_span(mod, line))
+                        and _MODULE_SLOW_KDF.search(mod.code)):
                     continue
                 if not _names_password(_PASSWORDISH, m.group(2)) and (fn is None or not _names_password(_HASHES_PASSWORDS, fn.name)):
                     continue
@@ -1789,6 +1807,15 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
     unresolved = sum(e.authn == "unknown" for e in eps)
     first_calls = Counter(_first_call(ctx, e) for e in eps if e.authn == "none")
     transports = [(s.transport_file, s.transport_line) for s in ctx.mcp_servers if s.transport_file and s.transport_line]
+    mcp_paths = {
+        (e.file, (e.path or "").rstrip("/").lower())
+        for e in eps
+        if any(tf == e.file and e.line <= tl <= max(e.line, e.end_line) for tf, tl in transports)
+    }
+    static_html = re.compile(
+        r"""\b(?:HTMLResponse|FileResponse|sendFile|send_file|render_template)\s*\(\s*"""
+        r"""(?:['"][^'"()]*['"]\s*\)|[^()\n]*\.html['"]\s*\))"""
+    )
     groups: Dict[Tuple[str, int], List[Entrypoint]] = {}
     for ep in eps:
         tags = set(ep.tags)
@@ -1798,23 +1825,24 @@ def _authn_011(ctx: ScanContext) -> Iterator[Finding]:
             continue
         if any(tf == ep.file and ep.line <= tl <= max(ep.line, ep.end_line) for tf, tl in transports):
             continue
-        if ctx.mcp_servers and re.fullmatch(r"/?(?:api/)?(?:mcp|messages|sse)/?", (ep.path or "").lower()):
-            continue
-        # Auth provider catch-all mounts (Better-Auth, NextAuth, OAuth authorize), tRPC transport adapters,
-        # logout/signOut actions, and static admin HTML shells do not need a user session guard on the mount itself.
         ep_path_low = (ep.path or "").lower()
         ep_handler_low = (ep.handler or "").lower()
-        if re.search(r"/api/auth/(?:\*|:|\[\[?\.\.\.)|/api/trpc/(?:\[|:|\*)|(?:^|/)authorize/?$", ep_path_low):
+        if (ep.file, ep_path_low.rstrip("/")) in mcp_paths:
+            continue
+        # Auth provider mounts (Better-Auth, NextAuth), tRPC transport adapters,
+        # logout/signOut endpoints, and static admin HTML shells do not need a user session guard on the mount itself.
+        if re.search(r"/api/trpc/(?:\[|:|\*)", ep_path_low):
             continue
         if ep.file in ctx.js_files and "/auth" in ep_path_low:
             ep_code = ctx.entrypoint_code(ep)
-            if re.search(r"\b(?:toNodeHandler|toNextJsHandler|auth\.handler)\s*\(", ep_code):
+            if re.search(r"\b(?:toNodeHandler|toNextJsHandler|auth\.handler|NextAuth)\s*\(", ep_code):
                 continue
-        if re.search(r"\b(?:sign_?out|log_?out)\b", ep_handler_low) or re.search(r"sign-?out|log-?out", ep_path_low):
+        if (ep.kind == "server-action" and re.search(r"(?:sign_?out|log_?out)", ep_handler_low)) or re.search(
+                r"(?:^|/)(?:sign-?out|log-?out)/?$", ep_path_low):
             continue
         if ep.method == "GET" and "admin" in tags and not ep.data_ops:
             ep_code = ctx.entrypoint_code(ep)
-            if re.search(r"\b(?:HTMLResponse|FileResponse|sendFile|send_file|render_template)\b", ep_code):
+            if static_html.search(ep_code):
                 continue
         if is_stub_handler(ctx, ep):
             continue

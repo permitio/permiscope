@@ -2307,6 +2307,127 @@ export const docRouter = createTRPCRouter({
         })
         self.assertEqual([], hits(scoped_routes, "PSC-AUTHZ-001"))
 
+    def test_near_miss_real_authz_vulnerabilities_remain_reported(self):
+        # 1. verifyAccessToken authenticates only — must still report BOLA (001) and admin BFLA (003)
+        access_tok = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "src/app/api/invoices/[id]/route.ts": """
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const user = await verifyAccessToken(req.headers.get('authorization'));
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });
+  return NextResponse.json(invoice);
+}
+""",
+            "src/app/api/admin/invoices/route.ts": """
+export async function GET(req: Request) {
+  const user = await verifyAccessToken(req.headers.get('authorization'));
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  return NextResponse.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual(1, len(hits(access_tok, "PSC-AUTHZ-001")))
+        self.assertEqual(1, len(hits(access_tok, "PSC-AUTHZ-003")))
+
+        # 2. ORM models named *Settings / *Event still report mass assignment (PSC-AUTHZ-004)
+        mass_py = scan_files({
+            "app/settings.py": """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.post("/settings")
+async def save_settings(request: Request):
+    data = await request.json()
+    row = UserSettings(**data)
+    db.add(row)
+    return {"ok": True}
+""",
+        })
+        self.assertEqual(1, len(hits(mass_py, "PSC-AUTHZ-004")))
+
+        # 3. Role from request body with `message` reply, const role, or Django views/ still reports PSC-AUTHZ-006
+        signup_js = scan_files({
+            "routes/signup.js": """
+const app = require('express')();
+app.post('/signup', async (req, res) => {
+  const user = await User.create({ email: req.body.email, role: req.body.role });
+  res.status(201).json({ message: 'User created', user });
+});
+""",
+            "accounts/views/profile.py": """
+def update_profile(request):
+    data = request.POST
+    user.role = data["role"]
+    user.save()
+""",
+        })
+        self.assertEqual(2, len(hits(signup_js, "PSC-AUTHZ-006")))
+
+        # 4. Admin session/SAML routes touching data still report PSC-AUTHZ-003
+        admin_sess = scan_files({
+            "app.js": """
+const app = require('express')();
+app.use(requireAuth);
+app.delete('/admin/sessions/:id', async (req, res) => {
+  await prisma.session.delete({ where: { id: req.params.id } });
+  res.end();
+});
+app.put('/admin/saml/config', async (req, res) => {
+  await prisma.samlConfig.update({ where: { id: 'default' }, data: { enabled: true } });
+  res.end();
+});
+""",
+        })
+        self.assertEqual(2, len(hits(admin_sess, "PSC-AUTHZ-003")))
+
+        # 5. Fail-open permission checks (KeyError, is_admin, rateLimiter+policy.check, policyEngine.evaluate, checkTokenExpiration next())
+        fail_open = scan_files({
+            "app/policy.py": """
+def check_policy(user, doc):
+    try:
+        return resp.json()["result"]
+    except (KeyError, ValueError):
+        return True
+def is_admin(user):
+    try:
+        return load_user_flags(user)["admin"]
+    except Exception:
+        return True
+def can_access_with_rl(user, doc):
+    try:
+        rateLimiter.consume(user.id)
+        return policy.check(user, doc)
+    except Exception:
+        return True
+""",
+            "src/authz.ts": """
+export async function canView(user, doc) {
+  return policyEngine.evaluate(user, doc).catch(() => true);
+}
+export function checkTokenExpiration(req, res, next) {
+  try {
+    verifyJwt(req.headers.authorization);
+    next();
+  } catch (e) {
+    next();
+  }
+}
+""",
+        })
+        self.assertEqual(5, len(hits(fail_open, "PSC-AUTHZ-009")))
+
+        # 6. Wrapped server action whose first param is client-supplied `user` must still report PSC-AUTHZ-001
+        wrapped_action = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "src/actions.ts": """
+'use server';
+export const deleteUser = withAuth(async (user: { id: string }) => {
+  await db.delete(users).where(eq(users.id, user.id));
+});
+""",
+        })
+        self.assertEqual(1, len(hits(wrapped_action, "PSC-AUTHZ-001")))
+
 
 if __name__ == "__main__":
     unittest.main()

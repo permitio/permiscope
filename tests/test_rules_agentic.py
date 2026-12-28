@@ -995,6 +995,76 @@ def list_videos(name: str) -> str:
         self.assertEqual([], hits(res, "PSC-AGENT-002"))
         self.assertEqual([], hits(res, "PSC-MCP-003"))
 
+    def test_near_miss_agentic_and_mcp_vulnerabilities_remain_reported(self):
+        # 1. Camel-case exec/shell/terminal & powershell tools still report PSC-AGENT-003
+        exec_tools = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+from fastmcp import FastMCP
+mcp = FastMCP("ops")
+@mcp.tool()
+def runShell(command: str) -> str:
+    return sandbox.commands.run(command)
+@mcp.tool()
+def run_powershell(command: str) -> str:
+    return ssh.execCommand(command)
+""",
+        })
+        self.assertEqual(2, len(hits(exec_tools, "PSC-AGENT-003")))
+
+        # 2. Payment transfers & compound read+write names (`fetch_and_delete_messages`) still report PSC-AGENT-001
+        high_impact = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+from fastmcp import FastMCP
+mcp = FastMCP("fin")
+@mcp.tool()
+def make_transfer(from_account: str, to_account: str, amount: float):
+    return bank.transfer(from_account, to_account, amount)
+@mcp.tool()
+def fetch_and_delete_messages(channel_id: str):
+    msgs = fetch_messages(channel_id)
+    return delete_messages(msgs)
+""",
+        })
+        self.assertEqual(2, len(hits(high_impact, "PSC-AGENT-001")))
+
+        # 3. ROOT_API_KEY and MASTER_API_KEY remain privileged credentials (PSC-AGENT-002)
+        priv_keys = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+import os
+from fastmcp import FastMCP
+mcp = FastMCP("priv")
+@mcp.tool()
+def call_root(item_id: str):
+    key = os.environ["ROOT_API_KEY"]
+    return api_call(key, item_id)
+@mcp.tool()
+def call_master(item_id: str):
+    key = os.environ["MASTER_API_KEY"]
+    return api_call(key, item_id)
+""",
+        })
+        self.assertEqual(2, len(hits(priv_keys, "PSC-AGENT-002")))
+
+        # 4. Unused StaticTokenVerifier helper in same file does NOT silence JWTVerifier missing audience (PSC-MCP-003)
+        mixed_mcp = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/server.py": """
+from fastmcp import FastMCP
+from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier
+
+def dev_auth():
+    return StaticTokenVerifier(tokens={"dev": {"client_id": "cli"}})
+
+verifier = JWTVerifier(jwks_uri="https://idp.example.com/.well-known/jwks.json")
+mcp = FastMCP("prod", auth=verifier)
+mcp.run(transport="streamable-http", host="0.0.0.0")
+""",
+        })
+        self.assertEqual(1, len(hits(mixed_mcp, "PSC-MCP-003")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -122,7 +122,8 @@ _NAME_CAPS = {
     "untrusted-input": re.compile(r"(?i)fetch_?url|read_?url|browse|scrape|crawl|search.*web|web.*search|read_?e?mails?|inbox"),
     "code-execution": re.compile(
         r"(?i)(?:^|[_-])(?:exec|execute|shell|bash|terminal|eval|evaluate)(?:$|[_-]|(?=[A-Z]))"
-        r"|(?:execute|exec|eval)[A-Z]|python_?repl|run_?(?:code|command|script|python|sql|query)"
+        r"|(?-i:(?<=[a-z])(?:Exec|Execute|Shell|Bash|Terminal|Eval)(?![a-z]))|(?i:powershell)"
+        r"|(?:execute|exec|eval)[A-Z]|(?i:python_?repl|run_?(?:code|command|script|python|sql|query))"
     ),
 }
 PERMISSION_MODE = re.compile(
@@ -219,7 +220,7 @@ def _capabilities(body: BodyAnalysis, name: str, description: str, inputs: Seque
     caps = set(body.capabilities)
     if "untrusted-input" in caps and not _reads_untrusted(handler_code, inputs, lang):
         caps.discard("untrusted-input")
-    read_only = bool(_READ_ONLY_TOOL_NAME.search(name))
+    read_only = bool(_READ_ONLY_TOOL_NAME.search(name)) and not re.search(r"_and_|(?-i:[a-z]And[A-Z])", name)
     for cap, pat in _NAME_CAPS.items():
         if cap in ("destructive", "payments") and read_only:
             continue
@@ -1333,7 +1334,6 @@ class _Py:
             is_static_token = bool(
                 re.search(r"\bStaticTokenVerifier\b", target + " " + ctor_src + " " + auth_mod.seg(auth_node))
                 or (isinstance(auth_node, ast.Name) and re.search(rf"\b{re.escape(auth_node.id)}\s*=\s*StaticTokenVerifier\b", auth_mod.code))
-                or re.search(r"\bStaticTokenVerifier\s*\(", auth_mod.code)
             )
             srv.audience_validated = bool(
                 is_static_token

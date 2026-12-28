@@ -2005,7 +2005,7 @@ export function check(to) {
 }
 """,
         })
-        self.assertEqual([], [f for f in hits(res1, "PSC-AUTHN-001") if f.severity == "critical"])
+        self.assertEqual(["medium", "medium"], [f.confidence for f in hits(res1, "PSC-AUTHN-001") if f.severity == "critical"])
 
         # 2. Supabase public client role:anon JWT is not a hardcoded secret
         import base64 as _b64
@@ -2182,3 +2182,113 @@ export async function POST(req: Request) {
 """,
         })
         self.assertEqual(1, len(hits(workos_mw_passive, "PSC-AUTHN-011")))
+
+    def test_near_miss_real_authn_vulnerabilities_remain_reported(self):
+        # 1. Server component (.tsx), is_logged_in, default-True flag, get-secret checking claims, request token_data
+        jwt_real = scan_files({
+            "app/admin/page.tsx": """
+import { decodeJwt } from 'jose';
+export default async function AdminPage() {
+  const claims = decodeJwt((await cookies()).get('session')?.value);
+  if (claims.role !== 'admin') redirect('/');
+  const users = await prisma.user.findMany();
+  return <div />;
+}
+""",
+            "app/auth.py": """
+import jwt
+def is_logged_in(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+def default_on_unsecured(self, token, key):
+    if self.get_settings("ALLOW_UNSECURED_JWT", True):
+        return jwt.decode(token, options={"verify_signature": False})
+    return self._verify_jws(token, key)
+async def login_from_request(request):
+    token_data = await request.json()
+    access_token = token_data["access_token"]
+    return jwt.decode(access_token, options={"verify_signature": False})
+""",
+            "routes/get-secret.ts": """
+import jwt from 'jsonwebtoken';
+export function handler(req) {
+  const claims = jwt.decode(req.headers.authorization);
+  return claims.role === 'admin';
+}
+""",
+        })
+        self.assertEqual(5, len([f for f in hits(jwt_real, "PSC-AUTHN-001") if f.severity == "critical"]))
+
+        # 2. Hardcoded secrets with cluster/bucket/mount/prompt/restart/send in the name stay reported
+        val = "k9xP2mQ7" + "vR4sT8wY1zN3bC6f"
+        secrets = scan_files({
+            "src/config.ts": (
+                f'const CLUSTER_SECRET = "{val}";\n'
+                f'const BUCKET_SECRET_KEY = "{val}";\n'
+                f'const AMOUNT_SIGNING_SECRET = "{val}";\n'
+                f'const promptSigningSecret = "{val}";\n'
+                f'const RESTART_TOKEN = "{val}";\n'
+                f'const SEND_TOKEN = "{val}";\n'
+            ),
+        })
+        self.assertEqual(6, len(hits(secrets, "PSC-AUTHN-004")))
+
+        # 3. Escaped-newline PEM, live Stripe key next to path, presigned URL + separate AWS key on one line, server .tsx Google key
+        pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
+        pem_end = "-----END " + "PRIVATE KEY-----"
+        aws_a = "AKIA" + "IOSFODNN7EXAMPLE"
+        aws_b = "AKIA" + "J7X9Q2M4P6R8T0V2"
+        stripe_k = "sk_live_" + "51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        google_k = "AIza" + "SyB9C8D7E6F5G4H3I2J1K0L9M8N7O6P5Q4R"
+        creds = scan_files({
+            "service-account.json": f'{{"private_key": "{pem_hdr}\\\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\\\\n{pem_end}"}}\n',
+            "deploy.yml": f"- run: docker run -v /var/data:/data -e STRIPE_SECRET_KEY={stripe_k} app\n",
+            "config.json": f'{{"img": "https://s3.amazonaws.com/a?X-Amz-Credential={aws_a}%2F2024", "aws": "{aws_b}"}}\n',
+            "src/server/gemini.tsx": f'const key = "{google_k}";\n',
+        })
+        cred_hits = hits(creds, "PSC-AUTHN-005")
+        self.assertEqual(4, len(cred_hits), [(f.location.path, f.confidence, f.message) for f in cred_hits])
+        self.assertTrue(all(f.confidence == "high" for f in cred_hits))
+
+        # 4. Fast password hash with compare_digest / timingSafeEqual, and create_user with cipher.encrypt + bcrypt
+        fast_pwd = scan_files({
+            "app/login.py": """
+import hashlib, hmac, bcrypt
+def login(password, user):
+    digest = hashlib.sha256(password.encode()).hexdigest()
+    return hmac.compare_digest(digest, user.password_hash)
+def create_user(password, ssn):
+    h = hashlib.sha256(password.encode()).hexdigest()
+    enc = cipher.encrypt(ssn)
+    return h, enc
+def other_hash(p):
+    return bcrypt.hashpw(p.encode(), bcrypt.gensalt())
+""",
+        })
+        self.assertEqual(2, len(hits(fast_pwd, "PSC-AUTHN-009")))
+
+        # 5. Real open routes must not be hidden by MCP-in-repo, dynamic admin HTML, authorize, /api/auth/, or logout substring
+        open_routes = scan_files({
+            "package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/mcp.ts": "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';\nconst s = new McpServer({ name: 'x', version: '1' });\n",
+            "src/routes.ts": """
+import express from 'express';
+const app = express();
+app.post('/api/messages', async (req, res) => { await prisma.message.create({ data: req.body }); res.end(); });
+app.post('/payments/:id/authorize', async (req, res) => { await prisma.payment.update({ where: { id: req.params.id }, data: { ok: true } }); res.end(); });
+app.patch('/api/auth/:userId/role', async (req, res) => { await prisma.user.update({ where: { id: req.params.userId }, data: { role: 'admin' } }); res.end(); });
+app.delete('/blog-outlines/:id', async (req, res) => { await prisma.outline.delete({ where: { id: req.params.id } }); res.end(); });
+app.post('/admin/users/:id/force-logout', async (req, res) => { await prisma.session.deleteMany({ where: { userId: req.params.id } }); res.end(); });
+""",
+            "app/admin.py": """
+from fastapi import FastAPI
+app = FastAPI()
+@app.get("/admin/customers")
+def admin_customers():
+    return render_template("admin/customers.html", customers=list_all_customers())
+""",
+        })
+        self.assertEqual(6, len(hits(open_routes, "PSC-AUTHN-011")))

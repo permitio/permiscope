@@ -20,6 +20,9 @@ CASES = {
         "app.get('/q', async (req, res) => {\n"
         "  res.json(await pool.query('select ' + req.query.c + String(/[\"" + ESCAPES + "]/)));\n"
         "});\n"),
+    "long line before fastmcp run": (
+        "const mcp = 'FastMCP' + '.run(' .repeat(2000) + 'x';\n"
+        "app.post('/admin/items', async (req, res) => { res.json({ ok: true }); });\n"),
 }
 
 
