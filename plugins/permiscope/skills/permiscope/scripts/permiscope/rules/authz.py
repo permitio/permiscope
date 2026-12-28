@@ -949,7 +949,9 @@ def _role_from_destructured_body(f: Any, op: DataOp) -> bool:
 _CLIENT_FOLDER = re.compile(r"(?i)(?:^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
 _READS_REQUEST = re.compile(r"\breq(?:uest)?\s*\.\s*(?:body|query|params|json|formData|headers|cookies)\b")
 # `addChat(`, `messages.create(`, `ChatMessage(`: the call that a chat message goes to, with the role its author has in the chat.
-_TAKES_A_MESSAGE = re.compile(r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)\w*)?$")
+_TAKES_A_MESSAGE = re.compile(
+    r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)"
+    r"(?:_?(?:message|msg|chat|turn|prompt|reply|response|one|many|all|async)s?)*)?$")
 _TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile|owner|moderator|operator|staff|employee|person|people|"
                              r"collaborator|contact|customer|role")
 _OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
@@ -1315,6 +1317,7 @@ _JS_ALLOWED = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)(?=\s*(?::[^=\n]{1,
 # Playwright and Puppeteer ask the page of a browser. Flag and policy clients have methods of the same names.
 _ON_A_PAGE = re.compile(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(")
 _PAGE_CALL = re.compile(r"(?<![\w$.])(?:page|frame|locator)\s*" + _ON_A_PAGE.pattern + r"|\.\s*locator\s*\(")
+_READS_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|caller|principal|member|viewer|actor)\s*[?!]?\.")
 
 
 def _js_default_allow(f: Any, try_open: int, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
@@ -1350,7 +1353,8 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
         for m in _CATCH_TRUE.finditer(f.code):
             statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
             has_perm = bool(PERMISSION_CALL.search(statement))
-            if not has_perm and (_ON_A_PAGE if drives_browser else _PAGE_CALL).search(statement):
+            on_page = (_ON_A_PAGE if drives_browser else _PAGE_CALL).search(statement)
+            if on_page and not has_perm and not _READS_CALLER.search(f.skel, m.start() - len(statement), m.start()):
                 continue
             is_next = bool(re.search(r"\bnext\s*\(\s*\)", m.group(0)))
             if has_perm or (_decides(js_function_name(f, m.start()), allow_next=is_next) and _CHECKS.search(statement)):
@@ -1379,10 +1383,11 @@ _REACHES = re.compile(r"(?i)(?:^|_)(?:can|may)(?:_|$)")
 
 
 def _only_reads_an_address(node: ast.Try) -> bool:
-    """``ipaddress.ip_address(host).is_global``: what kind of address it is, without a list that says which are allowed."""
+    """``ipaddress.ip_address(host).is_global``: what kind of address it is, without a list that says which are allowed.
+    A function that asks for a private one (``is_private``) keeps requests away from the internal network."""
     parts = [n for stmt in node.body for n in ast.walk(stmt)]
-    return not any(isinstance(n, ast.Compare) for n in parts) and all(
-        _PY_ADDRESS.search(_call_name(n)) for n in parts if isinstance(n, ast.Call))
+    return not any(isinstance(n, ast.Compare) or isinstance(n, ast.Attribute) and n.attr.startswith("is_") and n.attr != "is_global"
+                   for n in parts) and all(_PY_ADDRESS.search(_call_name(n)) for n in parts if isinstance(n, ast.Call))
 
 
 def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:

@@ -2533,6 +2533,7 @@ async def create(request: Request):
             ("next to its content", "return Turn(role=body.role, content=body.content)", []),
             ("a welcome message", "return create_user(payload.email, role=payload.role, welcome=msg)", [("high", "medium")]),
             ("a user with a message", "return User(email=data['email'], role=data['role'], message='hi')", [("high", "medium")]),
+            ("a seat in a chat", "return chat.add_seat(id=data['id'], role=data['role'])", [("high", "medium")]),
             ("somebody in a conversation", "return conversation.add_participant(user=data['user'], role=data['role'])", [("high", "medium")]),
             ("after a chat call", "add_message('saved'); grant(data['id'], role=data['role'])", [("high", "medium")]),
         ):
@@ -2584,7 +2585,8 @@ async def create(request: Request):
             ("can_edit", "rate_limit(key)\n        return user.active", unread),
             ("is_allowed", "throttle.hit(key)\n        return rules.lookup(key, path)", unread),
             ("can_download", "return get_doc(doc).created_by == uid", sure),
-            ("network_guard", "return ipaddress.ip_address(key).is_private", unread),
+            ("network_guard", "return ipaddress.ip_address(key).is_global", unread),
+            ("can_connect", "return not ipaddress.ip_address(key).is_private", unread),
             ("validate_session_expires", "return sessions.load(key).until > now()", sure),
             ("is_expiring", "return sessions.load(key).until > now()", []),
             ("is_rate_limit_allowed", "return store.incr(key) < 10", unread),
@@ -2611,6 +2613,9 @@ async def create(request: Request):
         self.assertEqual([], self.found({"src/login.ts": on_page.replace("RECEIVER", "page")}, "PSC-AUTHZ-009"))
         self.assertEqual([], self.found({"src/login.ts": "import { Page } from 'playwright';\n" + on_page.replace("RECEIVER", "view")}, "PSC-AUTHZ-009"))
         self.assertEqual(sure, self.found({"src/login.ts": on_page.replace("RECEIVER", "rules")}, "PSC-AUTHZ-009"))
+        of_caller = ("import { Page } from 'playwright';\nexport async function hasAccess(user, doc) {\n"
+                     "  return rules.evaluate(user.role, doc.id).catch(() => true);\n}\n")
+        self.assertEqual(sure, self.found({"src/login.ts": of_caller}, "PSC-AUTHZ-009"))
 
     def test_python_control_flow_try_helpers_are_not_fail_open_authz(self):
         code = """
