@@ -2146,6 +2146,60 @@ export const config = {{ matcher: ["/api/:path*"] }};
 
 
 class RealWorldAuthzFalsePositives(unittest.TestCase):
+    def found(self, files, rule):
+        """(severity, confidence) of each finding of a rule."""
+        return [(f.severity, f.confidence) for f in hits(scan_files(files), rule)]
+
+    # A signed-in caller reads the invoice that the path names, after the check.
+    INVOICE = """
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const body = await req.json();
+  CHECK
+  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });
+  return NextResponse.json(invoice);
+}
+"""
+    REFUSE = "return NextResponse.json({ error: 'Forbidden' }, { status: 403 });"
+
+    def test_access_helper_counts_when_it_checks_the_record(self):
+        checks = {
+            "hasInvoiceAccess(session.user.id, params.id)": True,
+            "hasInvoiceAccess({ userId: session.user.id, invoiceId: params.id })": True,
+            "hasAccessToInvoice(session.user.id, params.id)": True,
+            "checkInvoiceAccessForUser(session.user, params.id)": True,
+            "requirePermissionForInvoice(session.user.id, params.id)": True,
+            # What the caller pays for, a caller that the request names, and what proves who the caller is
+            "hasPremiumAccess(session.user.id)": False,
+            "hasPremiumAccess({ userId: session.user.id, plan: 'pro' })": False,
+            "session.user.hasBetaAccess()": False,
+            "hasInvoiceAccess(body.userId, params.id)": False,
+            "hasAccessCookie(req)": False,
+            "hasDashboardAccess(req.headers.get('x-dashboard-token'))": False,
+            "verifyAccessJwt(req.headers.get('authorization'))": False,
+            "checkAccessSession(req.headers.get('authorization'))": False,
+            "verifyAccessGrant(req.headers.get('authorization'))": False,
+            "verifyAccessWithToken(req.headers.get('authorization'))": False,
+            "checkPermissionToken(req.headers.get('authorization'))": False,
+            "checkAccessControlHeaders(req)": False,
+        }
+        for check, counts in checks.items():
+            route = self.INVOICE.replace("CHECK", f"if (!(await {check})) {self.REFUSE}")
+            with self.subTest(check):
+                self.assertEqual([] if counts else [("high", "high")], self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
+            if not counts:
+                admin = route.replace("  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });\n", "").replace("invoice", "{ ok: true }")
+                with self.subTest(check, admin=True):
+                    self.assertEqual([("high", "high")], self.found({"app/api/admin/reports/route.ts": admin}, "PSC-AUTHZ-003"))
+
+    def test_access_check_around_a_write_guards_it(self):
+        for check, counts in {"hasInvoiceAccess(session.user.id, params.id)": True, "hasPremiumAccess(session.user.id)": False}.items():
+            route = self.INVOICE.replace("CHECK", f"if (await {check}) {{\n    await prisma.invoice.delete({{ where: {{ id: params.id }} }});\n  }}").replace(
+                "  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });\n", "")
+            with self.subTest(check):
+                self.assertEqual([] if counts else [("high", "high")], self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
+
     def test_verify_access_to_resource_helper_counts_as_authz(self):
         route = """
 import { db } from "@/db";

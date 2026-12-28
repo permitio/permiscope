@@ -158,14 +158,19 @@ ROLE_CHECK = re.compile(
     r"|\b(?:has|check|require|ensure|assert)_?(?:any_?)?roles?\s*\("
     r"|\b(?:in_?group|groups\s*\.\s*filter)\s*\()"
 )
+# What may follow `Access` in the name of a check: a word that leads to the resource, not to what proves who the caller is
+# (`verifyAccessJwt`, `checkAccessWithToken`) or to CORS (`checkAccessControlHeaders`).
+_PROVES_IDENTITY = r"\w*(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request)"
+_ACCESS_TO = rf"(?:To|For|On)(?![a-z])(?!{_PROVES_IDENTITY})\w*"
+_ACCESS_BY = rf"(?:{_ACCESS_TO}|(?:In|Of|By|With|Level|Rights?|Control|Policy)(?![a-z])(?!{_PROVES_IDENTITY})\w*)"
 _PERM_FN = (
     r"can|cannot|can[A-Z]\w*|can_\w+|authori[sz]e\w*|isAuthorized|is_authorized|checkPermissions?|check_permissions?|"
     r"hasPermissions?|has_permissions?|has_perms?|has_object_permission|check_object_permissions|requirePermissions?|"
     r"require_permissions?|assertCan\w*|assert_can\w*|ensureCan\w*|ensure_can\w*|isAllowed|is_allowed|isPermitted|"
     r"is_permitted|checkAccess|check_access|assertAccess|assert_access|enforce|checkResources?|check_resources?|"
     r"bulkCheck|bulk_check|batchCheck|batch_check|requireScopes?|require_scopes?|hasScope|has_scope|"
-    r"(?:assert|require|ensure|verify|check|has)\w*Access(?!Token|Key|Code|Log|ibility)\w*|"
-    r"assert\w*Permission\w*|require\w*Permission\w*|check\w*Permission\w*|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
+    rf"(?:assert|require|ensure|verify|check)\w*Access{_ACCESS_BY}?|has\w*Access{_ACCESS_TO}|"
+    rf"(?:assert|require|check)\w*Permissions?{_ACCESS_BY}?|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
 )
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
 PERMISSION_CALL = re.compile(
@@ -173,6 +178,8 @@ PERMISSION_CALL = re.compile(
     r"|\bauth\s*(?:\(\s*\))?\s*\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
     r"|\bauth\s*\.\s*api\s*\.\s*(?:hasPermission|userHasPermission)\s*\("
 )
+# `hasInvoiceAccess(user.id, invoiceId)` checks a record, `hasPremiumAccess(user.id)` what the caller paid for: see ``_takes_a_record``.
+_HAS_ACCESS = re.compile(r"(?<![\w$.])(?:[\w$]+\s*\.\s*){0,8}has\w*Access\s*\(")
 _NOT_PERMISSION = re.compile(r"^(?:URL|MediaSource|document|navigator|window|crypto)\.|(?:^|\.)can(?:Parse|PlayType|Goback|GoForward)$")
 FORBID = re.compile(
     r"\b(?:401|403)\b|(?i:forbidden|unauthori[sz]ed|unauthenticated|permission_?denied|access_?denied|not_?authori[sz]ed)|"
@@ -1946,6 +1953,36 @@ def _is_callers_role(code: str, skel: str, m: "re.Match[str]", taint: "_Taint") 
     return root != path and root.lower() in _CALLER_NAMES and not re.search(rf"\bof\s+\w+|\b(?:const|let|var)\s+{re.escape(root)}\b", skel[max(0, m.start() - 400): m.start()])
 
 
+_A_USER = re.compile(r"(?i)user(?:_?(?:id|uuid))?(?:\s*[?!]?\.\s*_?id)?\s*[!;]?\s*$")
+_WHOLE_REQUEST = re.compile(r"\s*(?:req|request|ctx|context|c|event)\s*(?:\.\s*(?:req|request))?\s*|.*\b(?:headers|cookies)\b.*", re.S)
+
+
+def _parts_of(args: str) -> List[Tuple[str, str]]:
+    """(key, value) of each argument of a call, and of each property of an object among them; the key is "" for an argument."""
+    out: List[Tuple[str, str]] = []
+    for arg in map(str.strip, _split_top(args)):
+        if not (arg.startswith("{") and arg.endswith("}")):
+            out.append(("", arg))
+            continue
+        for piece in map(str.strip, _split_top(arg[1:-1])):
+            keyed = re.match(r"['\"]?([\w$]+)['\"]?\s*:\s*", piece)
+            out.append((keyed.group(1), piece[keyed.end():]) if keyed else (piece, piece))
+    return out
+
+
+def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: str, taint: "_Taint") -> bool:
+    """Whether a check is given the record that the request names, or its ID, for a caller that the request does not choose."""
+    def asked_for(value: str) -> bool:
+        if _WHOLE_REQUEST.fullmatch(value) or _sends_credential(value, taint) or _sends_cookie(value, taint):
+            return False
+        return _has_request(value, lang, taint) or any(
+            _has_request(_value_of(code, skel, name, m.start()), lang, taint) for name in _tokens(value) & taint.fetched)
+
+    records = [(key, value) for key, value in _parts_of(args) if value and not _has_identity(value, taint) and asked_for(value)]
+    about_caller = _has_identity(args, taint) or _has_identity(m.group(), taint)
+    return bool(records) and (about_caller or not any(_A_USER.search(key) or _A_USER.search(value) for key, value in records))
+
+
 def _is_positive_guard_cond(cond: str, skel_cond: str, role: bool = False) -> bool:
     c = cond.strip()
     if not c or re.match(r"^(?:!|not\b)", c):
@@ -1980,7 +2017,7 @@ def _propagate_authorized_parents(code: str, line_offset: int, ops: Sequence[Dat
 
 
 def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: int,
-                    conditions: Sequence[Tuple[int, int, int, int]], role_tests: Sequence[int], out: BodyAnalysis) -> None:
+                    conditions: Sequence[Tuple[int, int, int, int]], checks: Sequence[int], out: BodyAnalysis) -> None:
     """Mark per-operation branch guards and detect mutations that run before any in-body resource check."""
     if not out.data_ops:
         return
@@ -1994,7 +2031,7 @@ def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: i
         line_starts.append(nl + 1)
         idx = nl + 1
     positive_branches = [(then, then_end) for a, b, then, then_end in conditions
-                         if _is_positive_guard_cond(code[a:b], skel[a:b], any(a <= at < b for at in role_tests))]
+                         if _is_positive_guard_cond(code[a:b], skel[a:b], any(a <= at < b for at in checks))]
     resource_lines = (
         [h.line for h in out.ownership if h.enforced]
         + [h.line for h in out.permissions if h.enforced and h.resource_level]
@@ -2080,10 +2117,11 @@ def analyze_body(
             out.roles.append(hit)
 
     # Permission calls
-    perm_patterns = [PERMISSION_CALL] + [re.compile(rf"(?<![\w$]){re.escape(n)}\s*\(") for n in config.authz_functions]
+    configured = [re.compile(rf"(?<![\w$]){re.escape(n)}\s*\(") for n in config.authz_functions]
     seen_perm: Set[int] = set()
+    record_checks: List[int] = []
     resource_tokens = ids | taint.request | taint.fetched
-    for pat in perm_patterns:
+    for pat in [PERMISSION_CALL, _HAS_ACCESS, *configured]:
         for m in pat.finditer(skel):
             if m.start() in seen_perm:
                 continue
@@ -2094,6 +2132,11 @@ def analyze_body(
             open_idx = m.end() - 1
             close = lexer.find_matching(skel, open_idx)
             args = code[open_idx + 1: close] if close > 0 else ""
+            if pat is _HAS_ACCESS:
+                if not _takes_a_record(code, skel, m, args, lang, taint):
+                    seen_perm.discard(m.start())
+                    continue
+                record_checks.append(m.start())
             hit = _hit(code, lines, m.start(), line_offset)
             arg_tokens = _tokens(args)
             hit.resource_level = bool(
@@ -2104,7 +2147,7 @@ def analyze_body(
                 or re.search(r"\b(?:id|key|resource_?id|object_?id|instance)\s*[:=]", args)
                 or re.search(r"\.\s*id\b", re.sub(r"\b(?:req|request|ctx)\s*\.\s*user\s*[!?]?\s*\.\s*id\b|\buser\s*[!?]?\s*\.\s*id\b", "", args))
             )
-            judge(hit, m.start(), close if close > 0 else m.end(), allow_bare=pat is not PERMISSION_CALL)
+            judge(hit, m.start(), close if close > 0 else m.end(), allow_bare=pat in configured)
             out.permissions.append(hit)
 
     # Ownership comparisons (resource-level authorization in the handler)
@@ -2136,7 +2179,7 @@ def analyze_body(
     out.forbids = bool(FORBID.search(code))
     out.identity_refs = _has_identity(code, taint)
     out.approval = _has_enforced_approval(code, skel, conditions, is_py, helper)
-    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests], out)
+    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests] + record_checks, out)
 
     # Capabilities
     for cap, pat in CAPABILITY_PATTERNS.items():
