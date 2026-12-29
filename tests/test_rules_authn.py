@@ -1171,6 +1171,10 @@ class AuthnRules(unittest.TestCase):
              "    return self.clients[issuer].get_verified_claims(token)\n", False),
             ("async def read(self, token):\n    issuer = jwt.get_unverified_claims(token)['iss']\n"
              "    return await in_thread(lambda: self.clients[issuer].verifyToken(token))\n", False),
+            ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    given = {'token': token, 'key': find_key(claims)}\n"
+             "    return _decode_jwt(**given)\n", False),
+            ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    given = {'token': token}\n"
+             "    return _decode_jwt(**given), find_key(claims)\n", True),
             # A name that only mentions a verification, and one that another function may never make.
             ("def read(self, token):\n    claims = jwt.get_unverified_claims(token)\n    self.cache.mark_verified(token)\n"
              "    return self.keys[claims['iss']]\n", True),
@@ -1884,3 +1888,762 @@ class TestRunnerConfiguration(unittest.TestCase):
         config = 'export default defineConfig({ webServer: { env: { BETTER_AUTH_SECRET: "e2e-only-secret-not-for-real-deployments" } } });\n'
         self.assertEqual([], hits(scan_files({"playwright.config.ts": config}), "PSC-AUTHN-004"))
         self.assertEqual(1, len(hits(scan_files({"src/auth.config.ts": config}), "PSC-AUTHN-004")))
+
+
+class RealWorldSecretFalsePositives(unittest.TestCase):
+    def test_llm_special_tokens_and_code_call_strings_are_not_secrets(self):
+        files = {
+            "prepare.py": 'BOS_TOKEN = "<|reserved_0|>"\nEOS_TOKEN = "<|endoftext|>"\n_SECRET_GUARDRAIL = "Never reveal keys"\n',
+            "commands/env/add.ts": "const validation = { secret: 'Env.schema.secret()', string: 'Env.schema.string()' };\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-004"))
+
+    def test_bare_pem_headers_and_sanitizer_regexes_are_not_committed_keys(self):
+        pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
+        pem_end = "-----END " + "PRIVATE KEY-----"
+        files = {
+            "src/vertex.ts": f'const pemHeader = "{pem_hdr}";\nconst cleaned = key.replace("{pem_hdr}", "");\n',
+            "src/sanitize.ts": "const RE = /-----BEGIN " + "(?:RSA )?PRIVATE KEY-----/;\n",
+            ".env.example": "OPENAI_API_KEY=sk-" + "your-openai-api-key-placeholder-12345\n",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-005"))
+        real_pem = f"const k = `{pem_hdr}\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" + f"{pem_end}`;\n"
+        self.assertEqual(1, len(hits(scan_files({"src/key.ts": real_pem}), "PSC-AUTHN-005")))
+
+    def test_presigned_s3_url_and_browser_google_keys(self):
+        aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        s3 = f'screenshot: "https://example.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={aws_key}%2F20241220"\n'
+        self.assertEqual([], hits(scan_files({"app.yaml": s3}), "PSC-AUTHN-005"))
+        crux = "const url = 'https://chromeuxreport.googleapis.com/v1/records?key=AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q';\n"
+        found = hits(scan_files({"src/perf.ts": crux}), "PSC-AUTHN-005")
+        self.assertEqual(["low"], [f.confidence for f in found])
+        helicone = 'const h = "Bearer sk-helicone-' + 'aaaa111-bbbb222-cccc333-dddd444";\n'
+        h_found = hits(scan_files({"src/agent.ts": helicone}), "PSC-AUTHN-005")
+        self.assertEqual(1, len(h_found))
+        self.assertIn("Helicone API key", h_found[0].message)
+
+    def test_jwt_format_check_key_lookup_opt_in_and_backchannel_are_not_critical(self):
+        py_files = {
+            "app/jwt_helper.py": """
+import jwt
+def is_jwt(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+
+def decode_with_key_lookup(encoded_token: str):
+    unverified = jwt.decode(encoded_token, options={"verify_signature": False})
+    secret = lookup_key(unverified)
+    kwargs = {"encoded_token": encoded_token, "secret": secret}
+    return _decode_jwt(**kwargs)
+
+def opt_in_unsecured(self, token, key):
+    if self.get_settings("OIDC_ALLOW_UNSECURED_JWT", False):
+        return jwt.decode(token, options={"verify_signature": False})
+    return self._verify_jws(token, key)
+""",
+            "app/oidc_cb.py": """
+import jwt
+def callback(token_response):
+    token_data = token_response.json()
+    access_token = token_data["access_token"]
+    return jwt.decode(access_token, options={"verify_signature": False})
+""",
+            "lib/get-secret.js": """
+const { decode } = require('jsonwebtoken');
+module.exports = async (provider, token) => {
+  const decoded = decode(token, { complete: true });
+  return provider(decoded.header, decoded.payload);
+};
+""",
+            "client/pages/_app.tsx": """
+import jwt from 'jsonwebtoken';
+export default function App({ token }) {
+  return <div>{jwt.decode(token)?.sub}</div>;
+}
+""",
+        }
+        found = hits(scan_files(py_files), "PSC-AUTHN-001")
+        self.assertEqual([], [f for f in found if f.severity == "critical"], [(f.location.path, f.location.line, f.severity) for f in found])
+
+    def test_mcp_transport_routes_are_not_double_counted_by_authn_011(self):
+        files = {
+            "package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import express from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+const app = express();
+const server = new McpServer({ name: 'demo', version: '1.0.0' });
+app.post('/mcp', async (req, res) => {
+  const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(t);
+  await t.handleRequest(req, res, req.body);
+});
+app.delete('/mcp', async (req, res) => { res.sendStatus(200); });
+""",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHN-011"))
+
+    def test_secrets_volume_config_field_is_not_a_hardcoded_secret(self):
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = '/var/run/secrets'\n"}), "PSC-AUTHN-004"))
+        self.assertEqual([], hits(scan_files({"config.py": "secrets_volume: str = 'my-secrets-vol'\n"}), "PSC-AUTHN-004"))
+
+    def test_round3_authn_false_positives_are_suppressed(self):
+        # 1. Explicit unverified-claim helpers & browser localStorage decode
+        res1 = scan_files({
+            "app/token_verifier.py": """
+import jwt
+def get_unverified_claims(token):
+    return dict(jwt.decode(token, options={"verify_signature": False}))
+def _log_unverified_claims(token):
+    return jwt.decode(token, options={"verify_signature": False})
+""",
+            "src/router/index.js": """
+import jwt from 'jsonwebtoken';
+export function check(to) {
+  const token = localStorage.getItem('token');
+  return token && jwt.decode(token).username === to.params.username;
+}
+""",
+        })
+        self.assertEqual(["medium", "medium"], [f.confidence for f in hits(res1, "PSC-AUTHN-001") if f.severity == "critical"])
+
+        # 2. Supabase public client role:anon JWT is not a hardcoded secret
+        import base64 as _b64
+        import json as _json
+        hdr = _b64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+        pay = _b64.urlsafe_b64encode(_json.dumps({"iss": "supabase", "ref": "abc", "role": "anon"}).encode()).decode().rstrip("=")
+        anon_jwt = f"{hdr}.{pay}.sig1234567890"
+        self.assertEqual([], hits(scan_files({"src/ext.ts": f"const apiKey = '{anon_jwt}';\n"}), "PSC-AUTHN-004"))
+
+        # 3. Synthetic placeholder API keys and EXPO_PUBLIC Google keys
+        res3 = scan_files({
+            "src/cli.ts": 'const apiKey = "sk-ant-' + 'YOUR_CLAUDE_API_KEY_HERE";\nconst t = "sk-' + 'must-not-echo-secret-1234567890";\n',
+            ".env": "EXPO_PUBLIC_GOOGLE_API_KEY=AIzaSyD" + "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6\n",
+        })
+        self.assertEqual([], [f for f in hits(res3, "PSC-AUTHN-005") if f.confidence != "low"])
+
+        # 4. Non-storage password hashing (timingSafeEqual, HIBP breach check, Apache apr1, Fernet legacy shim)
+        res4 = scan_files({
+            "src/auth.ts": """
+import crypto from 'crypto';
+export function verify(input, expected) {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+export function apacheHash(password) {
+  const magic = '$apr1$';
+  return crypto.createHash('md5').update(password + magic).digest('hex');
+}
+""",
+            "app/breach.py": """
+import hashlib
+def breach_check(password: str):
+    return hashlib.sha1(password.encode()).hexdigest().upper()[:5]
+""",
+            "app/enc.py": """
+import hashlib
+from cryptography.fernet import Fernet
+def derive_key(password: str, salt: bytes):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200000)
+def _derive_legacy_fernet_key(password: str):
+    return Fernet(hashlib.sha256(password.encode()).digest())
+""",
+        })
+        self.assertEqual([], hits(res4, "PSC-AUTHN-009"))
+
+        # 5. Better-Auth mount, tRPC catch-all, signOut action, static admin HTML page
+        res5 = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "express": "4.21.0"}}',
+            "src/app/api/trpc/[trpc]/route.ts": "export async function POST(req) { return fetchRequestHandler({ req }); }\n",
+            "src/app/actions/signOut.ts": "'use server';\nexport async function handleSignOutAction() { await clearSession(); }\n",
+            "app/main.py": """
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+app = FastAPI()
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    return HTMLResponse("<h1>Admin</h1>")
+""",
+        })
+        self.assertEqual([], hits(res5, "PSC-AUTHN-011"))
+
+    def test_modern_ts_auth_providers_are_recognized(self):
+        # 1. Clerk auth.protect() and getAuth(req)
+        clerk = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@clerk/nextjs": "^6.0.0"}}',
+            "src/app/api/projects/route.ts": """
+import { auth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  await auth.protect();
+  const body = await req.json();
+  await prisma.project.create({ data: { name: body.name } });
+  return Response.json({ ok: true });
+}
+""",
+            "src/app/api/items/route.ts": """
+import { getAuth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  const { userId } = getAuth(req);
+  if (!userId) return new Response('Unauthorized', { status: 401 });
+  const body = await req.json();
+  await prisma.item.create({ data: { name: body.name, userId } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(clerk, "PSC-AUTHN-011"))
+
+        # 2. Better-Auth auth.api.getSession, org server API, Express toNodeHandler mount, and getSessionCookie middleware
+        better_auth = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "express": "4.21.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/orgs/route.ts": """
+import { auth } from '@/lib/auth';
+export async function POST(req: Request) {
+  const org = await auth.api.createOrganization({ body: { name: 'Acme' }, headers: req.headers });
+  return Response.json(org);
+}
+""",
+            "src/server.ts": """
+import express from 'express';
+import { toNodeHandler } from 'better-auth/node';
+const app = express();
+app.all('/api/auth/*', toNodeHandler(auth));
+""",
+        })
+        self.assertEqual([], hits(better_auth, "PSC-AUTHN-011"))
+
+        better_mw = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "better-auth": "^1.2.0"}}',
+            "src/middleware.ts": """
+import { NextResponse } from 'next/server';
+import { getSessionCookie } from 'better-auth/cookies';
+export function middleware(request: Request) {
+  const sessionCookie = getSessionCookie(request);
+  if (!sessionCookie) return NextResponse.redirect(new URL('/login', request.url));
+  return NextResponse.next();
+}
+export const config = { matcher: ['/api/private/:path*'] };
+""",
+            "src/app/api/private/notes/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.note.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(better_mw, "PSC-AUTHN-011"))
+
+        # 3. WorkOS withAuth({ ensureSignedIn: true }) and authkitMiddleware({ middlewareAuth: { enabled: true } })
+        workos_enforced = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/app/api/docs/route.ts": """
+import { withAuth } from '@workos-inc/authkit-nextjs';
+export async function POST(req: Request) {
+  const { user } = await withAuth({ ensureSignedIn: true });
+  const body = await req.json();
+  await prisma.doc.create({ data: { title: body.title, userId: user.id } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(workos_enforced, "PSC-AUTHN-011"))
+
+        workos_mw_enabled = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/middleware.ts": """
+import { authkitMiddleware } from '@workos-inc/authkit-nextjs';
+export default authkitMiddleware({ middlewareAuth: { enabled: true, unauthenticatedPaths: ['/'] } });
+""",
+            "src/app/api/tasks/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.task.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(workos_mw_enabled, "PSC-AUTHN-011"))
+
+        # Bare authkitMiddleware() without middlewareAuth.enabled does NOT block unauthenticated routes
+        workos_mw_passive = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@workos-inc/authkit-nextjs": "^2.0.0"}}',
+            "src/middleware.ts": """
+import { authkitMiddleware } from '@workos-inc/authkit-nextjs';
+export default authkitMiddleware();
+""",
+            "src/app/api/tasks/route.ts": """
+export async function POST(req: Request) {
+  const body = await req.json();
+  await prisma.task.create({ data: { title: body.title } });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual(1, len(hits(workos_mw_passive, "PSC-AUTHN-011")))
+
+    def test_authkit_leaves_open_the_paths_that_it_is_given(self):
+        middleware = "import { authkitMiddleware } from '@workos-inc/authkit-nextjs';\nBEFORE\nexport default authkitMiddleware({ middlewareAuth: AUTH });\n"
+        route = "export async function DELETE(req: Request) {\n  const { id } = await req.json();\n  await prisma.task.delete({ where: { id } });\n}\n"
+        paths = "{ enabled: true, unauthenticatedPaths: PUBLIC_PATHS }"
+        cases = {  # (before the export, the options, another file) -> how the route is protected
+            "in a constant": ("const PUBLIC_PATHS = ['/', '/api/:path*'];", paths, "", "none"),
+            "as const": ("const PUBLIC_PATHS = ['/api/:path*'] as const;", paths, "", "none"),
+            "in another file": ("import { PUBLIC_PATHS } from './paths';", paths, "export const PUBLIC_PATHS = ['/api/:path*'];", "none"),
+            "short for a property": ("const unauthenticatedPaths = ['/api/:path*'];", "{ enabled: true, unauthenticatedPaths }", "", "none"),
+            "in place": ("", "{ enabled: true, unauthenticatedPaths: ['/api/:path*'] }", "", "none"),
+            "other paths": ("const PUBLIC_PATHS = ['/', '/about'];", paths, "", "enforced"),
+            "from a package": ("import { PUBLIC_PATHS } from '@acme/paths';", paths, "", "unknown"),
+            "from a function": ("", "{ enabled: true, unauthenticatedPaths: openPaths() }", "", "unknown"),
+            "options in a constant": ("const options = { enabled: true, unauthenticatedPaths: ['/api/:path*'] };", "options", "", "unknown"),
+            "on in some environments": ("", "{ enabled: isProduction }", "", "unknown"),
+            "off": ("", "{ enabled: false }", "", "none"),
+        }
+        for name, (before, options, other, expected) in cases.items():
+            with self.subTest(name):
+                result = scan_files({
+                    "src/middleware.ts": middleware.replace("BEFORE", before).replace("AUTH }", options + " }"),
+                    "src/paths.ts": other, "src/app/api/tasks/route.ts": route,
+                })
+                self.assertEqual([expected], [ep.authn for ep in result.entrypoints if ep.path == "/api/tasks"])
+                self.assertEqual([("high", "medium")] if expected == "none" else [], [(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")])
+
+    def graded(self, files, rule_id):
+        return [(f.severity, f.confidence) for f in hits(scan_files(files), rule_id)]
+
+    def test_only_browser_code_makes_an_unverified_decode_low(self):
+        component = """
+            import { decodeJwt } from 'jose';
+            export function Badge({ token }) {
+              const claims = decodeJwt(token);
+              if (claims.role !== 'admin') return null;
+              return <b>admin</b>;
+            }
+            """
+        service = """
+            import { decodeJwt } from 'jose';
+            export async function currentUser(token) {
+              const claims = decodeJwt(token);
+              BROWSER
+              return db.users.find(claims.sub);
+            }
+            """
+        hook = component.replace("const claims = decodeJwt(token)", "const claims = useMemo(() => decodeJwt(token), [token])")
+        both = hook + "export async function getServerSideProps({ req }) { return { props: { token: req.cookies.token } }; }\n"
+        cases = [
+            # The code says that it runs in a browser.
+            ("app/badge.tsx", "'use client';" + component, ("low", "low")),
+            ("src/components/badge.jsx", hook, ("low", "low")),
+            ("src/auth/user.js", service.replace("BROWSER", "localStorage.setItem('role', claims.role);"), ("low", "low")),
+            ("src/client/user.js", service.replace("BROWSER", "if (!claims.sub) window.location.href = '/login';"), ("low", "low")),
+            # Only the file name does.
+            ("src/components/badge.tsx", component, ("critical", "medium")),
+            # A server component, and names of folders that servers have too.
+            ("app/admin/badge.tsx", component, ("critical", "high")),
+            # The same file also runs on a server.
+            ("src/routes/badge.tsx", hook + "export function loader({ request }) { return rows(request); }\n", ("critical", "high")),
+            ("src/routes/badge.tsx", hook + "export let action = async (args) => save(args);\n", ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "const other = req.get('authorization') || window.localStorage.getItem('t');"),
+             ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "document.querySelector(event.headers.accept);"), ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "document.querySelector(ctx.get('accept'));"), ("critical", "high")),
+            ("src/auth/user.js", service.replace("BROWSER", "document.querySelector(request.raw.headers.accept);"), ("critical", "high")),
+            ("src/report/user.js", "import puppeteer from 'puppeteer';" + service.replace("BROWSER", "document.querySelector('a');"),
+             ("critical", "high")),
+            ("src/report/user.js", service.replace("BROWSER", "document.querySelector('a'); await db.query(sql);"), ("critical", "high")),
+            ("src/app/components/badge.jsx", component, ("critical", "high")),
+            ("src/client/session.service.js", service.replace("BROWSER", ""), ("critical", "high")),
+            ("src/hooks/authenticate.js", service.replace("BROWSER", ""), ("critical", "high")),
+            ("src/components/auth/get-user.ts", service.replace("BROWSER", ""), ("critical", "high")),
+            ("src/pages/account.js", service.replace("BROWSER", "const document = await load(claims.sub); log(document.title);"), ("critical", "high")),
+            ("pages/badge.tsx", both, ("critical", "high")),
+        ]
+        for path, code, expected in cases:
+            with self.subTest(path=path, expected=expected):
+                self.assertEqual([expected], self.graded({path: textwrap.dedent(code)}, "PSC-AUTHN-001"))
+
+    def test_a_format_predicate_is_reported_once_it_decides_about_a_request(self):
+        predicate = """
+import jwt
+def NAME(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+"""
+        gate = "def gate(request):\n    if not is_jwt(request.token):\n        raise Forbidden()\n"
+        kind = "def kind(token):\n    return 'jwt' if is_jwt(token) else 'opaque'\n"
+        admits = "        g.user = user(request)\n    return rows()\n"
+        quiet = [
+            ("is_jwt", ""), ("looks_like_jwt", ""), ("is_jwt_format", ""), ("is_well_formed", ""),
+            ("is_jwt", "def kind(token):\n    return 'jwt' if is_jwt(token) else 'opaque'\n"),
+            ("is_jwt", "def kind(token):\n    readable = is_jwt(token)\n    if not readable:\n        log.info('opaque')\n    elif token:\n"
+                       "        form = 'jwt'\n    return form\n"),
+            ("is_jwt", kind + "def show(request):\n    return jsonify({'kind': kind(request.token)})\n"),
+            ("is_jwt", kind + "def note(request):\n    if kind(request.token) == 'opaque':\n        log.info('opaque')\n    return page()\n"),
+            ("is_jwt", "def kind(token):\n    return kind(token[1:]) if token else 'jwt' if is_jwt(token) else 'opaque'\n"),
+            ("is_jwt", gate + "    return jwt.decode(request.token, KEY, algorithms=['HS256'])\n"),
+            ("is_jwt", gate + "    return verify_token(request.token)\n"),
+        ]
+        reported = [
+            ("check_jwt", ""), ("has_jwt", ""), ("require_jwt", ""), ("guard_jwt", ""), ("ensure_jwt", ""), ("valid_jwt", ""), ("jwt_ok", ""),
+            ("is_jwt", gate + "    return rows()\n"),
+            # The word that it picks is compared later.
+            ("is_jwt", "def view(request):\n    form = 'jwt' if is_jwt(request.token) else 'opaque'\n    if form == 'jwt':\n" + admits),
+            ("is_jwt", "def view(request):\n    if is_jwt(request.token):\n        form = 'jwt'\n    else:\n        form = 'opaque'\n    if form == 'jwt':\n" + admits),
+            ("is_jwt", "def view(request):\n    form = 'jwt' if is_jwt(request.token) else 'opaque'\n    return ROWS[form]\n"),
+            ("is_jwt", kind + "def view(request):\n    form = kind(request.token)\n    if form != 'opaque':\n" + admits),
+            ("is_jwt", kind + "def outer(token):\n    return kind(token)\ndef view(request):\n    if outer(request.token) == 'jwt':\n" + admits),
+            # The word names a right.
+            ("is_jwt", "def role(request):\n    return 'admin' if is_jwt(request.token) else 'guest'\n"),
+            ("is_jwt", "def state(request):\n    if is_jwt(request.token):\n        return 'authenticated'\n    return 'anonymous'\n"),
+            ("is_jwt", "def view(request):\n    return rows({'level': 'owner' if is_jwt(request.token) else 'guest'})\n"),
+            ("is_jwt", "def may_read(request):\n    return bool(request.token) and is_jwt(request.token)\n"),
+            ("is_jwt", "def view(request):\n    return rows() if is_jwt(request.token) else None\n"),
+            ("is_jwt", "def view(request):\n    if is_jwt(request.token):\n        return rows()\n"),
+            ("is_jwt", "def view(request):\n    if not is_jwt(request.token):\n        return error(), 400\n    return rows()\n"),
+            ("is_jwt", "def view(request):\n    ok = is_jwt(request.token)\n    if ok:\n        g.user = user(request)\n    return rows()\n"),
+            ("is_jwt", "def view(request):\n    return serve(rows, allowed=is_jwt(request.token))\n"),
+            ("is_jwt", "def view(request):\n    return 1 if is_jwt(request.token) else 0\n"),
+            ("is_jwt", "@app.get('/rows')\ndef view(ok=Depends(is_jwt)):\n    return rows()\n"),
+            ("is_jwt", "app.before_request(is_jwt)\n"),
+        ]
+        for expected, cases in (([], quiet), ([("critical", "high")], reported)):
+            for name, caller in cases:
+                with self.subTest(name=name, caller=caller):
+                    self.assertEqual(expected, self.graded({"app/auth.py": predicate.replace("NAME", name) + caller}, "PSC-AUTHN-001"))
+        other_file = {
+            "app/tokens.py": predicate.replace("NAME", "is_jwt"),
+            "app/views.py": "from app.tokens import is_jwt as readable\ndef view(request):\n    assert readable(request.token)\n    return rows()\n",
+        }
+        self.assertEqual([("critical", "high")], self.graded(other_file, "PSC-AUTHN-001"))
+
+    def test_a_back_channel_token_is_traced_to_the_call_that_fetched_it(self):
+        def grade(lines):
+            body = "".join(f"    {line}\n" for line in lines)
+            code = ("import json\nimport jwt\nasync def callback(request, token_response, client, code, token_data=None):\n" + body
+                    + "    claims = jwt.decode(id_token, options={'verify_signature': False})\n    return users.by_email(claims['email'])\n")
+            return self.graded({"app/oidc.py": code}, "PSC-AUTHN-001")
+
+        take = "id_token = tokens['id_token']"
+        for lines in (
+            ["tokens = requests.post(TOKEN_URL, data={'code': code}).json()", take],
+            ["response = await client.post(TOKEN_URL, data={'code': code})", "tokens = response.json()", take],
+            ["async with client.post(TOKEN_URL) as resp:", "    tokens = await resp.json()", take],
+            ["reply = requests.post(TOKEN_URL)", "tokens = json.loads(reply.text)", take],
+            ["tokens = oauth.fetch_token(TOKEN_URL, code=code)", "id_token = tokens.get('id_token')"],
+            ["tokens = token_response.json()", take],
+            ["url = discover(ISSUER)", "tokens = requests.post(url, data=request.form).json()", take],
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual([("low", "low")], grade(lines))
+        for lines in (
+            ["id_token = token_data['id_token']"],
+            ["id_token = token_response['id_token']"],
+            ["token_data = json.loads(request.body)", "id_token = token_data['id_token']"],
+            ["token_data = await request.json()", "id_token = token_data['id_token']"],
+            ["token_data = request.post('tokens')", "id_token = token_data['id_token']"],
+            ["client.post(AUDIT_URL)", "token_data = json.loads(request.body)", "id_token = token_data['id_token']"],
+            ["tokens = requests.post(request.args['token_url']).json()", take],
+            ["url = request.form['issuer'] + '/token'", "tokens = client.fetch_token(url=url, code=code)", take],
+            ["tokens = client.post(TOKEN_URL).json()", "if request.body:", "    tokens = json.loads(request.body)", take],
+            ["tokens = client.post(TOKEN_URL).json()", take, "id_token = request.args['id_token'] or id_token"],
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual([("critical", "high")], grade(lines))
+
+    def test_an_opt_in_flag_hides_a_decode_only_while_it_is_off_by_default(self):
+        def grade(condition):
+            return self.graded({"app/auth.py": (
+                f"import jwt\ndef load(self, token, debug, request):\n    if {condition}:\n"
+                "        return jwt.decode(token, options={'verify_signature': False})\n    return self.verify_token(token)\n")}, "PSC-AUTHN-001")
+
+        for condition in ("cfg.get('ALLOW_UNSECURED_JWT', False)", "cfg('ALLOW_UNSECURED_JWT', default=False)",
+                          "debug and cfg.get('ALLOW_UNSECURED_JWT', False)"):
+            with self.subTest(condition):
+                self.assertEqual([], grade(condition))
+        for condition in ("not cfg.get('ALLOW_UNSECURED_JWT', False)", "cfg.get('ALLOW_UNSECURED_JWT', False) or debug",
+                          "debug and not cfg.get('ALLOW_UNSECURED_JWT', False)", "cfg.get('ALLOW_UNSECURED_JWT', False) is False",
+                          "cfg.get('ALLOW_UNSECURED_JWT', True)", "pick(cfg.get('ALLOW_UNSECURED_JWT', True), False)",
+                          "request.args.get('allow_unsecured_jwt', False)"):
+            with self.subTest(condition):
+                self.assertEqual([("critical", "high")], grade(condition))
+
+    def test_a_private_key_is_found_behind_header_fields_and_encoded_line_breaks(self):
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEF" + "AASCBKcwggSjAgEAAoIBAQ"
+        for kind in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "):
+            first, last = f"-----BEGIN {kind}" + "PRIVATE KEY-----", f"-----END {kind}" + "PRIVATE KEY-----"
+            fields = ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0123456789ABCDEF", ""]
+            for path, text in (
+                ("key.yaml", "\n".join([first, *fields, body, last])),
+                ("key.yaml", "\n".join([first, "Comment: key of the build server", body, last])),
+                ("key.json", '{"key": "' + "\\n".join([first, *fields, body, last]) + '"}'),
+                (".env", "KEY=" + "%0A".join([first, body, last])),
+                (".env", "KEY=" + "%0d%0a".join([first, *fields, body, last])),
+                (".env", "KEY=" + " ".join([first, *fields, body, last])),
+                (".env", "KEY=" + "|".join([first, "q83v" + body[4:].lower(), last])),
+                *(("key.js", "const key = '" + mark.join([first, "q83v" + body[4:].lower(), last]) + "';") for mark in ("<br>", "&nbsp;", ";")),
+                ("key.yaml", f'key:\n  - "{first}"\n  - "{body}"\n'),
+                ("key.js", f"const body = '{body}';\nconst pem = '{first}' + wrap(body) + '{last}';\n"),
+            ):
+                with self.subTest(kind=kind, text=text):
+                    self.assertEqual([("high", "high")], self.graded({path: text + "\n"}, "PSC-AUTHN-005"))
+            for path, text in (
+                ("pem.py", f'FIRST = "{first}"\nLAST = "{last}"\n'),
+                ("pem.ts", f'const pem = {{ begin: "{first}",\n  end: "{last}" }};\n'),
+                ("pem.ts", f"const pem = `{first}\\n${{encode(key)}}\\n{last}`;\n"),
+            ):
+                with self.subTest(kind=kind, text=text):
+                    self.assertEqual([], self.graded({path: text}, "PSC-AUTHN-005"))
+
+    def test_a_breach_check_is_known_by_the_name_of_the_function_that_hashes(self):
+        python = "import hashlib\ndef NAME(password):\n    WORK\n    return hashlib.sha1(password.encode()).hexdigest()\n"
+        script = ("import crypto from 'crypto';\nexport async function NAME(password) {\n  WORK\n"
+                  "  return crypto.createHash('sha1').update(password).digest('hex');\n}\n")
+        for path, code, name, work, expected in (
+            ("app/pw.py", python, "breach_check", "pass", []),
+            ("app/pw.py", python, "password_k_anonymity", "pass", []),
+            ("app/pw.py", python, "is_leaked", "url = 'https://api.pwnedpasswords.com/range/'", []),
+            ("src/pw.ts", script, "breachCheck", "", []),
+            ("app/pw.py", python, "hash_password", "if breach_check(password): raise ValueError()", [("high", "high")]),
+            ("app/pw.py", python, "hash_password", "k_anonymity.check(password)", [("high", "high")]),
+            ("src/pw.ts", script, "hashPassword", "await breachCheck(password);", [("high", "high")]),
+            ("app/pw.py", python, "create_user_after_breach_check", "pass", [("high", "high")]),
+            ("app/pw.py", python, "breach_check_and_save", "pass", [("high", "high")]),
+            ("src/pw.ts", script, "breachCheckAndSave", "", [("high", "high")]),
+            ("app/pw.py", python, "breach_check_password", "pass", []),
+            ("src/pw.ts", script, "registerWithBreachCheck", "", [("high", "high")]),
+        ):
+            with self.subTest(name=name, work=work):
+                self.assertEqual(expected, self.graded({path: code.replace("NAME", name).replace("WORK", work)}, "PSC-AUTHN-009"))
+
+    def test_a_digest_is_a_cipher_key_only_when_the_function_gives_it_back(self):
+        code = ("import bcrypt, hashlib\nfrom cryptography.fernet import Fernet\ndef check(password, user):\n    return bcrypt.checkpw(password, user.hash)\n"
+                "def rotate_key(password, user):\n    LINE\n")
+        for line, expected in (
+            ("return Fernet(hashlib.sha256(password).digest())", []),
+            ("key = hashlib.sha256(password).digest()\n    return Fernet(key).decrypt(user.vault)", []),
+            ("user.digest = hashlib.sha256(password).hexdigest()\n    user.vault = Fernet(MASTER).encrypt(user.vault)", [("high", "high")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"app/keys.py": code.replace("LINE", line)}, "PSC-AUTHN-009"))
+
+    def test_a_name_that_describes_a_secret_does_not_hide_one(self):
+        value = "k9Xv2mQp7LrT" + "4wZs8NbY"
+        for line, expected in (
+            ("STOP_TOKEN = '<|im_end|>'", []), ("PAD_TOKEN = '<extra_id_0>'", []), ("SEP_TOKEN = '[unused1]'", []),
+            ("DB_SECRET_MOUNT = 'kv-prod-2'", []), ("SYSTEM_SECRET_PROMPT = 'Keep it to yourself'", []),
+            ("SESSION_SECRET = 'Env.schema.secret()'", []),
+            (f"STOP_TOKEN = '{value}'", [("high", "medium")]), (f"SPECIAL_TOKENS = '{value}'", [("high", "medium")]),
+            (f"JWT_SECRET_CLUSTER = '{value}'", [("high", "high")]), (f"AUTH_SECRET_PROMPT = '{value}'", [("high", "high")]),
+            ("SESSION_SECRET = 'letmein()'", [("high", "high")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"app/config.py": line + "\n"}, "PSC-AUTHN-004"))
+
+    def test_a_key_lookup_only_hands_the_decoded_token_on(self):
+        code = ("const { decode } = require('jsonwebtoken');\nmodule.exports = async (req, provider, token) => {\n"
+                "  const decoded = decode(token, { complete: true });\n  LINE\n  return provider(decoded.header, decoded.payload);\n};\n")
+        for line, expected in (
+            ("if (!decoded) throw new Error('unreadable');", []),
+            ("req.user = decoded.payload;", [("critical", "medium")]),
+            ("if (decoded.payload.role !== 'admin') throw new Error('forbidden');", [("critical", "medium")]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(expected, self.graded({"lib/key.js": code.replace("LINE", line)}, "PSC-AUTHN-001"))
+
+    def test_open_actions_and_pages_are_quiet_only_when_the_code_shows_why(self):
+        def action(signature, body):
+            return {"src/app/actions.ts": f"'use server';\nexport async function {signature} {{ {body} }}\n"}
+
+        def page(body):
+            return {"app/main.py": ("from fastapi import FastAPI, Request\napp = FastAPI()\n@app.get('/admin/customers')\n"
+                                    "def customers(request: Request):\n" + "".join(f"    {line}\n" for line in body))}
+
+        def express(line):
+            return {"src/app.ts": f"import express from 'express';\nconst app = express();\n{line}\n"}
+
+        def trpc(code):
+            return {"src/app/api/trpc/[trpc]/route.ts": code}
+
+        write = "await prisma.session.deleteMany({ where: { userId: %s } });"
+        html = "return FileResponse('static/customers.html')"
+        quiet = [
+            action("handleSignOutAction()", "await clearSession();"),
+            page(["return HTMLResponse('<h1>Customers</h1>')"]), page(['"The shell."', html]), page(["return render_template('customers.html')"]),
+            express("app.get('/admin', (req, res) => { res.sendFile('admin.html'); });"),
+            trpc("const handler = (req) => fetchRequestHandler({ req, router });\nexport { handler as GET, handler as POST };\n"),
+            action("signOutAction(redirectTo, formData)", "await clearSession(); redirect(redirectTo);"),
+            action("logoutAction(next)", "await prisma.session.deleteMany({ where: { token: (await cookies()).get('session')?.value } }); redirect(next);"),
+        ]
+        actions = [
+            action("deleteBlogOutline(id)", "await prisma.outline.delete({ where: { id } });"),
+            action("writeCatalogOutput(id)", "await prisma.output.update({ where: { id }, data: { done: true } });"),
+            action("forceLogoutUser(userId)", write % "userId"),
+            action("signOutAction(formData)", write % "formData.get('userId')"),
+            action("signOutEveryone()", "await prisma.session.deleteMany({});"),
+            action("logoutAction()", "await prisma.session.deleteMany({});"),
+            action("logoutAction(next)", "await prisma.session.deleteMany({ where: { owner: next } });"),
+            action("logoutAction()", "await prisma.session.delete({ where: { id: (await headers()).get('x-session') } });"),
+            action("signOutAction(email)", "await prisma.session.deleteMany({ where: { email } });"),
+            action("logoutAction(formData)", "await prisma.session.deleteMany({ where: { owner: formData.get('who') } });"),
+            trpc("export async function POST(req) { await prisma.user.update({ where: { id: req.nextUrl.search }, data: { role: 'admin' } });"
+                 " return fetchRequestHandler({ req, router }); }\n"),
+            trpc("export async function POST(req) { await prisma.user.delete({ where: { id: (await req.json()).id } }); return Response.json({}); }\n"),
+        ]
+        pages = [
+            page(["return FileResponse('data/customers.csv')"]),
+            page(["if 'html' in request.headers['accept']:", "    " + html, "return {'customers': list_all_customers()}"]),
+            page(["rebuild_everything()", html]),
+            page(["return HTMLResponse('<h1>%s</h1>' % list_all_customers())"]),
+            page(["return HTMLResponse(f'<h1>{list_all_customers()}</h1>')"]),
+            page(["return render_template('customers.html', customers=list_all_customers())"]),
+            express("app.get('/admin', async (req, res) => { if (req.query.json) return res.json(await all()); res.sendFile('admin.html'); });"),
+            express("app.get('/admin', async (req, res) => { await rebuild(); res.sendFile('admin.html'); });"),
+        ]
+        for expected, cases in (([], quiet), ([("high", "medium")], actions), ([("critical", "medium")], pages)):
+            for files in cases:
+                with self.subTest(files=files):
+                    self.assertEqual(expected, self.graded({
+                        "package.json": '{"dependencies": {"next": "15.3.0", "express": "4.21.0"}}', **files}, "PSC-AUTHN-011"))
+
+    def test_an_open_method_beside_a_guarded_mcp_route_is_reported(self):
+        server = """
+            import express from 'express';
+            import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+            import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+            const app = express();
+            const server = new McpServer({ name: 'demo', version: '1.0.0' });
+            app.post('/mcp', GUARD async (req, res) => {
+              const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+              await server.connect(t);
+              await t.handleRequest(req, res, req.body);
+            });
+            app.delete('/mcp', async (req, res) => { await prisma.MODEL.delete({ where: { id: ID } }); res.end(); });
+            """
+        session, user = ("session", "req.headers['mcp-session-id']"), ("user", "req.body.id")
+        for guard, (model, row), authn, mcp in (
+            ("", session, [], 1), ("", user, [("high", "medium")], 1), ("requireAuth,", session, [("high", "high")], 0),
+        ):
+            with self.subTest(guard=guard, model=model):
+                source = server.replace("GUARD", guard).replace("MODEL", model).replace("ID", row)
+                result = scan_files({"package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+                                     "src/server.ts": textwrap.dedent(source)})
+                self.assertEqual(authn, [(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")])
+                self.assertEqual(mcp, len(hits(result, "PSC-MCP-001")))
+
+    def test_near_miss_real_authn_vulnerabilities_remain_reported(self):
+        # 1. Server component (.tsx), is_logged_in, default-True flag, get-secret checking claims, request token_data
+        jwt_real = scan_files({
+            "app/admin/page.tsx": """
+import { decodeJwt } from 'jose';
+export default async function AdminPage() {
+  const claims = decodeJwt((await cookies()).get('session')?.value);
+  if (claims.role !== 'admin') redirect('/');
+  const users = await prisma.user.findMany();
+  return <div />;
+}
+""",
+            "app/auth.py": """
+import jwt
+def is_logged_in(token: str) -> bool:
+    try:
+        jwt.decode(token, options={"verify_signature": False})
+        return True
+    except Exception:
+        return False
+def default_on_unsecured(self, token, key):
+    if self.get_settings("ALLOW_UNSECURED_JWT", True):
+        return jwt.decode(token, options={"verify_signature": False})
+    return self._verify_jws(token, key)
+async def login_from_request(request):
+    token_data = await request.json()
+    access_token = token_data["access_token"]
+    return jwt.decode(access_token, options={"verify_signature": False})
+""",
+            "routes/get-secret.ts": """
+import jwt from 'jsonwebtoken';
+export function handler(req) {
+  const claims = jwt.decode(req.headers.authorization);
+  return claims.role === 'admin';
+}
+""",
+        })
+        self.assertEqual(5, len([f for f in hits(jwt_real, "PSC-AUTHN-001") if f.severity == "critical"]))
+
+        # 2. Hardcoded secrets with cluster/bucket/mount/prompt/restart/send in the name stay reported
+        val = "k9xP2mQ7" + "vR4sT8wY1zN3bC6f"
+        secrets = scan_files({
+            "src/config.ts": (
+                f'const CLUSTER_SECRET = "{val}";\n'
+                f'const BUCKET_SECRET_KEY = "{val}";\n'
+                f'const AMOUNT_SIGNING_SECRET = "{val}";\n'
+                f'const promptSigningSecret = "{val}";\n'
+                f'const RESTART_TOKEN = "{val}";\n'
+                f'const SEND_TOKEN = "{val}";\n'
+            ),
+        })
+        self.assertEqual(6, len(hits(secrets, "PSC-AUTHN-004")))
+
+        # 3. Escaped-newline PEM, live Stripe key next to path, presigned URL + separate AWS key on one line, server .tsx Google key
+        pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
+        pem_end = "-----END " + "PRIVATE KEY-----"
+        aws_a = "AKIA" + "IOSFODNN7EXAMPLE"
+        aws_b = "AKIA" + "J7X9Q2M4P6R8T0V2"
+        stripe_k = "sk_live_" + "51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        google_k = "AIza" + "SyB9C8D7E6F5G4H3I2J1K0L9M8N7O6P5Q4R"
+        creds = scan_files({
+            "service-account.json": f'{{"private_key": "{pem_hdr}\\\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\\\\n{pem_end}"}}\n',
+            "deploy.yml": f"- run: docker run -v /var/data:/data -e STRIPE_SECRET_KEY={stripe_k} app\n",
+            "config.json": f'{{"img": "https://s3.amazonaws.com/a?X-Amz-Credential={aws_a}%2F2024", "aws": "{aws_b}"}}\n',
+            "src/server/gemini.tsx": f'const key = "{google_k}";\n',
+        })
+        cred_hits = hits(creds, "PSC-AUTHN-005")
+        self.assertEqual(4, len(cred_hits), [(f.location.path, f.confidence, f.message) for f in cred_hits])
+        self.assertTrue(all(f.confidence == "high" for f in cred_hits))
+
+        # 4. Fast password hash with compare_digest / timingSafeEqual, and create_user with cipher.encrypt + bcrypt
+        fast_pwd = scan_files({
+            "app/login.py": """
+import hashlib, hmac, bcrypt
+def login(password, user):
+    digest = hashlib.sha256(password.encode()).hexdigest()
+    return hmac.compare_digest(digest, user.password_hash)
+def create_user(password, ssn):
+    h = hashlib.sha256(password.encode()).hexdigest()
+    enc = cipher.encrypt(ssn)
+    return h, enc
+def other_hash(p):
+    return bcrypt.hashpw(p.encode(), bcrypt.gensalt())
+""",
+        })
+        self.assertEqual(2, len(hits(fast_pwd, "PSC-AUTHN-009")))
+
+        # 5. Real open routes must not be hidden by MCP-in-repo, dynamic admin HTML, authorize, /api/auth/, or logout substring
+        open_routes = scan_files({
+            "package.json": '{"dependencies": {"express": "4.18.2", "@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/mcp.ts": "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';\nconst s = new McpServer({ name: 'x', version: '1' });\n",
+            "src/routes.ts": """
+import express from 'express';
+const app = express();
+app.post('/api/messages', async (req, res) => { await prisma.message.create({ data: req.body }); res.end(); });
+app.post('/payments/:id/authorize', async (req, res) => { await prisma.payment.update({ where: { id: req.params.id }, data: { ok: true } }); res.end(); });
+app.patch('/api/auth/:userId/role', async (req, res) => { await prisma.user.update({ where: { id: req.params.userId }, data: { role: 'admin' } }); res.end(); });
+app.delete('/blog-outlines/:id', async (req, res) => { await prisma.outline.delete({ where: { id: req.params.id } }); res.end(); });
+app.post('/admin/users/:id/force-logout', async (req, res) => { await prisma.session.deleteMany({ where: { userId: req.params.id } }); res.end(); });
+""",
+            "app/admin.py": """
+from fastapi import FastAPI
+app = FastAPI()
+@app.get("/admin/customers")
+def admin_customers():
+    return render_template("admin/customers.html", customers=list_all_customers())
+""",
+        })
+        self.assertEqual(6, len(hits(open_routes, "PSC-AUTHN-011")))

@@ -7,16 +7,19 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .. import lexer
 from ..extract_py import _call_name
 from ..model import DataOp, Entrypoint, Finding
-from ..signals import FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, SENSITIVE_MODEL, analyze_body, name_words
+from ..signals import (
+    AUTHN_CALL, CLIENT_DIRECTIVE, FORBID, IDENTITY_TOKEN, PERMISSION_CALL, ROLE_COMPARISONS, ROLE_GATES, SENSITIVE_MODEL,
+    analyze_body, name_words,
+)
 from . import RuleMeta, ScanContext, py_function_at, rule
 from .common import (
-    CODE, MEMBER_QUERY, found_between, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
-    named_between, openers, py_lines_span, py_modules, request_entrypoints,
+    CODE, MEMBER_QUERY, found_between, imports, is_const, is_stub_handler, js_files, js_function_name, js_scopes, last_named,
+    named_between, py_lines_span, py_modules, request_entrypoints,
 )
 
 _SKIP_TAGS = {"webhook", "public-intent", "auth-flow"}
@@ -233,6 +236,10 @@ def _guard_reads(ctx: ScanContext, ep: Entrypoint, param: str) -> bool:
     return False
 
 
+_SCOPE_UNREAD = ("The query is filtered by a value that is named like the caller's own, but the scanned code does not show where it "
+                 "comes from; this is fine if it comes from the session and not from what the client sends.")
+
+
 @rule(M001)
 def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
     owned = {op.model for ep in request_entrypoints(ctx) for op in ep.data_ops if op.scoped and op.model}
@@ -266,6 +273,9 @@ def _authz_001(ctx: ScanContext) -> Iterator[Finding]:
         elif "unknown" in authz:
             confidence = "low"
             evidence.append("data access is delegated to code that could not be resolved")
+        elif any(op.scope_unread for op in ops):
+            confidence = "low"
+            assumptions.append(_SCOPE_UNREAD)
         elif "scoped-query" in authz:
             confidence = "medium"
         elif ctx.schema.has_rls(ops[0].model):
@@ -324,13 +334,13 @@ def _authz_002(ctx: ScanContext) -> Iterator[Finding]:
             assumptions = (
                 [f"PostgreSQL row-level security is enabled on `{op.model}` in SQL migrations; "
                  "verify that the policy covers this operation and database role."]
-                if rls else []
+                if rls else [_SCOPE_UNREAD] if op.scope_unread else []
             )
             yield ctx.finding(
                 M002, op.file or ep.file, op.line,
                 f"`{ep.id}` lists `{op.model}` records without filtering by the caller's tenant or ownership, so every "
                 "caller sees every record across all tenants.",
-                confidence="low" if rls else ("high" if ep.authz == "none" else "low" if _function_level(ep) else "medium"),
+                confidence="low" if rls or op.scope_unread else ("high" if ep.authz == "none" else "low" if _function_level(ep) else "medium"),
                 evidence=[_op_evidence(op)], assumptions=assumptions, entrypoint=ep.id,
             )
 
@@ -352,6 +362,134 @@ M003 = _meta(
 _ADMIN_SEGMENT = re.compile(r"(?i)(?:^|/)(?:admin|manage|management|staff|superuser|backoffice|sudo)(?:/|$|\b)")
 _ROLE_FIELD = re.compile(r"\b(?:role|roles|isAdmin|is_admin|permissions|is_superuser|is_staff|isSuperuser|isStaff)\b")
 _ROLE_ASSIGN = re.compile(r"\.\s*(?:role|roles|is_admin|isAdmin|is_superuser|is_staff|permissions)\s*=(?!=)")
+# "METHOD /path" of a route that signs the caller in or out. An id in the path makes it an operation on somebody else.
+_SIGNS_CALLER_IN_OR_OUT = re.compile(
+    r"(?i)^(?!.*/(?:users|members|accounts|customers|all|impersonat\w*)/)(?:(?!PUT|PATCH|DELETE)\w+ [^:{<\[(*]*/(?:log-?in|sign-?in|callback)|"
+    r"(?!PUT|PATCH)\w+ [^:{<\[(*]*/(?:log-?out|sign-?out)|POST [^:{<\[(*]*/sessions?)/?$")
+# All that a handler is sent: `req.body`, `(await request.json())`, `c.req.valid("json")`, `request.form`.
+_SENT = (r"(?:(?<![\w$.])(?:(?:c\s*\.\s*)?req|request|ctx(?:\s*\.\s*request)?|event)\s*[?!]?\s*\.\s*(?:nextUrl\s*\.\s*)?"
+         r"(?:body|query\w*|params?|json|get_json|form(?:Data)?|args|values|data|payload|headers?|get|GET|POST|valid|parseBody|searchParams)\b"
+         r"|(?<![\w$.])(?:searchParams|readBody\s*\(\s*\w+\s*\)|getQuery\s*\(\s*\w+\s*\)))(?:\s*\(\s*(?:['\"](?:json|form|query)['\"]|\w+\s*=\s*\w+)?\s*\))?")
+# What only checks or converts it, before it gets a name: `schema.parse(await req.json())`, `LoginForm(request.POST)`.
+_CONVERTED = (r"\s*(?:(?:await\b|new\b)\s*)?(?:(?:[\w$.]{0,80}(?:[pP]arse|[vV]alidate|fromEntries|cast|load|dict)\w{0,20}|[A-Z]\w{0,80})?\s?\(\s*"
+              r"(?:\*\*\s*)?(?:await\b\s*)?){0,3}")
+_NAMED = re.compile(r"(?m)(?:\b(?:const|let|var)\s+|^[ \t]*)(\{[^;()]{0,400}?\}|[\w$]+)[ \t]*(?::[^=\n]{1,80})?=(?![=>])")
+_SENT_PATTERN = re.compile(r"\b(?:body|query|params)\s*:\s*(\{[^{}]*\})[^{}]*\}\s*(?:=\s*(?:req|request|ctx)\b|(?:,[^()]{0,200})?\)[^=;{}]{0,80}=>)")
+_NEST_FIELD = re.compile(r"@(?:Body|Query)\(\s*['\"](\w+)['\"]")
+_NEST_BODY = re.compile(r"@(?:Body|Query)\([^()'\"]*\)\s*(\w+)")
+_PATTERN_KEY = re.compile(r"(?<=[{,\s])(\.\.\.)?['\"]?([\w$-]+)['\"]?\s*(?::\s*([\w$]+)\s*)?(?:=[^,{}]*)?(?=[,:=}])")
+# Where a validated body, query, or form is kept: `parsed.data`, `form.cleaned_data`.
+_PART = r"(?:data|value|output|body|query|params|cleaned_data|validated_data)"
+_HOLDER = rf"(?:{_SENT}|(?<![\w$.])([A-Za-z_$][\w$]*)\b)(?:\s*[?!]?\s*\.\s*{_PART}\b(?!\s*\())?"
+_SENT_VALUE = re.compile(_CONVERTED + _HOLDER + r"(?!\s*\()[ \t)]*(?=$|[\n;,]|\|\||\?\?|\bas\b|\bor\b)")
+_SENT_FIELD = re.compile(
+    _HOLDER + r"\s*\)?\s*(?:(?:[?!]?\s*\.\s*(?:get\w*|pop)\s*\(|(?:\?\.\s*)?\[|\()\s*['\"]([\w-]+)['\"]|[?!]?\s*\.\s*([A-Za-z_$][\w$]*)\b(?!\s*\())")
+_HANDED_ON = re.compile(r"[(,]\s*(?:await\s+)?(?:(?:req|request)\s*\.\s*(?:body|json(?:\s*\(\s*\))?)|([A-Za-z_$][\w$]*))(?=\s*[,)])")
+_NOT_SENT = re.compile(r"\b(?:Depends|Security|Request|Response|BackgroundTasks|Session|AsyncSession|Cookie)\b")
+_ONE_VALUE = re.compile(r"(?:Optional\[)?(?:str|int|float|bool|EmailStr|SecretStr|UUID)\b")
+# The fields of a sign-in: what proves who signs in, whom it is about, and the rest, such as where to go next.
+_PROOF = re.compile(r"(?i)(?!csrf|xsrf|device|push|fcm)\w*(?:pass(?:word|wd|code|phrase)|pwd|otp|token|secret|credentials?|assertion|samlresponse)|pass|pin|ticket|"
+                    r"(?:auth\w*|login|verif\w*|mfa|sms|e?mail|one_?time|security|recovery|backup|access)?_?code")
+_PERSON = re.compile(r"(?i)e_?mail(?:_?address)?|login|identifier|(?:user|member|account|customer|employee)(?:_?(?:id|name))?|name|phone(?:_?number)?|mobile|"
+                     r"(?:org|organization|tenant|workspace|company|domain|realm)(?:_?(?:id|name|slug))?")
+_BESIDE = re.compile(
+    r"(?i)[\w-]*(?:redirect|return|callback|next|captcha|csrf|xsrf|remember|error|device)[\w-]*|url|path(?:name)?|from|to|locale|lang(?:uage)?|time_?zone|"
+    r"(?:relay_?|session_?)?state|nonce|scope|iss|code_?(?:challenge|verifier)\w*|keep_?\w*|trust_?\w*|provider|client_?id|grant_?type|response_?type|"
+    r"method|submit|success|ok|length|x-forwarded-\w+|x-real-ip|x-request-id|user-agent|accept[\w-]*|content-type|origin|referer|host|cookie|authorization")
+_EVERYONE = re.compile(r"(?i)every_?(?:body|one)|all_?(?:users|sessions)")
+_ALL_OF_THEM = re.compile(r"(?i)\w_?all\s*\(\s*\)")
+
+
+def _py_handler(ctx: ScanContext, ep: Entrypoint) -> Optional[Any]:
+    mod, name = ctx.py_modules.get(ep.file), (ep.handler or "").rpartition(".")[2]
+    functions = (py_function_at(mod, line) for line in range(ep.line, ep.end_line + 1)) if mod is not None else ()
+    return next((fn for fn in functions if fn is not None and fn.name == name), None)
+
+
+def _js_functions(ctx: ScanContext, paths: Iterable[Optional[str]], name: str) -> Dict[Tuple[str, int], str]:
+    """(file, line) -> code of the functions and methods called ``name`` in some files."""
+    files = (ctx.js_files.get(path or "") for path in paths)
+    return {(fn.file, fn.line): f.code[fn.start: fn.body_end] for f in files if f is not None
+            for key, fn in f.funcs.items() if key.rpartition(".")[2] == name}
+
+
+def _handler_code(ctx: ScanContext, ep: Entrypoint) -> Optional[str]:
+    """The code of a route with that of its handler, or None when the handler stands elsewhere and is not found."""
+    code, name = ctx.entrypoint_code(ep), (ep.handler or "").rpartition(".")[2]
+    f = ctx.js_files.get(ep.file)
+    if f is None:
+        return code if _py_handler(ctx, ep) is not None else None
+    found = _js_functions(ctx, [ep.file], name)
+    if not name or any(ep.line <= line <= ep.end_line for _, line in found):
+        return code
+    holder, _, method = (ep.handler or "").partition(".")
+    target, exported = f.imports.get(holder, (None, name))
+    # `auth.start` of `const auth = new AuthController()` is a method in one of the imported files.
+    paths = [target] if target or not method else [path for path, _ in f.imports.values()]
+    found = found or _js_functions(ctx, paths, name if method else exported)
+    return "\n".join([code, *found.values()]) if len(found) == 1 else None
+
+
+def _py_sent_params(fn: Any) -> Tuple[Set[str], Set[str]]:
+    """The parameters of a FastAPI handler that hold one field of the request, and those that hold a model of it."""
+    args = fn.args
+    given = [*args.posonlyargs, *args.args]
+    defaults = dict(zip((a.arg for a in reversed(given)), reversed(args.defaults)))
+    defaults.update((a.arg, value) for a, value in zip(args.kwonlyargs, args.kw_defaults) if value is not None)
+    fields: Set[str] = set()
+    models: Set[str] = set()
+    for arg in [*given, *args.kwonlyargs]:
+        kind = ast.unparse(arg.annotation) if arg.annotation is not None else ""
+        if kind and not _NOT_SENT.search(kind + " " + (ast.unparse(defaults[arg.arg]) if arg.arg in defaults else "")):
+            (fields if _ONE_VALUE.match(kind) else models).add(arg.arg)
+    return fields, models
+
+
+def _what_it_is_sent(code: str, fields: Set[str], models: Set[str]) -> Tuple[Set[str], bool]:
+    """The fields of the request that a handler reads, and whether it hands on the body as a whole."""
+    code = re.sub(r"\s+", lambda m: "\n" if "\n" in m.group() else " ", code)
+    named = list(_NAMED.finditer(code))
+    # Variables that hold a whole body, query, or form. `({ body }, res) =>` and `form = LoginForm()` don't say where they come from.
+    held = {"body", "form"} - {m.group(1) for m in named if m.group(1) != "form"}
+    held.update(models, _NEST_BODY.findall(code))
+    fields = fields | set(_NEST_FIELD.findall(code))
+    patterns, plain = _SENT_PATTERN.findall(code), code
+    for _ in range(3):  # `raw = await req.json()`, `parsed = schema.parse(raw)`, `const { email } = parsed.data`
+        known = len(held)
+        for m in named:
+            value = _SENT_VALUE.match(code, m.end())
+            if value and (value.group(1) is None or value.group(1) in held):
+                (patterns.append if m.group(1).startswith("{") else held.add)(m.group(1))
+                plain = plain[:m.start()] + " " * (value.end() - m.start()) + plain[value.end():]
+        for spread, key, local in (found for pattern in patterns for found in _PATTERN_KEY.findall(pattern)):
+            if spread or re.fullmatch(_PART, key):
+                held.add(local or key)
+            else:
+                fields.add(key)
+        if len(held) == known:
+            break
+    fields |= {a or b for holder, a, b in _SENT_FIELD.findall(plain) if not holder or holder in held}
+    return fields, any(not holder or holder in held for holder in _HANDED_ON.findall(plain))
+
+
+def _signs_caller_in_or_out(ctx: ScanContext, ep: Entrypoint) -> str:
+    """Whether a route only signs the one who calls it in or out: "sure", "maybe", or "" when it is about somebody else.
+
+    "maybe" is for a handler that is not found, and for one that takes more from the request than what proves who signs in and
+    where to go next, as in ``const { subject } = req.body; tokens.mint(subject)``."""
+    if ep.data_ops or not _SIGNS_CALLER_IN_OR_OUT.match(f"{ep.method} {ep.path}"):
+        return ""
+    code = _handler_code(ctx, ep)
+    if code is None:
+        return "maybe"
+    fn = _py_handler(ctx, ep)
+    fields, handed_on = _what_it_is_sent(code, *(_py_sent_params(fn) if fn is not None else (set(), set())))
+    proven = any(map(_PROOF.fullmatch, fields))
+    if _EVERYONE.search(code) or (any(map(_PERSON.fullmatch, fields)) and not proven) or (
+            handed_on and not proven and not re.search(r"(?i)in/?$", ep.path)):  # `login(req.body)` takes a name and a password
+        return ""
+    others = [x for x in fields if not any(p.fullmatch(x) for p in (_PROOF, _PERSON, _BESIDE))]
+    return "maybe" if others or _ALL_OF_THEM.search(code) else "sure"
 
 
 def _written_text(ctx: ScanContext, ep: Entrypoint, op: DataOp) -> str:
@@ -368,8 +506,11 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
     for ep in request_entrypoints(ctx):
         if ep.authn != "enforced" or ep.authz != "none":
             continue
-        # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role.
+        # A route only a configured server secret opens (a cron job, a deploy hook) has no user to hold a role,
+        # and one that signs an administrator in or out has no role to ask for yet.
         admin = "admin" in ep.tags and "service-credential" not in ep.tags and _ADMIN_SEGMENT.search(ep.path)
+        signs_in = _signs_caller_in_or_out(ctx, ep) if admin else ""
+        admin = admin and signs_in != "sure"
         writes_role = any(op.op == "update" and _ROLE_FIELD.search(_written_text(ctx, ep, op)) for op in ep.data_ops) or bool(
             _ROLE_ASSIGN.search(ctx.entrypoint_code(ep)))
         if not (admin or writes_role):
@@ -380,7 +521,8 @@ def _authz_003(ctx: ScanContext) -> Iterator[Finding]:
         else:
             message = (f"`{ep.id}` is an admin operation but only requires a signed-in user; no role or permission check "
                        "runs, so any user can call it.")
-        yield ctx.finding(M003, ep.file, ep.line, message, confidence="high" if admin else "medium",
+        yield ctx.finding(M003, ep.file, ep.line, message,
+                          confidence="medium" if not admin else "low" if signs_in and not writes_role else "high",
                           evidence=ep.authn_evidence[:2], entrypoint=ep.id)
 
 
@@ -662,10 +804,12 @@ def _body_parsed(ctx: ScanContext, ep: Optional[Entrypoint], path: str, line: in
 
 @rule(M004)
 def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
-    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str) -> Iterator[Finding]:
+    def finding(ep: Optional[Entrypoint], path: str, line: int, model: str, where: str, evidence: str, unsaved: bool = False) -> Iterator[Finding]:
         parsed = _body_parsed(ctx, ep, path, line)
         if parsed == "yes":
             return
+        assumed = (["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else []) + (
+            [f"Assumes that `{model}` is stored: the scan has no database model for it, and nothing here saves it."] if unsaved else [])
         fields = _privileged_fields(ctx.code(ep.file if ep else path))
         privileged = bool(_PRIV_MODEL.search(model) or _PRIV_MODEL.search(where) or fields)
         extra = f" (this code base has fields such as {', '.join(f'`{x}`' for x in fields)})" if fields else ""
@@ -674,9 +818,8 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             M004, path, line,
             f"{who} the raw request body into `{model or 'the record'}`, so callers can set any column, "
             f"including ownership, tenant, and privilege fields{extra}.",
-            confidence="low" if parsed else "high", severity=None if privileged else "medium", evidence=[evidence],
-            entrypoint=ep.id if ep else None,
-            assumptions=["Assumes the schema that replaces the body lets undeclared fields through."] if parsed else (),
+            confidence="low" if assumed else "high", severity=None if privileged else "medium", evidence=[evidence],
+            entrypoint=ep.id if ep else None, assumptions=assumed,
         )
 
     for ep in request_entrypoints(ctx):
@@ -684,7 +827,7 @@ def _authz_004(ctx: ScanContext) -> Iterator[Finding]:
             path = op.file or ep.file
             f = ctx.js_files.get(path)
             if op.op in ("create", "update") and (_op_writes_body(f, op) if f is not None else op.raw_body):
-                yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op))
+                yield from finding(ep, path, op.line, op.model or "", ep.path, _op_evidence(op), op.unsaved)
     for path, line, view, serializer, columns in ctx.py_settings.get("user_serializer_writes", []):
         yield ctx.finding(
             M004, path, line,
@@ -915,6 +1058,56 @@ def _role_from_destructured_body(f: Any, op: DataOp) -> bool:
     return False
 
 
+_CLIENT_FOLDER = re.compile(r"(?i)(?:^|/)(?:components|hooks|frontend|client|ui|views|widgets|store|stores)/")
+_READS_REQUEST = re.compile(r"\breq(?:uest)?\s*\.\s*(?:body|query|params|json|formData|headers|cookies)\b")
+# `addChat(`, `messages.create(`, `ChatMessage(`: the call that a chat message goes to, with the role its author has in the chat.
+_TAKES_A_MESSAGE = re.compile(
+    r"(?i)(?:chat|message|msg|prompt)s?(?:\.(?:objects\.)?(?:create|add|append|insert|push|save|send)"
+    r"(?:_?(?:message|msg|chat|turn|prompt|reply|response|one|many|all|async)s?)*)?$")
+_TAKES_A_PERSON = re.compile(r"(?i)member|participant|invit|user|admin|account|profile|owner|moderator|operator|staff|employee|person|people|"
+                             r"collaborator|contact|customer|role|student|teacher|author|patient|doctor")
+_OF_A_PERSON = re.compile(r"(?i)e_?mail|password|(?:user|first|last)_?name")
+# The table that a chain of calls writes to: `db.update(users).set(`, `supabase.from('users').update(`, `knex('users').insert(`.
+_CALL_CHAIN = re.compile(r"(?:[\w$.]|\([^()]*\))+$")
+_CHAIN_TABLE = re.compile(r"(?i)(?:from|into|table|collection|model|update|insert|query|knex|db)\(\s*['\"`]?([\w.]+)['\"`]?\s*\)")
+
+
+@lru_cache(maxsize=256)
+def _keys(skel: str, open_idx: int) -> FrozenSet[str]:
+    """Names of the properties of an object, or of the arguments of a call, that opens at ``open_idx``."""
+    close = lexer.find_matching(skel, open_idx)
+    items = lexer.split_args(skel, open_idx, close) if close > 0 else []
+    return frozenset(m.group() for m in (re.match(r"[\w$]+(?=\s*(?:[:=]|$))", skel[a:b]) for a, b in items) if m)
+
+
+def _writes_a_person(code: str, end: int) -> bool:
+    """Whether the chain of calls that ends at ``end`` writes to a table of people."""
+    chain = _CALL_CHAIN.search(re.sub(r"\s*(\.)\s*|<[\w$.\[\]]{1,60}>(?=\()", r"\1", code[max(0, end - 160):end].rstrip()))
+    return chain is not None and any(_TAKES_A_PERSON.search(table) and not _TAKES_A_MESSAGE.search(table)
+                                     for table in _CHAIN_TABLE.findall(chain.group()))
+
+
+def _is_chat_role(code: str, skel: str, start: int) -> bool:
+    """Whether the ``role`` that is written at ``start`` belongs to a chat message and not to a person."""
+    if skel[max(0, start - 200):start].rstrip()[-1:] not in tuple("({,"):
+        return False  # `user.role = data.role`, `const role = body.role`
+    message = False
+    for at in lexer.openers(skel, start, 5):
+        before = skel[max(0, at - 160):at].rstrip()
+        if skel[at] == "[":
+            message = message or re.search(r"\bmessages\s*[:=]$", before) is not None
+            continue
+        keys = _keys(skel, at)
+        if any(_OF_A_PERSON.search(key) for key in keys):
+            return False
+        message = message or ("content" in keys and "name" not in keys)  # an author has a name and a content too
+        callee = re.search(r"[\w$.]+$", before) if skel[at] == "(" else None
+        if callee and callee.group() != "dict":
+            return (message or _TAKES_A_MESSAGE.search(callee.group()) is not None) and not (
+                _TAKES_A_PERSON.search(callee.group()) or _writes_a_person(code, at))
+    return message
+
+
 @rule(M006)
 def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
     chooses = "The caller chooses its own role from the request body, so anyone can grant themselves elevated privileges."
@@ -925,17 +1118,23 @@ def _authz_006(ctx: ScanContext) -> Iterator[Finding]:
 
     for path in ctx.paths(CODE):
         code = ctx.code(path)
+        if CLIENT_DIRECTIVE.match(code):
+            continue
         f = ctx.js_files.get(path)
         for start, end, flag in _client_privilege_reads(ctx, path):
             if _trusts_client_privilege(code, f.skel if f is not None else None, start, end, flag):
                 yield ctx.finding(M006, path, ctx.line_of(path, start),
                                   "An access decision trusts a role or privilege value sent by the client, so any "
                                   "caller can claim it.", confidence="high")
-        for m in _ROLE_FROM_BODY.finditer(code):
+        roles = list(_ROLE_FROM_BODY.finditer(code))
+        skel = f.skel if f is not None else lexer.skeleton_py(code) if roles else ""
+        # Only the folder says that this runs in a browser, where nobody can grant himself anything.
+        in_browser = bool(roles) and f is not None and _CLIENT_FOLDER.search(path) is not None and not _READS_REQUEST.search(code)
+        for m in roles:
             line = ctx.line_of(path, m.start())
             ep = _entrypoint_at(ctx, path, line)
-            if not may_assign(ep):
-                yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "medium",
+            if not may_assign(ep) and not _is_chat_role(code, skel, m.start()):
+                yield ctx.finding(M006, path, line, chooses, confidence="high" if ep is not None else "low" if in_browser else "medium",
                                   entrypoint=ep.id if ep is not None else None)
     for ep in request_entrypoints(ctx):
         for op in ep.data_ops if not may_assign(ep) else ():
@@ -1094,11 +1293,11 @@ _PLAIN_RECORD = re.compile(r"findUnique|findFirst|findMany|\.\s*(?:lean|toObject
 def _password_removed(f: Any, op: DataOp, var: str) -> str:
     """The password field that is always taken off the record between the read and the response, if one is."""
     read = f.lines.line_start(op.line)
-    end, blocks = js_scopes(f, read)[0][1], openers(f.skel, read, 12)
+    end, blocks = js_scopes(f, read)[0][1], lexer.openers(f.skel, read, 12)
     for m in _REMOVES_FIELD.finditer(f.code, read, end):
         field = m.group(3) or m.group(4)
         taken = bool(m.group(5)) or (bool(m.group(1)) and _PLAIN_RECORD.search(op.text) is not None)
-        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or openers(f.skel, m.start(), 1) != blocks[:1]:
+        if m.group(2) != var or not taken or not _PASSWORD_FIELD.search(field) or lexer.openers(f.skel, m.start(), 1) != blocks[:1]:
             continue
         line_start = f.code.rfind("\n", 0, m.start()) + 1
         if re.search(r"(?:^|[;{}])\s*$", f.code[line_start:m.start()]) and not _returned(f.code[read:m.start()], var):
@@ -1169,9 +1368,31 @@ _DECIDES = re.compile(
     r"^auth(?:_?(?:middleware|guard|check|required|user))?$|"
     r"(?:has|check|verify|validate|require|ensure|assert|enforce|is|with|protect)_?\w*?(?:access(?!ib|_?log)|role|scope|session|auth(?!or(?!i))|"
     r"jwt|token|login|admin|owner|member)")
-_TRUE_DENIES = re.compile(r"(?i)expired|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|limited")
+_TRUE_DENIES = re.compile(r"(?i)expired|^(?!.*(?:verif|valid|check|ensure|require)).*expir(?:ing|es)|denied|revoked|blocked|locked|invalid|stale|banned|disabled|suspended|forbidden|missing|"
+                          r"limited|(?:^|[._])is_?\w{0,60}required$")
 _OPTIONAL = re.compile(r"(?i)optional|maybe|attach|lenient|anonymous")
-_CHECKS = re.compile(r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|jwt|session|token|role|access")
+# Rate limits, robots.txt, liveness and file modes: letting these through on an error gives nobody access to anything.
+_NOT_ACCESS = r"RobotFileParser|can_fetch|robots\.txt|rate_?limit|throttl|heartbeat|check_environment_permissions|os\.access|\b[WRX]_OK\b"
+_NON_AUTHZ_FAILOPEN = re.compile(rf"(?i){_NOT_ACCESS}")
+_NON_AUTHZ_CALL = re.compile(rf"(?i)(?<![\w$.])[\w$.]{{0,80}}?(?:{_NOT_ACCESS})[\w$.]*(?:\s*\()?")
+_IDENTIFIES_CALLER = re.compile(
+    r"(?i)(?<![\w$])\w{0,60}?(?:verif|auth|token(?!_?bucket)|jwt|session|credential|api_?key|role|permi|admin|owner)\w*\s*\(|"
+    r"(?<![\w$])(?:sessions|session_?\w+|tokens|auth\w*|jwt|jose|polic(?:y|ies))\s*\.\s*\w+\s*\(|"
+    r"\b(?:req|request|ctx|g|res\s*\.\s*locals)\s*\.\s*(?:user|auth|session)\w*\s*=(?!=)")
+# What may be the check beside a rate limit: a call that does more than answer, log, or convert, a look into a table of what is
+# allowed, a comparison of two values, or a field of the caller that is tested or returned.
+_MAY_CHECK = re.compile(
+    r"(?i)(?<![\w$.])(?!(?:if|while|for|switch|return|await|and|or|not|in|next|str|int|float|len|bool|print|number|string|boolean)\s*\(|"
+    r"(?:(?:self|this)\s*\.\s*)?_?(?:log|logger|logging|console|metrics?|time|date|datetime|json|math|res|response|reply|nextresponse)\s*\.)"
+    r"[\w$][\w$.]*\s*\(|"
+    r"\b\w*(?:allow|permi|grant|polic|role|access)\w*\s*\[|"
+    r"[\w$)\]]\s*[!=]==?\s*(?!(?:true|false|null|none|undefined)\b)[A-Za-z_$]|"
+    r"(?:\b(?:return|if|and|or|not)\b|[!(]|&&|\|\|)\s*(?:(?:req|request|ctx)\s*\.\s*)?(?:user|caller|principal|member|viewer|actor)\s*\??\.")
+_NAMES_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:user|uid|caller|principal|member|viewer|actor)(?![a-z])")
+_CHECKS = re.compile(
+    r"(?i)verif|check|allow|permi[ts]|authori[sz]|authenticat|polic|enforce|\bcan\w*\s*\(|"
+    r"jwt|session|token|role|access|user|owner|member|admin|tenant|principal|scope|claims|decision|\bresult\b|\bresp\b"
+)
 _CATCH = re.compile(r"\bcatch\s*(?:\(\s*[\w$]*\s*(?::\s*[\w$]+)?\s*\))?\s*\{")
 _FAIL_OPEN_JS = re.compile(r"\breturn\s+true\b|(?<![\w$.])next\s*\(\s*\)|\b(?:allowed|authorized|isAllowed|permitted|"
                            r"isAuthorized|hasAccess)\s*=\s*true\b|\bresolve\s*\(\s*true\s*\)")
@@ -1182,24 +1403,45 @@ _CLEARS_USER = re.compile(r"\b(?:req|request|ctx|res\s*\.\s*locals)\s*\.\s*(?:us
 _LEAVES = re.compile(r"\breturn\b|\bthrow\b|=\s*false\b|\bnext\s*\(\s*\w|\bres\s*\.|\bprocess\s*\.\s*exit")
 
 
-def _decides(name: str) -> bool:
-    return bool(_DECIDES.search(name)) and not _TRUE_DENIES.search(name) and not _OPTIONAL.search(name)
+def _decides(name: str, *, allow_next: bool = False) -> bool:
+    return bool(_DECIDES.search(name)) and (allow_next or not _TRUE_DENIES.search(name)) and not _OPTIONAL.search(name)
+
+
+def _access_doubt(name: str, try_body: str) -> str:
+    """How likely it is that a function which fails open decides something else than access, as a rate limit does.
+
+    Returns "sure" when all that the ``try`` does says so, "maybe" when only a name does or when the body also holds something
+    that could be the check, and "" when the ``try`` looks at the caller or nothing speaks of another subject.
+    """
+    in_name, in_body = _NON_AUTHZ_FAILOPEN.search(name), _NON_AUTHZ_FAILOPEN.search(try_body)
+    if not in_name and not in_body:
+        return ""
+    rest = _NON_AUTHZ_CALL.sub(";", try_body)
+    if any(p.search(rest) for p in (PERMISSION_CALL, AUTHN_CALL, ROLE_GATES, _IDENTIFIES_CALLER, *ROLE_COMPARISONS)):
+        return ""
+    return "sure" if in_body and not _MAY_CHECK.search(rest) else "maybe"
 
 
 def _js_fails_open(f: Any, name: str, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
     """Offset of the statement in the catch block that lets the request through."""
+    has_perm = bool(PERMISSION_CALL.search(try_body))
     hit = _FAIL_OPEN_JS.search(f.code, *catch)
     if hit is None:
         return None
     if not name:  # an inline middleware: only an authorization call says what it decides
-        return hit.start() if PERMISSION_CALL.search(try_body) else None
-    if not _decides(name) or not _CHECKS.search(try_body):
+        return hit.start() if has_perm else None
+    is_next = bool(re.match(r"next\s*\(", hit.group(0)))
+    if not _decides(name, allow_next=is_next) or not (_CHECKS.search(try_body) or has_perm):
         return None
     anonymous = _CLEARS_USER.search(f.code, *catch) and not re.match(r"(?i)require|ensure|assert|enforce|protect", name)
     return None if anonymous else hit.start()
 
 
 _JS_ALLOWED = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)(?=\s*(?::[^=\n]{1,200})?=\s*true\b)")
+# Playwright and Puppeteer ask the page of a browser. Flag and policy clients have methods of the same names.
+_ON_A_PAGE = re.compile(r"\.\s*(?:evaluate|isDisabled|isVisible|isEnabled|isChecked|waitFor|click|locator)\s*\(")
+_PAGE_CALL = re.compile(r"(?<![\w$.])(?:page|frame|locator)\s*" + _ON_A_PAGE.pattern + r"|\.\s*locator\s*\(")
+_READS_CALLER = re.compile(r"(?i)(?<![A-Za-z])(?:(?:user|caller|principal|member|viewer|actor)\s*[?!]?\.|session\s*[?!]?\.\s*(?:user|account|member))")
 
 
 def _js_default_allow(f: Any, try_open: int, try_body: str, catch: Tuple[int, int]) -> Optional[int]:
@@ -1220,30 +1462,56 @@ def _authz_009(ctx: ScanContext) -> Iterator[Finding]:
             open_idx = m.end() - 1
             close = lexer.find_matching(f.skel, open_idx)
             end_of_try = f.skel[:m.start()].rstrip()
-            outer = openers(f.skel, len(end_of_try) - 1, 1) if end_of_try.endswith("}") else []
+            outer = lexer.openers(f.skel, len(end_of_try) - 1, 1) if end_of_try.endswith("}") else []
             if close < 0 or not outer:
                 continue
             try_body = f.code[outer[0]:m.start()]
-            hit = _js_fails_open(f, js_function_name(f, m.start()), try_body, (open_idx, close))
+            name = js_function_name(f, m.start())
+            hit = _js_fails_open(f, name, try_body, (open_idx, close))
             if hit is None:
                 hit = _js_default_allow(f, outer[0], try_body, (open_idx, close))
-            if hit is not None:
-                yield ctx.finding(M009, f.path, f.line(hit), message, confidence="high")
+            doubt = _access_doubt(name, try_body) if hit is not None else ""
+            if hit is not None and doubt != "sure":
+                yield ctx.finding(M009, f.path, f.line(hit), message, confidence="low" if doubt else "high")
+        drives_browser = imports(f, "playwright", "playwright-core", "@playwright/test", "puppeteer", "puppeteer-core", "webdriverio")
         for m in _CATCH_TRUE.finditer(f.code):
             statement = f.code[max(0, m.start() - 160):m.start()].rsplit(";", 1)[-1].rsplit("\n\n", 1)[-1]
-            if PERMISSION_CALL.search(statement) or (_decides(js_function_name(f, m.start())) and _CHECKS.search(statement)):
+            has_perm = bool(PERMISSION_CALL.search(statement))
+            on_page = (_ON_A_PAGE if drives_browser else _PAGE_CALL).search(statement)
+            if on_page and not has_perm and not _READS_CALLER.search(f.skel, m.start() - len(statement), m.start()):
+                continue
+            is_next = bool(re.search(r"\bnext\s*\(\s*\)", m.group(0)))
+            if has_perm or (_decides(js_function_name(f, m.start()), allow_next=is_next) and _CHECKS.search(statement)):
                 yield ctx.finding(M009, f.path, f.line(m.start()), message, confidence="high")
     for mod in py_modules(ctx):
+        py_lines = ctx.code_lines(mod.path)
         for fn in ast.walk(mod.tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _decides(fn.name):
                 continue
             for node in ast.walk(fn):
                 if isinstance(node, ast.Try) and any(isinstance(c, ast.Call) for s in node.body for c in ast.walk(s)):
-                    for stmt in _py_fails_open(fn, node):
-                        yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="high")
+                    try_start = node.body[0].lineno - 1
+                    try_end = max(getattr(s, "end_lineno", s.lineno) or s.lineno for s in node.body)
+                    try_src = "\n".join(py_lines[try_start:try_end])
+                    doubt = _access_doubt(fn.name, try_src)
+                    if not doubt and not any(p.search(text) for text in (fn.name, try_src) for p in (_CHECKS, PERMISSION_CALL, _NAMES_CALLER)):
+                        doubt = "sure" if _REACHES.search(fn.name) and _only_reads_an_address(node) else "maybe"
+                    for stmt in _py_fails_open(fn, node) if doubt != "sure" else ():
+                        yield ctx.finding(M009, mod.path, stmt.lineno, message, confidence="low" if doubt else "high")
 
 
 _PY_ALLOW = re.compile(r"(?i)allow|authori|permit|access")
+_PY_ADDRESS = re.compile(r"(?:^|\.)ip_(?:address|network|interface)$")
+# `can_connect`, `_proxy_can_reach`: about a network, unlike `network_guard`.
+_REACHES = re.compile(r"(?i)(?:^|_)(?:can|may)(?:_|$)")
+
+
+def _only_reads_an_address(node: ast.Try) -> bool:
+    """``ipaddress.ip_address(host).is_global``: what kind of address it is, without a list that says which are allowed.
+    A function that asks for a private one (``is_private``) keeps requests away from the internal network."""
+    parts = [n for stmt in node.body for n in ast.walk(stmt)]
+    return not any(isinstance(n, ast.Compare) or isinstance(n, ast.Attribute) and n.attr.startswith("is_") and n.attr != "is_global"
+                   for n in parts) and all(_PY_ADDRESS.search(_call_name(n)) for n in parts if isinstance(n, ast.Call))
 
 
 def _py_fails_open(fn: ast.AST, node: ast.Try) -> Iterator[ast.stmt]:

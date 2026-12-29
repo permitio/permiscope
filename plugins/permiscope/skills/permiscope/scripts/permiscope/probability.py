@@ -127,7 +127,7 @@ def meets(f: Finding, minimum: Optional[float]) -> bool:
 
 
 # Screening signals about the whole project say nothing about one finding.
-_PROJECT_SIGNALS = {"rls", "policy-files", "project-authz", "denial-tests"}
+_PROJECT_SIGNALS = {"rls", "policy-files", "project-authz", "denial-tests", "single-user-mcp", "local-cli-app", "no-cookie-auth"}
 
 
 def _stands_out(f: Finding) -> bool:

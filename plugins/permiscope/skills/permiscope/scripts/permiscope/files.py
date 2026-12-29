@@ -127,10 +127,16 @@ _TEST_RE = re.compile(
 _NEXT_ROUTE_FILE = re.compile(r"(?:^|/)app/(?:.*/)?route\.[cm]?[jt]sx?$")
 # Code that ships with a repository but does not run in its production deployment.
 _NONPROD_RE = re.compile(
-    r"(?i)(^|/)(examples?|samples?|demos?|fixtures?|__fixtures__|__mocks__|mock\w*|stubs?|seeds?|seeders?|"
-    r"[\w-]*-seeders?|storybook|\.storybook|stories|playground|benchmarks?|testproject|testapp|test-?utils|"
-    r"test-?helpers|docs?|codefixes)/"
+    r"(?i)^(?:sim|challenges|evaluations?|tutorials?)/"
+    r"|(^|/)(examples?|example[-_]?project|samples?|sample[-_]?project|demos?|demo[-_]?project|_demo(?:\([^/]*\))?|"
+    r"fixtures?|__fixtures__|__mocks__|mock\w*|stubs?|seeds?|seeders?|[\w-]*-seeders?|storybook|\.storybook|stories|"
+    r"playground|benchmarks?|testproj(?:ect)?|test[-_]?project|testapp|test-?utils|test-?helpers|test_?data|"
+    r"adapter[-_]?tests?|e2e[-_]?compat|evals?|dev-?scripts|docs?|codefixes|\{\{cookiecutter[^/]*\}\})/"
     r"|\.stories\.[cm]?[jt]sx?$|(^|/)seed[\w.-]*\.(?:[cm]?[jt]s|py)$|(^|/)[\w-]*fixtures?\.(?:[cm]?[jt]s|py|json)$"
+    r"|(^|/)test[-_]?helpers?\.(?:[cm]?[jt]sx?|py)$"
+    r"|(^|/)mock[-_](?:server|backend|data|api|handlers?)(?:\.[\w.-]+)?\.(?:[cm]?[jt]sx?|py)$"
+    r"|(^|/)[\w.-]+[-_]mock\.(?:[cm]?[jt]sx?|py)$"
+    r"|(^|/)\.env[.-](?:example|sample|template|dist)(?:\.[\w.-]+)?$"
 )
 
 
@@ -427,7 +433,7 @@ class FileSet:
                 unsupported[ulang] = unsupported.get(ulang, 0) + 1
                 continue
             name = rel.rsplit("/", 1)[-1]
-            if not _is_lockfile(rel) and ((language_of(rel) is None and name not in ("Pipfile", "Dockerfile")) or name.endswith(_EXCLUDED_SUFFIXES[3:])):
+            if not _is_lockfile(rel) and ((language_of(rel) is None and name not in ("Pipfile", "Dockerfile", "Procfile")) or name.endswith(_EXCLUDED_SUFFIXES[3:])):
                 continue
             try:
                 data = read(raw)

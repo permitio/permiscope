@@ -28,14 +28,20 @@ from .signals import (
     SENSITIVE_MODEL,
     BodyAnalysis,
     Hit,
+    _conditions,
     _names_in_pattern,
+    _REJECT,
+    _Taint,
+    _tokens,
     _value_of,
     analyze_body,
     classify_name,
     classify_names,
     name_words,
+    names_one_of,
     path_tags,
     summarize_authz,
+    who_chose,
 )
 
 JS_LANGS = {"javascript", "typescript"}
@@ -67,9 +73,10 @@ _REQUIRE = re.compile(
     r"(?:const|let|var)\s+(\{[^{}]*\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)(\s*\.\s*[\w$]+)?"
 )
 _FUNC_DECL = re.compile(
-    r"(?:export\s+(?:default\s+)?)?(?:async\s+)?\bfunction\b\s*(?:\*\s*)?(?:([A-Za-z_$][\w$]*)\s*)?(?:<[^>(]{0,300}>\s*)?\(")
+    r"(?:export\s+(?:default\s+)?)?(?:async\s+)?\bfunction\b\s*(?:\*\s*)?(?:([A-Za-z_$][\w$]*)\s*)?" + _GENERICS + r"\(")
 _ARROW_DECL = re.compile(
-    r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,400}?)?=\s*(?:[\w$.]+\s*\(\s*)?(?:async\s+)?(?:function\s*[\w$]*\s*)?(\(|[A-Za-z_$][\w$]*\s*=>)"
+    r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,400}?)?=\s*(?:[\w$.]+\s*\(\s*)?(?:async\s+)?(?:function\s*[\w$]*\s*)?"
+    + _GENERICS + r"(\(|[A-Za-z_$][\w$]*\s*=>)"
 )
 _EXPORTS_ASSIGN = re.compile(r"(?<![\w$.])(?:module\s*\.\s*)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*")
 _CONST_WRAPPER = re.compile(r"=\s*([\w$.]+)\s*\(\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?$")
@@ -277,11 +284,10 @@ def _classify_arg_expr(expr: str, body: BodyAnalysis, request_like: Set[str]) ->
     s = expr.strip()
     if not s:
         return ""
-    roots = set(re.findall(r"(?<![\w$.])[A-Za-z_$][\w$]*", s))
     if (IDENTITY_TOKEN.search(s)
             or re.search(r"\b(?:req|request)\s*\.\s*(?:user|auth|session)\b|\b(?:user|session)\b", s)
             or s == "ctx"
-            or (roots & body.identity_names)):
+            or names_one_of(s, body.identity_names)):
         return "identity"
     if re.search(r"\b(?:req|request|params|input|body|query)\b", s) or (set(re.findall(r"[\w$]+", s)) & request_like):
         return "request"
@@ -1311,6 +1317,7 @@ class _Project:
         self._procedures: Dict[Tuple[str, str], Optional[_Procedure]] = {}
         self._verdicts: Dict[Tuple[str, str, int], _Verdict] = {}
         self._refusals: Dict[Tuple[str, int, bool, bool], _Refusal] = {}
+        self._tenants: Optional[Dict[str, str]] = None
         for path in files.paths(JS_LANGS):
             if is_test_path(path) or path.endswith(".d.ts"):
                 continue
@@ -1460,6 +1467,14 @@ class _Project:
         if not strict and not named and len(g.routers) == 1:
             return g.path, next(iter(g.routers))
         return None, None
+
+    # -- the tenant on the request context ----------------------------------
+    def tenants(self, code: str) -> Dict[str, str]:
+        """Who chose each tenant that ``code`` reads from the context: ``caller``, ``client``, or "" when the scan has no source."""
+        read = {m.group(1) for m in _TENANT_KEY.finditer(code)} if re.search(r"\bctx\b", code) else set()
+        if read and self._tenants is None:
+            self._tenants = _context_tenants(self)
+        return {key: (self._tenants or {}).get(key, "") for key in sorted(read)}
 
     # -- middleware classification ----------------------------------------
     def classify_mw(self, f: JsFile, mws: Sequence[Mw]) -> Tuple[str, str, List[str], List[str]]:
@@ -2452,6 +2467,86 @@ def _returns_a_constant(f: JsFile, fn: Func) -> bool:
 _AUDIT_ENTRY = re.compile(r"(?i)(?:^|\.)audit(?:_?(?:logs?|logger|trail|events?))?\.\s*(?:record|log|write|create|add|append|emit|track)\w*$|(?:^|\.)(?:record|log|write|emit)_?audit\w*$")
 
 
+# `ctx.orgId` is what the project puts there: the caller's own tenant, or whatever the client sent.
+_TENANT_KEY = re.compile(r"(?<![\w$])(orgId|tenantId)(?![\w$])")
+_CONTEXT_OBJECT = re.compile(
+    r"(?:(?<![\w$])(?:ctx|context)\s*:|(?<![\w$])(?:ctx|\w{0,40}[cC]ontext)\s*=|[cC]ontext\w{0,40}\s*\(|\bassign\s*\(\s*(?:ctx|context)\s*,)\s*$")
+_ADDS_TO_CONTEXT = re.compile(
+    r"(?<![\w$])(?:ctx|context)\s*:\s*(?=\{|(?:[\w$]+\s*\.\s*)?(?:merge\w*|assign|extend|defaults\w*)\s*\()|\bassign\s*\(\s*(?:ctx|context)\s*,\s*|"
+    r"(?<![\w$.])(?:ctx|context)\s*\[[^\]\n]{1,80}\]\s*=(?!=)\s*")
+_EITHER = re.compile(r"\bOR\s*:|\bor\s*\(")
+_TESTS_ABSENCE = re.compile(r"!|\b(?:null|undefined)\b|[\w$]\s*\(|<\s*1\b|==\s*0\b")
+_GIVEN_BACK = re.compile(r"(?:\breturn|=>\s*\()\s*$")
+_ON_CONTEXT = re.compile(r"(?<![\w$.])ctx\s*\.\s*$")
+_TYPE = re.compile(r"(?:string|number|null|undefined|unknown|any|[A-Z][\w$.]*(?:<[^<>]{0,200}>)?)(?:\s*\|\s*(?:string|number|null|undefined))*")
+_MAX_TENANT_KEYS = 200
+_MAX_BEFORE_TENANT = 20_000
+
+
+def _context_tenants(p: _Project) -> Dict[str, str]:
+    """Who chose the tenant that the project puts on its request context, for each key. A single place that takes it from the
+    client decides, then a single one that could not be read."""
+    found: Dict[str, Set[str]] = {}
+    for f in p.files.values():
+        for m in list(_TENANT_KEY.finditer(f.skel))[:_MAX_TENANT_KEYS]:
+            value = _context_value(f, m) if "client" not in found.get(m.group(1), ()) else ""
+            if value and not _NO_VALUE.fullmatch(value) and not _TYPE.fullmatch(value):
+                found.setdefault(m.group(1), set()).add(_who_chose(p, f, value, m.start()))
+        for m in list(_ADDS_TO_CONTEXT.finditer(f.skel))[:_MAX_TENANT_KEYS]:
+            added = f.code[m.end(): _value_end(f.skel, m.end(), len(f.skel))].strip()
+            spreads = _object_arg_entries(added)[1] if added.startswith("{") else [added]
+            if any(_who_chose(p, f, spread, m.start()) == "client" for spread in spreads):  # `{ ...ctx, ...input }` may hold either key
+                for key in ("orgId", "tenantId"):
+                    found.setdefault(key, set()).add("")
+    return {key: next(who for who in ("client", "", "caller") if who in chosen) for key, chosen in found.items()}
+
+
+def _context_value(f: JsFile, m: "re.Match[str]") -> str:
+    """What is assigned where a tenant key is a property of the request context; "" when it is something else."""
+    if _ON_CONTEXT.search(f.skel, max(0, m.start() - 20), m.start()):
+        equals = re.compile(r"\s*(?:\?\?)?=(?![=>])\s*").match(f.skel, m.end())
+        return f.code[equals.end(): _value_end(f.skel, equals.end(), len(f.skel))].strip() if equals else ""
+    colon = re.compile(r"\s*:\s*").match(f.skel, m.end())
+    if not re.search(r"[{,]\s*$", f.skel[max(0, m.start() - 200): m.start()]) or not (colon or re.compile(r"\s*[,}]").match(f.skel, m.end())):
+        return ""
+    opened = next(iter(lexer.openers(f.skel, m.start(), 1)), 0)
+    before = f.skel[max(0, opened - 80): opened]
+    if f.skel[opened] != "{" or re.search(r"\b(?:type|interface)\s[^;{}]*$", before) or not (_CONTEXT_OBJECT.search(before) or _GIVEN_BACK.search(before) and any(
+            fn.body_start <= opened < fn.body_end and "context" in fn.name.lower() for fn in f.funcs.values())):
+        return ""
+    return f.code[colon.end(): _value_end(f.skel, colon.end(), len(f.skel))].strip() if colon else m.group(1)
+
+
+def _who_chose(p: _Project, f: JsFile, expr: str, at: int) -> str:
+    """Who a value at ``at`` comes from (see ``who_chose``); what the client names is the caller's once their membership is checked."""
+    floor = min((k for k in lexer.openers(f.skel, at, 20) if f.skel[k] == "{" and re.search(r"(?:=>|\))\s*$", f.skel[max(0, k - 80): k])), default=0)
+    floor = max(floor, at - _MAX_BEFORE_TENANT)
+    code, skel = f.code[floor:at], f.skel[floor:at]
+    who = who_chose(code, skel, expr, len(skel))
+    return "caller" if who == "client" and _is_checked_for_caller(p, code, expr) else who
+
+
+def _is_checked_for_caller(p: _Project, code: str, expr: str) -> bool:
+    """Whether the code before looks up the caller's membership in the tenant that the client names, and refuses without one."""
+    body = analyze_body(code, "javascript", id_params=[], identity_vars=[], line_offset=0, config=p.config, request_vars=["input"])
+    wanted = re.compile(rf"(?<![\w$.]){re.escape(expr)}(?![\w$])")
+    if any(hit.enforced and wanted.search(hit.text) for hit in body.permissions + body.ownership):
+        return True
+    lookups = [op.text for op in body.data_ops if op.scoped and wanted.search(op.text) and not _EITHER.search(op.text)]
+    if any("OrThrow" in text for text in lookups):
+        return True
+    skel = lexer.skeleton_js(code)
+    for start, end, then, then_end in _conditions(code, skel, False) if lookups else ():
+        condition = code[start:end]
+        if _REJECT.search(code[then:then_end]) and _TESTS_ABSENCE.search(condition):
+            # `if (member && member.role !== "admin")` lets in the one who is no member at all.
+            tested = [condition, *(_value_of(code, skel, name, start) for name in _tokens(condition)
+                                   if not re.search(rf"(?<![\w$.!]){re.escape(name)}\s*&&", condition))]
+            if any(text in " ".join(value.split()) for value in tested for text in lookups):
+                return True
+    return False
+
+
 class _Builder:
     def __init__(self, p: _Project) -> None:
         self.p = p
@@ -2460,18 +2555,30 @@ class _Builder:
 
     def analyze_handler(self, fn: Optional[Func], *, id_params: Sequence[str], identity_vars: Sequence[str] = (),
                         request_vars: Sequence[str] = (), validated_vars: Sequence[str] = (),
-                        credential_vars: Optional[Dict[str, str]] = None, depth: int = 0) -> Tuple[BodyAnalysis, List[str], bool]:
+                        credential_vars: Optional[Dict[str, str]] = None, assumed_vars: Sequence[str] = (),
+                        depth: int = 0) -> Tuple[BodyAnalysis, List[str], bool]:
         """Analyze a handler, the calls it makes one level deep, and the function whose result it returns.
-        Returns (analysis, evidence, has_unresolved_delegation)."""
+        ``assumed_vars`` are request variables that may hold the caller. Returns (analysis, evidence, has_unresolved_delegation)."""
         if fn is None:
             return BodyAnalysis(), [], True
         f = self.p.files[fn.file]
         req_vars = list(request_vars)
         code = f.code[fn.body_start: fn.body_end]
-        body = analyze_body(
-            code, "javascript", id_params=id_params, identity_vars=identity_vars, line_offset=f.line(fn.body_start) - 1,
-            config=self.config, request_vars=req_vars, validated_vars=validated_vars, credential_vars=credential_vars,
-        )
+        tenants = self.p.tenants(code)
+        known = [*identity_vars, *(f"ctx.{key}" for key, who in tenants.items() if who == "caller")]
+        assumed = [*assumed_vars, *(f"ctx.{key}" for key, who in tenants.items() if not who)]
+
+        def analyze(callers: Sequence[str]) -> BodyAnalysis:
+            return analyze_body(
+                code, "javascript", id_params=id_params, identity_vars=callers, line_offset=f.line(fn.body_start) - 1, config=self.config,
+                request_vars=[x for x in req_vars if x not in callers], validated_vars=validated_vars, credential_vars=credential_vars,
+            )
+
+        body = analyze(known)
+        if assumed and body.data_ops:
+            scoped = {(op.line, op.op, op.text) for op in analyze([*known, *assumed]).data_ops if op.scoped}
+            for op in body.data_ops:
+                op.scope_unread = not op.scoped and (op.line, op.op, op.text) in scoped
         evidence: List[str] = []
         unresolved = False
         followed = 0
@@ -3311,7 +3418,7 @@ class _NextMiddleware:
 
 
 _MW_CHECK = re.compile(
-    r"(?i)cookies\s*(?:\(\s*\)\s*)?\.\s*(?:get|has)\s*\(|getToken\s*\(|jwtVerify\s*\(|\breq(?:uest)?\s*\.\s*auth\b|"
+    r"(?i)cookies\s*(?:\(\s*\)\s*)?\.\s*(?:get|has)\s*\(|getSessionCookie\s*\(|getToken\s*\(|jwtVerify\s*\(|\breq(?:uest)?\s*\.\s*auth\b|"
     r"headers\s*\.\s*get\s*\(\s*['\"]authorization|\.\s*auth\s*\.\s*(?:getUser|getSession|getClaims)\s*\(")
 _MW_REJECT = re.compile(r"\bredirect\s*\(|\b40[13]\b|(?i:unauthori[sz]ed|forbidden)")
 _MW_WRAPPER = re.compile(
@@ -3359,6 +3466,28 @@ def _exported_middleware(p: _Project, f: JsFile) -> Tuple[Optional[Func], List[s
 _PLAIN_CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(")
 
 
+def _unauthenticated_paths(p: _Project, f: JsFile) -> Optional[List[str]]:
+    """The paths that AuthKit's ``unauthenticatedPaths`` leaves open, written in place or in a constant; None when they can't be read."""
+    keys = list(re.compile(r"(?<![\w$.])unauthenticatedPaths\s*(?=([:,}]))").finditer(f.skel))
+    if len(keys) != 1:
+        return None
+    key = keys[0]
+    span = (key.end() + 1, _value_end(f.skel, key.end() + 1, len(f.skel))) if key.group(1) == ":" else (key.start(), key.end())
+    for _ in range(_MAX_REEXPORTS):
+        name = f.code[span[0]:span[1]].strip()
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
+            break
+        const = _const_span(f, name)
+        if const is None:
+            found = p.imported(f, name)
+            const = _const_span(found[0], found[1]) if found else None
+            if found is None or const is None:
+                return None
+            f = found[0]
+        span = const
+    return _string_items(re.sub(r"(?<!\s)\s+as\s+const\s*\Z", "", f.code[span[0]:span[1]]))
+
+
 def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
     exported, others = _exported_middleware(p, f)
     called = [exported] + [p.resolve_func(f, name) for name in set(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(", f.skel))]
@@ -3378,6 +3507,13 @@ def _next_middleware(p: _Project, f: JsFile) -> _NextMiddleware:
                 mw.only = patterns
     elif _MW_WRAPPER.search(code):
         mw.auth = "enforced"
+    elif re.search(r"\bauthkitMiddleware\s*\(", code):
+        # WorkOS AuthKit only blocks unauthenticated routes when middlewareAuth.enabled is true.
+        if re.search(r"\bmiddlewareAuth\s*:\s*\{[^}]{0,400}\benabled\s*:\s*true\b", code, re.S):
+            exempt = _unauthenticated_paths(p, f) if "unauthenticatedPaths" in code else []
+            mw.auth, mw.exempt = ("enforced", exempt) if exempt is not None else ("unknown", [])
+        elif re.search(r"\bmiddlewareAuth\b", code) and not re.search(r"\bmiddlewareAuth\s*:\s*\{[^}]{0,400}\benabled\s*:\s*false\b", code):
+            mw.auth = "unknown"
     elif _MW_REJECT.search(code) and (_MW_CHECK.search(code) or AUTHN_CALL.search(code)):
         mw.auth = "enforced"
         mw.checks_path = (lambda path: _PathChecks(p, path, path).made(exported)) if exported else None
@@ -3771,6 +3907,79 @@ def _next_api_page(p: _Project, b: _Builder, path: str, f: JsFile, route_path: s
     b.out.append(ep)
 
 
+_CALLER_PARAM = re.compile(r"(?i)(?:current_?)?(?:user|session|auth|actor|principal|caller|viewer|identity)")
+_WRAPPER_CHECKS_A_USER = re.compile(r"(?i)with_?(?:current_?)?user|with_?auth|auth(?:enticated)?_?action|require_?auth|require_?user")
+_CALLBACK_NAME = re.compile(r"(?i)\w*(?:action|handler|callback|function)|fn|func|cb|run|next")
+
+
+def _caller_params(p: _Project, fn: Func, wrappers: Sequence[Mw]) -> Tuple[List[str], List[str]]:
+    """The parameters of a wrapped action that hold the caller, and those that may: ``withUser(async (input, user) => ...)``.
+
+    The wrapper's own code tells which arguments come from the session. When that cannot be read, the last parameter may be the
+    caller if the wrapper is named for a check of the user: a name alone doesn't show what it passes on."""
+    wrapper = wrappers[-1] if wrappers else None
+    if wrapper is None:
+        return [], []
+    name = wrapper.name.partition("(")[0]
+    g = p.files[wrapper.file]
+    target = p.resolve_func(g, name)
+    chosen = _arguments_by_origin(p, target, fn) if target is not None else None
+    if chosen is not None:
+        return chosen
+    last = fn.params[-1] if len(fn.params) > 1 else ""
+    if not _CALLER_PARAM.fullmatch(last) or any(re.fullmatch(r"(?i)session|ctx|context|auth", x) for x in fn.params[:-1]):
+        return [], []
+    return [], [last] if _WRAPPER_CHECKS_A_USER.search(name) else []
+
+
+def _functions_made(f: JsFile, fn: Func) -> List[Func]:
+    """A function, the function that it returns, and so on: ``(role) => (action) => async (input) => ...``."""
+    out = [fn]
+    while len(out) < _MAX_DELEGATION:
+        fn = out[-1]
+        span = (fn.body_start, fn.body_end)
+        made = _made_function(f, fn) if f.skel[fn.body_start: fn.body_start + 1] == "{" else _inline_func(f, span, fn.name) if _is_function_arg(f, span) else None
+        if made is None:
+            break
+        out.append(made)
+    return out
+
+
+def _arguments_by_origin(p: _Project, wrapper: Func, action: Func) -> Optional[Tuple[List[str], List[str]]]:
+    """What a wrapper gives the parameters of the action that it calls: (from the session, not known). None when no call is found."""
+    f = p.files[wrapper.file]
+    made = _functions_made(f, wrapper)
+    names = {name for one in made for name in one.params if re.fullmatch(r"[\w$]+", name)}
+    called = [(m.group(1), m.end() - 1) for m in _PLAIN_CALL.finditer(f.skel, wrapper.body_start, wrapper.body_end) if m.group(1) in names]
+    called += [(m.group(1), m.end() - 1) for m in re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*(?:handler|action)\s*\(").finditer(
+        f.skel, wrapper.body_start, wrapper.body_end) if m.group(1) in names]
+    if len({name for name, _ in called}) > 1:
+        called = [one for one in called if _CALLBACK_NAME.fullmatch(one[0])]
+    if len({name for name, _ in called}) != 1:
+        return None
+    sent = _Taint(request=set(made[-1].params) - {called[0][0]}, raw_body=set(), validated=set(), identity=set(), fetched=set())
+    origins: Dict[str, Set[str]] = {}
+    for _, open_idx in called:
+        close = lexer.find_matching(f.skel, open_idx)
+        spans = lexer.split_args(f.skel, open_idx, close) if close > 0 else []
+        for i, (param, parts) in enumerate(action.param_specs or [(x, []) for x in action.params]):
+            for name, given in _given_to(f, spans, i, param, parts):
+                start = max(wrapper.start, open_idx - _MAX_BEFORE_TENANT)
+                origins.setdefault(name, set()).add(who_chose(f.code[start:open_idx], f.skel[start:open_idx], given, open_idx - start, sent) if given else "client")
+    return [x for x, who in origins.items() if who == {"caller"}], [x for x, who in origins.items() if "client" not in who and "" in who]
+
+
+def _given_to(f: JsFile, spans: Sequence[Tuple[int, int]], index: int, param: Optional[str], parts: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """(name in the action, the expression it is given) for one parameter; "" for what a spread or nothing gives."""
+    given = f.code[spans[index][0]: spans[index][1]].strip() if index < len(spans) else ""
+    if any(f.skel[a:b].lstrip().startswith("...") for a, b in spans[: index + 1]):
+        given = ""
+    if param:
+        return [(param, given)]
+    entries, _ = _object_arg_entries(given)
+    return [(alias, entries.get(key, "") if given.startswith("{") else given) for key, alias in parts]
+
+
 def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
     candidates: List[Tuple[str, Func, List[Mw]]] = []
     if re.match(r"\s*['\"]use server['\"]", f.code):
@@ -3791,8 +4000,10 @@ def _server_actions(p: _Project, b: _Builder, path: str, f: JsFile) -> None:
         if name in seen:
             continue
         seen.add(name)
-        ids = [x for x in fn.params if ID_NAME.match(x)]
-        body, via, unresolved = b.analyze_handler(fn, id_params=ids, request_vars=fn.params)
+        callers, maybe = _caller_params(p, fn, wrappers)
+        req_vars = [x for x in fn.params if x not in callers]
+        ids = [x for x in req_vars if ID_NAME.match(x)]
+        body, via, unresolved = b.analyze_handler(fn, id_params=ids, identity_vars=callers, request_vars=req_vars, assumed_vars=maybe)
         ep = b.make(
             kind="server-action", method="POST", path=name, framework="nextjs", file=path, line=fn.line,
             end_line=fn.end_line, handler=name, mws=wrappers, body=body, via=via, unresolved_calls=unresolved,

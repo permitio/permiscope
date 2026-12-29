@@ -20,7 +20,7 @@ from ..signals import name_words
 from . import RuleMeta, ScanContext, rule
 from .common import (
     CONFIG_LANGS, JS, PY, REQUEST_KINDS, TOOL_KINDS, first_between, found_between, imports, is_const, js_args, js_files,
-    js_function_name, js_names, js_scopes, js_set_elsewhere, jsonwebtoken_call, last_named, named_between, names, openers,
+    js_function_name, js_names, js_scopes, js_set_elsewhere, jsonwebtoken_call, last_named, named_between, names,
     option_present, py_function_at, py_jwt_callee, py_modules,
 )
 
@@ -1753,7 +1753,7 @@ def _deactivations(ctx: ScanContext) -> List[Tuple[str, int, str, str]]:
     out: List[Tuple[str, int, str, str]] = []
     for f in js_files(ctx):
         for m in _JS_DEACTIVATE.finditer(f.skel):
-            for o in openers(f.skel, m.start(), limit=4):
+            for o in lexer.openers(f.skel, m.start(), limit=4):
                 if f.skel[o] == "(" and _JS_ACCOUNT_WRITE.search(f.skel[max(0, o - 120):o]):
                     if _owned(f, o):
                         break

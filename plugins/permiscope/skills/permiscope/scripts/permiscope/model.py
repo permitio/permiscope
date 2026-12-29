@@ -86,6 +86,10 @@ class DataOp(_Dict):
     raw_body: bool = False
     guarded: bool = False
     unguarded_mutation: bool = False
+    # Filtered by a value named like the caller's (`ctx.orgId`, the `user` of a wrapped action) whose source is not in the scan.
+    scope_unread: bool = False
+    # An object named like a message (`QuoteRequest(**data)`) that nothing in the scan is seen to save.
+    unsaved: bool = False
     # Set when the operation sits in a helper the handler calls, in another file than the entrypoint.
     file: Optional[str] = None
 
@@ -200,6 +204,8 @@ class ProjectSignals(_Dict):
     token_lifetimes: List[str] = field(default_factory=list)
     revocation: List[str] = field(default_factory=list)
     agent_configs: List[str] = field(default_factory=list)
+    app_profile: str = "unknown"
+    app_profile_evidence: List[str] = field(default_factory=list)
 
 
 @dataclass

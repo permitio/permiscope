@@ -2145,5 +2145,853 @@ export const config = {{ matcher: ["/api/:path*"] }};
         self.assertIn("in middleware (optimistic", " ".join(found[0].evidence))
 
 
+class RealWorldAuthzFalsePositives(unittest.TestCase):
+    def found(self, files, rule):
+        """(severity, confidence) of each finding of a rule."""
+        return [(f.severity, f.confidence) for f in hits(scan_files(files), rule)]
+
+    # A signed-in caller reads the invoice that the path names, after the check.
+    INVOICE = """
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const body = await req.json();
+  CHECK
+  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });
+  return NextResponse.json(invoice);
+}
+"""
+    REFUSE = "return NextResponse.json({ error: 'Forbidden' }, { status: 403 });"
+
+    def test_access_helper_counts_when_it_checks_the_record(self):
+        checks = {
+            "hasInvoiceAccess(session.user.id, params.id)": True,
+            "hasInvoiceAccess({ userId: session.user.id, invoiceId: params.id })": True,
+            "hasAccessToInvoice(session.user.id, params.id)": True,
+            "checkInvoiceAccessForUser(session.user, params.id)": True,
+            "requirePermissionForInvoice(session.user.id, params.id)": True,
+            # What the caller pays for, a caller that the request names, and what proves who the caller is
+            "hasPremiumAccess(session.user.id)": False,
+            "hasPremiumAccess({ userId: session.user.id, plan: 'pro' })": False,
+            "session.user.hasBetaAccess()": False,
+            "hasInvoiceAccess(body.userId, params.id)": False,
+            "hasAccessCookie(req)": False,
+            "hasDashboardAccess(req.headers.get('x-dashboard-token'))": False,
+            "verifyAccessJwt(req.headers.get('authorization'))": False,
+            "checkAccessSession(req.headers.get('authorization'))": False,
+            "verifyAccessGrant(req.headers.get('authorization'))": False,
+            "verifyAccessWithToken(req.headers.get('authorization'))": False,
+            "checkPermissionToken(req.headers.get('authorization'))": False,
+            "checkAccessControlHeaders(req)": False,
+            "verifyAccessWithPassword(body.password)": False,
+            "checkAccessByIp(req.headers.get('x-real-ip'))": False,
+            # A feature that the request names is no record.
+            "hasFeatureAccess(session.user.id, body.feature)": False,
+            "hasFeatureAccess(session.user, req.nextUrl.searchParams.get('feature'))": False,
+            "hasPlanAccess(session.user.id, body.planId)": False,
+            "hasInvoiceAccess(session.user, req.nextUrl.searchParams.get('invoiceId'))": True,
+        }
+        for check, counts in checks.items():
+            route = self.INVOICE.replace("CHECK", f"if (!(await {check})) {self.REFUSE}")
+            with self.subTest(check):
+                self.assertEqual([] if counts else [("high", "high")], self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
+            if not counts:
+                admin = route.replace("  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });\n", "").replace("invoice", "{ ok: true }")
+                with self.subTest(check, admin=True):
+                    self.assertEqual([("high", "high")], self.found({"app/api/admin/reports/route.ts": admin}, "PSC-AUTHZ-003"))
+
+    def test_access_check_of_another_record_does_not_count(self):
+        read = "prisma.invoice.findUnique({ where: { id: params.id } })"
+        for asked, used, expected in (
+            ("body.invoiceId", read, [("high", "high")]),
+            ("params.id", read, []),
+            ("params.id", "prisma.invoice.update({ where: { id: params.id }, data: { payerId: body.payerId } })", []),
+            ("body.invoiceId", read.replace("params.id", "body.invoiceId"), []),
+            ("params.id", "db.select().from(invoices).where(eq(invoices.id, params.id))", []),
+            ("params.id", "prisma.note.delete({ where: { id: body.noteId, invoiceId: params.id } })", []),
+        ):
+            with self.subTest(asked=asked, used=used):
+                check = f"const body = await req.json();\n  if (!(await hasInvoiceAccess(session.user.id, {asked}))) {self.REFUSE}"
+                route = self.INVOICE.replace("CHECK", check).replace(read, used)
+                self.assertEqual(expected, self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
+
+    def test_access_check_around_a_write_guards_it(self):
+        for check, counts in {"hasInvoiceAccess(session.user.id, params.id)": True, "hasPremiumAccess(session.user.id)": False}.items():
+            route = self.INVOICE.replace("CHECK", f"if (await {check}) {{\n    await prisma.invoice.delete({{ where: {{ id: params.id }} }});\n  }}").replace(
+                "  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });\n", "")
+            with self.subTest(check):
+                self.assertEqual([] if counts else [("high", "high")], self.found({"app/api/invoices/[id]/route.ts": route}, "PSC-AUTHZ-001"))
+
+    def test_context_tenant_counts_when_it_is_the_callers(self):
+        context = "export const createContext = async (opts: { headers: Headers }) => {\n  const session = await getServerSession();\n  %s\n};\n"
+        procedure = "export const orgProcedure = protectedProcedure.input(z.object({ orgId: z.string() })).use(async ({ ctx, input, getRawInput, next }) => {\n  %s\n});\n"
+        member = "const member = await ctx.prisma.member.findFirst({ where: { orgId: input.orgId, userId: ctx.session.user.id } });\n  "
+        refuse = "if (!member) throw new TRPCError({ code: 'FORBIDDEN' });\n  "
+        client, unread = [("high", "high")], [("high", "low")]
+        found = "const org = await prisma.org.findFirst({ where: { %s } });\n  return { session, orgId: org?.id };"
+        slug, me = "slug: opts.headers.get('x-org')", "userId: session.user.id"
+        own = context % "return { session, orgId: session?.user.orgId };"
+        signed_in = "if (!ctx.session) throw new TRPCError({ code: 'UNAUTHORIZED' });\n  "
+        sources = {
+            "an organization that has the caller": (context % found % f"{slug}, members: {{ some: {{ {me} }} }}", []),
+            "an organization that has the caller or a name": (context % found % f"OR: [{{ {slug} }}, {{ members: {{ some: {{ {me} }} }} }}]", client),
+            "an organization with the caller's rows in it": (
+                context % found.replace("%s }", "%s }, include: { members: { where: { userId: session.user.id } } }") % slug, client),
+            "an organization that lacks the caller": (context % found % f"{slug}, members: {{ none: {{ {me} }} }}", client),
+            "an organization of somebody else": (context % found % f"{slug}, owner: {{ isNot: {{ {me} }} }}", client),
+            "an organization that is looked up for the caller": (context % found.replace("%s }", "%s }, log: session.user.id") % slug, client),
+            "an organization that Drizzle finds for the caller": (context % (
+                "const org = await db.query.orgs.findFirst({ where: and(eq(orgs.slug, opts.headers.get('x-org')), eq(orgs.ownerId, session.user.id)) });\n"
+                "  return { session, orgId: org?.id };"), []),
+            "the first of two": (context % "return { session, orgId: [opts.headers.get('x-org'), session.user.orgId].find(Boolean) };", client),
+            "a membership that is only asked for a ban": (
+                procedure % (member + refuse.replace("!member", "member && member.banned") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a membership that may be missing": (
+                procedure % (member + refuse.replace("!member", "member?.banned") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a membership that has to be there": (
+                procedure % (member + refuse.replace("!member", "member == null") + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
+            "the caller's membership or else the input": (procedure % (
+                "return next({ ctx: { ...ctx, orgId: (await ctx.prisma.member.findFirst({ where: { userId: ctx.session.user.id } }))?.orgId ?? input.orgId } });"), client),
+            "a membership that nothing asks about": (procedure % (signed_in + member + "return next({ ctx: { ...ctx, orgId: input.orgId, member } });"), client),
+            "a membership after the sign-in": (procedure % (signed_in + member + refuse + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
+            "input assigned over the session's": (own + procedure % "Object.assign(ctx, { orgId: input.orgId });\n  return next({ ctx });", client),
+            "input spread over the session's": (own + procedure % "return next({ ctx: { ...ctx, ...input } });", unread),
+            "input merged with the session's": (own + procedure % "return next({ ctx: merge(ctx, input) });", unread),
+            "input under a key of the session's": (own + procedure % "ctx['orgId'] = input.orgId;\n  return next({ ctx });", unread),
+            "a member next to the session's": (own + procedure % (member + refuse + "return next({ ctx: { ...ctx, member } });"), []),
+            "the session": (context % "return { session, orgId: session?.user.orgId };", []),
+            "Clerk": (context % "const { userId, orgId } = await auth();\n  return { userId, orgId };", []),
+            "the caller's membership": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: member.orgId } });"), []),
+            "input that the membership allows": (procedure % (member + refuse + "return next({ ctx: { ...ctx, orgId: input.orgId } });"), []),
+            "input": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId } });", client),
+            "input until it is empty": (procedure % (
+                "let orgId = input.orgId;\n  if (!orgId) {\n    orgId = ctx.session.user.orgId;\n  }\n  return next({ ctx: { ...ctx, orgId } });"), client),
+            "input before the session": (procedure % "return next({ ctx: { ...ctx, orgId: input.orgId ?? ctx.session.user.orgId } });", client),
+            "raw input": (procedure % "const { orgId } = await getRawInput();\n  return next({ ctx: { ...ctx, orgId } });", client),
+            "input that no membership allows": (procedure % (
+                "const org = await ctx.prisma.org.findFirst({ where: { id: input.orgId } });\n  if (!org) throw new TRPCError({ code: 'NOT_FOUND' });\n  "
+                "return next({ ctx: { ...ctx, orgId: input.orgId } });"), client),
+            "a header": (context % "const orgId = opts.headers.get('x-org-id');\n  return { session, orgId };", client),
+            "a cookie": (context % "return { session, orgId: cookies().get('org')?.value };", client),
+            "a header, assigned": (context % "const ctx = { session };\n  ctx.orgId = opts.headers.get('x-org-id');\n  return ctx;", client),
+            "a header, through another function": (
+                "export const createInnerContext = (opts) => ({ session: opts.session, orgId: opts.orgId });\n"
+                + context % "return createInnerContext({ session, orgId: opts.headers.get('x-org-id') });", client),
+            "nowhere": ("export const db = drizzle();\n", unread),
+            "a function that cannot be read": (context % "return { session, orgId: await currentOrg() };", unread),
+            "more names than are followed": (
+                context % ("let a0 = opts.headers.get('x-org-id');\n  " + "".join(f"let a{i}=a{i - 1};\n" for i in range(1, 700)) + "\n  return { session, orgId: a699 };"),
+                unread),
+        }
+        router = """
+export const docRouter = createTRPCRouter({
+  remove: orgProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    return ctx.prisma.document.delete({ where: { id: input.id, orgId: ctx.orgId } });
+  }),
+});
+"""
+        for name, (source, expected) in sources.items():
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"src/server/trpc.ts": source, "src/server/routers/doc.ts": router}, "PSC-AUTHZ-001"))
+        both = sources["the session"][0] + sources["input"][0]
+        self.assertEqual(client, self.found({"src/server/trpc.ts": both, "src/server/routers/doc.ts": router}, "PSC-AUTHZ-001"))
+        invoices = router.replace("mutation", "query").replace("document.delete({ where: { id: input.id, orgId", "invoice.findMany({ where: { orgId")
+        for name, expected in {"the session": [], "a header": client, "nowhere": unread}.items():
+            with self.subTest(name, rule="PSC-AUTHZ-002"):
+                self.assertEqual(expected, self.found({"src/server/trpc.ts": sources[name][0], "src/server/routers/doc.ts": invoices}, "PSC-AUTHZ-002"))
+
+    def test_better_auth_permission_check_is_about_the_caller(self):
+        route = """
+import { auth } from '@/lib/auth';
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return NextResponse.json({}, { status: 401 });
+  const body = await req.json();
+  CHECK
+  return NextResponse.json({ ok: true });
+}
+"""
+        write = "await prisma.teamMember.delete({ where: { id: params.id } });"
+        refuse = "const ok = await auth.api.userHasPermission({ %s });\n  if (!ok.success) return NextResponse.json({}, { status: 403 });\n  " + write
+        permissions = ", permissions: { member: ['delete'] } }"
+        callers = {
+            "the session's user": refuse % ("body: { userId: session.user.id" + permissions),
+            "the session's user, renamed": "const userId = session.user.id;\n  " + refuse % ("body: { userId" + permissions),
+            "the session's role": refuse % ("body: { role: session.user.role" + permissions),
+            "the headers": refuse % "headers: req.headers, body: { permissions: { member: ['delete'] } }",
+        }
+        others = {
+            "the body's user": refuse % ("body: { userId: body.userId" + permissions),
+            "the body's user, destructured": "const { userId } = body;\n  " + refuse % ("body: { userId" + permissions),
+            "the body's role": refuse % ("body: { role: body.role" + permissions),
+            "the body's user before the session's": refuse % ("body: { userId: body.userId ?? session.user.id" + permissions),
+            "the body's user until it is empty": "let userId = body.userId;\n  if (!userId) {\n    userId = session.user.id;\n  }\n  " + refuse % ("body: { userId" + permissions),
+            "the body's user around the write": (
+                "if ((await auth.api.userHasPermission({ body: { userId: body.userId" + permissions + " })).success) {\n    " + write + "\n  }"),
+        }
+        for expected, checks in (([], callers), ([("high", "high")], others)):
+            for name, check in checks.items():
+                files = {"app/api/admin/members/[id]/route.ts": route.replace("CHECK", check)}
+                with self.subTest(name):
+                    self.assertEqual(expected, self.found(files, "PSC-AUTHZ-003"))
+                    if expected:
+                        self.assertEqual(expected, self.found(files, "PSC-AUTHZ-001"))
+
+    def test_better_auth_calls_need_a_session_only_with_the_headers(self):
+        route = """
+import { auth } from '@/lib/auth';
+import * as api from '@/lib/billing-client';
+export async function POST(req: Request) {
+  const body = await req.json();
+  CALL
+  await prisma.audit.create({ data: { member: body.memberId } });
+  return NextResponse.json({ ok: true });
+}
+"""
+        cases = {
+            "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId }, headers: await headers() });": [],
+            "await auth.api.createOrganization({\n    headers: req.headers,\n    body: { name: body.name },\n  });": [],
+            "await auth.api.removeMember({ body, headers: req.headers }).catch((error) => { throw new HttpError(401); });": [],
+            "await auth.api.removeMember({ body, headers: req.headers }).catch(() => null);": [("high", "medium")],
+            "await auth.api.removeMember({ body, headers: req.headers }).then((x) => x).catch(() => null);": [("high", "medium")],
+            "await auth.api.removeMember({ body, headers: req.headers }).then(() => 1, () => 0);": [("high", "medium")],
+            "await auth.api.removeMember({ body, headers: req.headers }).then((x) => x);": [],
+            "await Promise.all([log(), auth.api.removeMember({ body, headers: req.headers })]);": [],
+            "await Promise.allSettled([auth.api.removeMember({ body, headers: req.headers })]);": [("high", "medium")],
+            "auth.api.removeMember({ body, headers: req.headers });": [("high", "medium")],
+            "await auth.api.removeMember({ body: { memberIdOrEmail: body.memberId } });": [("high", "medium")],
+            "await auth.api.createOrganization({ body: { name: req.headers.get('x-name'), userId: body.userId } });": [("high", "medium")],
+            "await auth.api.removeMember({ body, headers: req.headers, asResponse: true });": [("high", "medium")],
+            "await api.removeMember({ memberId: body.memberId });": [("high", "medium")],
+            "await api.hasPermission({ memberId: body.memberId, headers: {} });": [("high", "medium")],
+        }
+        for call, expected in cases.items():
+            with self.subTest(call):
+                self.assertEqual(expected, self.found({"app/api/members/route.ts": route.replace("CALL", call)}, "PSC-AUTHN-011"))
+
+    def test_session_that_the_path_names_is_a_record_not_the_caller(self):
+        route = """
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const body = await req.json();
+  const session = await SESSION;
+  if (session.userId !== CALLER) return NextResponse.json({}, { status: 403 });
+  await prisma.chat.delete({ where: { id: params.id } });
+  return NextResponse.json({ ok: true });
+}
+"""
+        python = """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.delete("/chats/{chat_id}")
+async def remove(chat_id: str, body: DeleteBody, request: Request):
+    session = SESSION
+    if session.user_id != CALLER:
+        raise HTTPException(403)
+    db.query(Chat).filter(Chat.id == chat_id).delete()
+    return {"ok": True}
+"""
+        cases = {
+            "a chat session": ("app/api/chats/[id]/route.ts", route, "prisma.chatSession.findUnique({ where: { id: params.id } })", "body.userId", True),
+            "a session that a helper loads": ("app/api/chats/[id]/route.ts", route, "loadChatSession(params.id)", "body.userId", True),
+            "a login": ("app/api/chats/[id]/route.ts", route, "getSession(req)", "(await prisma.chat.findUnique({ where: { id: params.id } })).userId", False),
+            "a chat session in Python": ("app/main.py", python, "db.query(ChatSession).filter(ChatSession.id == chat_id).first()", "body.user_id", True),
+            "a login in Python": ("app/main.py", python, "verify_session(request)", "db.query(Chat).filter(Chat.id == chat_id).first().user_id", False),
+        }
+        for name, (path, source, session, caller, record) in cases.items():
+            result = scan_files({path: source.replace("SESSION", session).replace("CALLER", caller)})
+            with self.subTest(name):
+                self.assertEqual({("high", "medium")} if record else set(), {(f.severity, f.confidence) for f in hits(result, "PSC-AUTHN-011")})
+                self.assertEqual({("high", "high")} if record else set(), {(f.severity, f.confidence) for f in hits(result, "PSC-AUTHZ-001")})
+
+    def test_verify_access_to_resource_helper_counts_as_authz(self):
+        route = """
+import { db } from "@/db";
+export async function DELETE(req: Request, { params }: { params: { postId: string } }) {
+  if (!(await verifyCurrentUserHasAccessToPost(params.postId))) {
+    return new Response(null, { status: 403 });
+  }
+  await db.post.delete({ where: { id: params.postId } });
+  return new Response(null, { status: 204 });
+}
+"""
+        self.assertEqual([], hits(scan_files({"app/api/posts/[postId]/route.ts": route}), "PSC-AUTHZ-001"))
+
+    def test_server_action_with_user_wrapper_scopes_caller(self):
+        action = """
+'use server';
+import { db } from '@/db';
+import { validatedActionWithUser } from '../lib/auth';
+export const updateAccount = validatedActionWithUser(schema, async (data, _, user) => {
+  await db.update(users).set({ name: data.name }).where(eq(users.id, user.id));
+  return { ok: true };
+});
+"""
+        wrapper = """
+import { auth } from '@/auth';
+export function validatedActionWithUser<S extends z.ZodType<any, any>, T>(schema: S, action: Action<S, T>) {
+  return async (prevState: State, formData: FormData) => {
+    const session = await auth();
+    if (!session) throw new Error('Unauthorized');
+    const result = schema.safeParse(Object.fromEntries(formData));
+    if (!result.success) return { error: result.error.message };
+    return action(result.data, formData, session.user);
+  };
+}
+"""
+        arrow = wrapper.replace("function validatedActionWithUser<", "const validatedActionWithUser = <").replace("Action<S, T>) {", "Action<S, T>) => {")
+        for definition in (wrapper, arrow):
+            files = {"app/actions.ts": action, "lib/auth.ts": definition}
+            self.assertEqual([], self.found(files, "PSC-AUTHZ-001"))
+            files["lib/auth.ts"] = definition.replace("formData, session.user", "formData, formData.get('user')")
+            self.assertEqual([("high", "high")], self.found(files, "PSC-AUTHZ-001"))
+        self.assertEqual([("high", "low")], self.found({"app/actions.ts": action}, "PSC-AUTHZ-001"))
+        logged = action.replace("validatedActionWithUser(schema, ", "withLogging(actionWithUser(").replace("\n});", "\n}));")
+        self.assertEqual([("high", "low")], self.found({"app/actions.ts": logged}, "PSC-AUTHZ-001"))
+
+    def test_wrapper_tells_which_parameter_of_a_server_action_is_the_caller(self):
+        wrapper = """
+import { auth } from '@/auth';
+export function WRAPPER(action) {
+  return async (GIVEN) => {
+    const session = await auth();
+    if (!session) throw new Error('Unauthorized');
+    return action(PASSED);
+  };
+}
+"""
+        action = """
+'use server';
+import { WRAPPER } from '../lib/auth';
+export const closeAccount = WRAPPER(async (PARAMS) => {
+  await db.delete(users).where(eq(users.id, user.id));
+});
+"""
+        cases = {  # (wrapper, its parameters, what it passes on, the parameters of the action) -> the finding
+            ("withAuth", "...args", "...args", "reason, user"): ("high", "high"),
+            ("actionWithUser", "reason, user", "reason, user", "reason, user"): ("high", "high"),
+            ("withAuth", "user, reason", "session, user, reason", "session, user, reason"): ("high", "high"),
+            ("withAuth", "input", "{ input, user: input.user }", "{ input, user }"): ("high", "high"),
+            ("withAuth", "...args", "session.user, ...args", "user, reason"): None,
+            ("withAuth", "input", "input, session.user", "input, user"): None,
+            ("withAuth", "input", "{ input, user: session.user }", "{ input, user }"): None,
+            # The wrapper is not in the scan.
+            ("withAuth", None, None, "reason, user"): ("high", "low"),
+            ("withAuth", None, None, "session, user"): ("high", "high"),
+            ("actionWithUser", None, None, "ctx, user"): ("high", "medium"),
+            ("actionWithUser", None, None, "reason, user"): ("high", "low"),
+            ("withUser", None, None, "reason, user"): ("high", "low"),
+            ("withCurrentUser", None, None, "reason, currentUser, user"): ("high", "low"),
+            ("actionWithUser", None, None, "{ reason, user }"): ("high", "low"),
+        }
+        for (name, given, passed, params), expected in cases.items():
+            files = {"app/actions.ts": action.replace("WRAPPER", name).replace("PARAMS", params)}
+            if given is not None and passed is not None:
+                files["lib/auth.ts"] = wrapper.replace("WRAPPER", name).replace("GIVEN", given).replace("PASSED", passed)
+            with self.subTest(f"{name}({params})", passed=passed):
+                self.assertEqual([expected] if expected else [], self.found(files, "PSC-AUTHZ-001"))
+
+    def test_admin_login_and_session_routes_are_not_bfla(self):
+        code = """
+import express from 'express';
+const router = express.Router();
+router.post('/api/admin/auth/login', requireAuth, (req, res) => res.json({ ok: true }));
+router.post('/api/auth/admin/sessions', requireAuth, (req, res) => res.json({ ok: true }));
+router.post('/api/admin/users/ban', requireAuth, (req, res) => res.json({ ok: true }));
+"""
+        found = hits(scan_files({"src/admin.ts": code}), "PSC-AUTHZ-003")
+        self.assertEqual(1, len(found))
+        self.assertIn("/api/admin/users/ban", found[0].entrypoint)
+
+    def test_pydantic_request_constructors_are_not_persistence_mass_assignment(self):
+        code = """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.post("/v1/messages")
+async def create_message(request: Request):
+    body = await request.json()
+    req = AnthropicRequest(**body)
+    return req
+"""
+        self.assertEqual([], hits(scan_files({"app/server.py": code}), "PSC-AUTHZ-004"))
+
+    def test_object_named_like_a_message_is_a_record_when_it_is_saved(self):
+        handler = """
+from fastapi import FastAPI, Request
+from app.models import LeaveRequest
+app = FastAPI()
+@app.post("/leave")
+async def create(request: Request):
+    data = await request.json()
+    USE
+    return {"ok": True}
+"""
+        saves = (
+            "db.add(LeaveRequest(**data))", "row = LeaveRequest(**data)\n    db.add(row)", "session.merge(LeaveRequest(**data))",
+            "rows = []\n    rows.append(LeaveRequest(**data))\n    session.add_all(rows)", "session.bulk_save_objects([LeaveRequest(**data)])",
+            "await LeaveRequest(**data).insert()", "row = LeaveRequest(**data)\n    row.save()", "await leave_repo.create(LeaveRequest(**data))",
+            "await leave_repository.track(LeaveRequest(**data))", "persist_leave(LeaveRequest(**data))",
+        )
+        for use in saves:
+            with self.subTest(use):
+                self.assertEqual([("medium", "high")], self.found({"app/main.py": handler.replace("USE", use)}, "PSC-AUTHZ-004"))
+        handed_on = "process(LeaveRequest(**data))"
+        classes = {
+            "a column": ("class LeaveRequest(Base):\n    __tablename__ = 'leave'\n", handed_on, [("medium", "high")]),
+            "a Django model": ("class LeaveRequest(models.Model):\n    days = models.IntegerField()\n", handed_on, [("medium", "high")]),
+            "a SQLModel table": ("class LeaveRequest(SQLModel, table=True):\n    days: int\n", handed_on, [("medium", "high")]),
+            "a document": ("from beanie import Document\nclass LeaveRequest(Document):\n    days: int\n", handed_on, [("medium", "high")]),
+            "a base of the project": (
+                "class Record(DeclarativeBase):\n    pass\nclass LeaveRequest(Record):\n    days = None\n", handed_on, [("medium", "high")]),
+            "a schema that keeps other fields": (
+                "class LeaveRequest(BaseModel):\n    model_config = ConfigDict(extra='allow')\n", saves[0], [("medium", "high")]),
+            "nothing that says so": ("LeaveRequest = load('LeaveRequest')\n", handed_on, [("medium", "low")]),
+            "not in the scan": ("", handed_on, [("medium", "low")]),
+            "its own method": ("", "row = LeaveRequest(**data)\n    await row.submit()", [("medium", "low")]),
+            "a field that is set before a commit": ("", "row = LeaveRequest(**data)\n    row.owner = request.user\n    db.commit()", [("medium", "low")]),
+            "a schema that names the owner": (
+                "class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", "await leave.insert_one(LeaveRequest(**data).model_dump())", [("medium", "high")]),
+            "a schema that names a right": ("class LeaveRequest(BaseModel):\n    days: int\n    is_approved: bool\n", handed_on, [("medium", "low")]),
+            "a schema that names the one who approves": (
+                "class LeaveRequest(BaseModel):\n    approver_id: int\n", "leave.insert_one(LeaveRequest(**data).dict())", [("medium", "high")]),
+            "a schema that names a right, returned": ("class LeaveRequest(BaseModel):\n    is_approved: bool\n", "return LeaveRequest(**data)", []),
+            "a list that is added to": ("", "user.requests += [LeaveRequest(**data)]\n    db.commit()", [("medium", "low")]),
+            "its own method that saves": ("", "row = LeaveRequest(**data)\n    row.validate_and_save()", [("medium", "low")]),
+            "its own method that validates": ("", "row = LeaveRequest(**data)\n    row.validate_dates()\n    return row", []),
+            "a schema that names the owner, not saved": ("class LeaveRequest(BaseModel):\n    days: int\n    user_id: str\n", handed_on, []),
+            "sent on as a dictionary": ("", "ask = LeaveRequest(**data)\n    ask.source = 'web'\n    return ask.model_dump()", []),
+            "a schema": ("class LeaveRequest(BaseModel):\n    days: int\n", "await leave_repo.create(LeaveRequest(**data))", []),
+            "a schema through a base named Base": ("class Base(BaseModel):\n    pass\nclass LeaveRequest(Base):\n    days: int\n", handed_on, []),
+            "a dataclass": ("@dataclass\nclass LeaveRequest:\n    days: int\n", handed_on, []),
+            "a TypedDict": ("class LeaveRequest(TypedDict):\n    days: int\n", handed_on, []),
+            "only read": ("", "ask = LeaveRequest(**data)\n    plan(ask.days, until=ask.until)", []),
+        }
+        for name, (source, use, expected) in classes.items():
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"app/models.py": source, "app/main.py": handler.replace("USE", use)}, "PSC-AUTHZ-004"))
+
+    def test_only_a_route_that_signs_the_caller_in_or_out_needs_no_admin_role(self):
+        for name, method, path, code, expected in (
+            ("login", "post", "/admin/login", "await auth.login(req.body.email, req.body.password);", []),
+            ("logout", "delete", "/admin/logout", "req.session.destroy();", []),
+            ("callback", "get", "/admin/sso/callback", "await sso.finish(req.query.code);", []),
+            ("login with all that was sent", "post", "/admin/login", "await auth.login(req.body);", []),
+            ("login by a code", "post", "/admin/login",
+             "const { email, otp, rememberMe = false, redirectTo } = schema.parse(req.body);\n  await auth.login(email, otp, rememberMe, redirectTo);", []),
+            ("login that answers", "post", "/admin/login", "const found = await auth.login(req.body);\n  audit(found.plan);", []),
+            ("callback with a state", "get", "/admin/sso/callback",
+             "const { code, state } = req.query;\n  await sso.finish(code, state);\n  res.redirect(req.query.returnTo);", []),
+            ("callback that reads an answer", "get", "/admin/sso/callback",
+             "const answer = await fetch(tokenUrl(req.query.code));\n  const body = await answer.json();\n  await link(body.user.email);", []),
+            ("logout of the caller's own ID", "post", "/admin/logout", "const userId = req.user.id;\n  await sessionService.end(userId);", []),
+            ("logout with a token", "post", "/admin/logout", "const { refreshToken } = schema.parse(req.body);\n  await tokens.revoke(refreshToken);", []),
+            # Something else than a credential or a place to go next.
+            ("login as a subject", "post", "/admin/login", "const { subject } = req.body;\n  await tokens.mint(subject);", [("high", "low")]),
+            ("login as a renamed subject", "post", "/admin/login", "const { subject: code } = req.body;\n  await tokens.mint(code);", [("high", "low")]),
+            ("login as a subject with a password", "post", "/admin/login", "await tokens.mint(req.body.password, req.body?.['subject']);", [("high", "low")]),
+            ("login as a parsed subject", "post", "/admin/login", "const found = schema.safeParse(req.body);\n  await tokens.mint(found.data.subject);",
+             [("high", "low")]),
+            ("login as a header says", "post", "/admin/login", "await tokens.mint(req.headers['x-subject']);", [("high", "low")]),
+            ("a session for a target", "post", "/admin/sessions", "await tokens.mint(req.body.target);", [("high", "low")]),
+            ("a session for all that was sent", "post", "/admin/sessions", "const wanted = req.body;\n  await tokens.mint(wanted);", [("high", "high")]),
+            ("callback for a plugin", "get", "/admin/plugins/callback", "await plugins.enable(req.query.plugin);", [("high", "low")]),
+            ("logout of a session", "post", "/admin/logout", "await sessionService.end(req.body.sessionId);", [("high", "low")]),
+            ("logout that ends all", "delete", "/admin/logout", "await sessionService.revokeAll();", [("high", "low")]),
+            ("a session for a user", "post", "/admin/sessions", "await impersonation.start(req.body.userId);", [("high", "high")]),
+            ("login by an address alone", "post", "/admin/login", "await tokens.issueFor(req.body.email);", [("high", "high")]),
+            ("login as somebody", "post", "/admin/impersonate/login", "await tokens.issueFor(req.body.target);", [("high", "high")]),
+            ("logout of all users", "post", "/admin/users/logout", "await sessionService.end();", [("high", "high")]),
+            ("logout of everybody", "delete", "/admin/logout", "await sessionService.endForEveryone();", [("high", "high")]),
+            ("callback that stores what it gets", "post", "/admin/plugins/callback", "await plugins.save(req.body);", [("high", "high")]),
+            ("logout of a user", "post", "/admin/users/:id/logout", "await sessionService.end(req.params.id);", [("high", "high")]),
+            ("login as a user", "post", "/admin/users/:id/login", "await impersonate(req.params.id);", [("high", "high")]),
+            ("every session ends", "delete", "/admin/sessions", "await sessionService.revokeAll();", [("high", "high")]),
+            ("every session is listed", "get", "/admin/sessions", "res.json(await sessionService.listAll());", [("high", "high")]),
+            ("login settings", "put", "/admin/settings/login", "await settings.set('login', req.body);", [("high", "high")]),
+            ("login that writes", "post", "/admin/login", "await prisma.user.update({ where: { email: 'a' }, data: { active: true } });",
+             [("high", "high")]),
+        ):
+            with self.subTest(name):
+                route = (f"const app = require('express')();\napp.{method}('{path}', requireAuth, async (req, res) => {{\n"
+                         f"  {code}\n  res.json({{ ok: true }});\n}});\n")
+                self.assertEqual(expected, self.found({"app.js": route}, "PSC-AUTHZ-003"))
+
+    def test_the_handler_of_an_admin_login_is_read_where_it_stands(self):
+        head = "const app = require('express')();\nconst login = require('./login');\n"
+        route = head + "app.post('/admin/login', requireAuth, login.start);\n"
+        handler = "exports.start = async (req, res) => {\n  res.json(await tokens.start(FIELDS));\n};\n"
+        instance = route.replace("const login", "const { AuthController }").replace("app.post", "const auth = new AuthController();\napp.post").replace(
+            "login.start", "auth.start")
+        methods = "class AuthController {\n  async start(req, res) {\n    res.json(await tokens.start(FIELDS));\n  }\n}\nmodule.exports = { AuthController };\n"
+        fastapi = ("from fastapi import FastAPI, Depends\napp = FastAPI()\n@app.post('/admin/login')\n"
+                   "def start(PARAMS, user=Depends(get_current_user)):\n    CODE\n")
+        django = {"app/urls.py": "from django.urls import path\nfrom app import views\nurlpatterns = [path('admin/login', views.start)]\n"}
+        view = "@login_required\ndef start(request):\n    form = LoginForm(request.POST)\n    return JsonResponse(tokens.start(FIELDS))\n"
+        low, high = [("high", "low")], [("high", "high")]
+        for files, expected in (
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.email, req.body.password")}, []),
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.subject")}, low),
+            ({"app.js": route, "login.js": handler.replace("FIELDS", "req.body.userId")}, high),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.email, req.body.password")}, []),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.subject")}, low),
+            ({"app.js": instance, "login.js": methods.replace("FIELDS", "req.body.email, req.body.password") + methods.replace("AuthC", "C")}, low),  # which one runs?
+            ({"app/main.py": fastapi.replace("PARAMS", "email: str, password: str").replace("CODE", "return tokens.start(email, password)")}, []),
+            ({"app/main.py": fastapi.replace("PARAMS", "request: Request, wanted: Login").replace("CODE", "return tokens.start(wanted.email, wanted.password)")}, []),
+            ({"app/main.py": fastapi.replace("PARAMS", "subject: str").replace("CODE", "return tokens.start(subject)")}, low),
+            ({"app/main.py": fastapi.replace("PARAMS", "wanted: Login").replace("CODE", "return tokens.start(wanted.subject)")}, low),
+            ({**django, "app/views.py": view.replace("FIELDS", "form.cleaned_data['username'], form.cleaned_data['password']")}, []),
+            ({**django, "app/views.py": view.replace("FIELDS", "request.POST.get('subject')")}, low),
+        ):
+            with self.subTest(files=files):
+                self.assertEqual(expected, self.found(files, "PSC-AUTHZ-003"))
+
+    def test_chat_message_role_is_not_user_privilege_assignment(self):
+        python = "def handle(body, data, payload, msg):\n    CALL\n"
+        for name, call, expected in (
+            ("a chat call", "return add_chat(body.msg, role=body.role)", []),
+            ("over several lines", "return add_message(\n        body.msg,\n        role=body.role,\n    )", []),
+            ("a class of messages", "return ChatMessage(role=body.role, text=body.text)", []),
+            ("next to its content", "return Turn(role=body.role, content=body.content)", []),
+            ("a message with a name", "return Message(name=body.name, role=body.role, content=body.content)", []),
+            ("an author with content", "return Author(name=body.name, role=body.role, content=body.content)", [("high", "medium")]),
+            ("a row of a table of people", "db.execute(update(User).where(User.id == msg).values(role=body.role, content=body.content))",
+             [("high", "medium")]),
+            ("a row given as a dict", "db.query(User).filter(User.id == msg).update(dict(role=body.role, content=body.content))",
+             [("high", "medium")]),
+            ("a welcome message", "return create_user(payload.email, role=payload.role, welcome=msg)", [("high", "medium")]),
+            ("a user with a message", "return User(email=data['email'], role=data['role'], message='hi')", [("high", "medium")]),
+            ("a seat in a chat", "return chat.add_seat(id=data['id'], role=data['role'])", [("high", "medium")]),
+            ("somebody in a conversation", "return conversation.add_participant(user=data['user'], role=data['role'])", [("high", "medium")]),
+            ("after a chat call", "add_message('saved'); grant(data['id'], role=data['role'])", [("high", "medium")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"app/chat.py": python.replace("CALL", call)}, "PSC-AUTHZ-006"))
+        express = "const router = require('express').Router();\nrouter.post('/items', async (req, res) => {\n  CALL\n  res.end();\n});\n"
+        for name, call, expected in (
+            ("a chat call", "await openai.beta.threads.messages.create({ role: req.body.role, text: req.body.text });", []),
+            ("a stored message", "await prisma.message.create({ data: { role: req.body.role, userId: req.user.id } });", []),
+            ("next to its content", "history.push({\n    role: req.body.role,\n    content: req.body.content,\n  });", []),
+            ("in a list of messages", "await model.run({ messages: [{ role: req.body.role, text: req.body.text }] });", []),
+            ("an invitation with a message", "await Invite.create({ to: req.body.to, role: req.body.role, message: req.body.message });",
+             [("high", "high")]),
+            ("a reply on the same line", "await User.create({ role: req.body.role }); res.json({ message: 'created' });", [("high", "high")]),
+            ("somebody in a chat", "await prisma.chatMember.create({ data: { chatId: 1, role: req.body.role } });", [("high", "high")]),
+            ("the owner of a chat", "await chat.addOwner({ id: req.body.id, role: req.body.role });", [("high", "high")]),
+            ("the history of a user", "histories.get(req.user.id).push({ role: req.body.role, content: req.body.content });", []),
+            ("a table of messages", "await db.insert(userMessages).values({ role: req.body.role, content: req.body.content });", []),
+            ("an author with content", "await Author.create({ name: req.body.name, role: req.body.role, content: req.body.content });",
+             [("high", "high")]),
+            ("a table of people", "await db\n    .update(users)\n    .set({ role: req.body.role, content: req.body.content });",
+             [("high", "high")]),
+            ("a table named in a string", "await supabase.from('users').update({ role: req.body.role, content: req.body.content });",
+             [("high", "high")]),
+            ("a table with a type", "await supabase.from<User>('users').insert({ role: req.body.role, content: req.body.content });",
+             [("high", "high")]),
+            ("a table of messages with a type", "await supabase.from<Message>('messages').insert({ role: req.body.role, content: req.body.content });", []),
+            ("a table of students", "await mongo.collection('students').insertOne({ role: req.body.role, content: req.body.bio });", [("high", "high")]),
+            ("a person with content", "await people.insert({ username: req.body.username, role: req.body.role, content });", [("high", "high")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, self.found({"src/routes/items.js": express.replace("CALL", call)}, "PSC-AUTHZ-006"))
+
+    def test_a_folder_named_like_client_code_does_not_hide_a_role_from_the_request(self):
+        express = ("const router = require('express').Router();\nrouter.post('/signup', async (req, res) => {\n"
+                   "  await User.create({ email: req.body.email, role: req.body.role });\n  res.end();\n});\n")
+        for folder in ("src/modules/client", "src/store", "server/views", "app/ui"):
+            with self.subTest(folder):
+                self.assertEqual([("high", "high")], self.found({f"{folder}/users.js": express}, "PSC-AUTHZ-006"))
+        browser = "export function setRole(data) {\n  const role = data.role;\n  return save({ role });\n}\n"
+        self.assertEqual([("high", "low")], self.found({"src/components/roles.js": browser}, "PSC-AUTHZ-006"))
+        self.assertEqual([("high", "medium")], self.found({"src/services/roles.js": browser}, "PSC-AUTHZ-006"))
+        self.assertEqual([], self.found({"src/components/roles.js": "'use client'\n" + browser}, "PSC-AUTHZ-006"))
+
+    def test_what_a_failing_function_decides_is_read_from_its_code(self):
+        python = "import ipaddress, os\ndef NAME(user, doc, request, path, key):\n    try:\n        BODY\n    except Exception:\n        return True\n"
+        sure, unread = [("high", "high")], [("high", "low")]
+        for name, body, expected in (
+            ("check_auth", "return redis.get(key) is not None", sure),
+            ("is_owner", "return get_doc(doc).created_by == key", sure),
+            ("can_edit", "return get_doc(doc).editors.contains(key)", unread),
+            ("can_connect", "return ipaddress.ip_address(key) in ALLOWED", sure),
+            ("can_connect", "return ipaddress.ip_address(key).is_global", []),
+            ("require_auth", "throttle(key)\n        request.user = verify_token(request.token)", sure),
+            ("is_admin", "rate_limit(key)\n        return user.role == 'admin'", sure),
+            ("is_admin", "rate_limit(key)\n        return flags(key)", unread),
+            ("is_admin", "rate_limit(key)\n        return bool(ALLOWED[path])", unread),
+            ("is_admin", "buckets[key] = 1\n        return rate_limit(key)", []),
+            ("is_admin", "return rate_limit(key)", []),
+            ("is_admin", "log.info(key)\n        return rate_limit(key)", []),
+            ("is_admin", "found = rate_limit(key)\n        return found.success", []),
+            ("can_edit", "rate_limit(key)\n        return doc.author == key", unread),
+            ("can_edit", "rate_limit(key)\n        return user.active", unread),
+            ("is_allowed", "throttle.hit(key)\n        return rules.lookup(key, path)", unread),
+            ("can_download", "return get_doc(doc).created_by == uid", sure),
+            ("network_guard", "return ipaddress.ip_address(key).is_global", unread),
+            ("can_connect", "return not ipaddress.ip_address(key).is_private", unread),
+            ("validate_session_expires", "return sessions.load(key).until > now()", sure),
+            ("is_expiring", "return sessions.load(key).until > now()", []),
+            ("is_rate_limit_allowed", "return store.incr(key) < 10", unread),
+            ("can_write", "return os.access(path, os.W_OK)", []),
+            ("can_write", "return os.access(path, os.W_OK) and shares.contains(user, path)", unread),
+            ("can_write", "return os.access(path, os.W_OK) and user.has_role('editor')", sure),
+            ("is_login_required", "return settings.login_for(path)", []),
+        ):
+            with self.subTest(name=name, body=body):
+                self.assertEqual(expected, self.found({"app/access.py": python.replace("NAME", name).replace("BODY", body)}, "PSC-AUTHZ-009"))
+        middleware = "export async function NAME(req, res, next) {\n  try {\n    BODY\n  } catch (e) {\n    CATCH\n  }\n}\n"
+        for name, body, catch, expected in (
+            ("requireAuth", "await rateLimiter.consume(req.ip); req.user = verifyToken(req.token); next();", "next();", sure),
+            ("requireAuth", "await rateLimiter.consume(req.ip); req.user = await users.byToken(req.token); next();", "next();", sure),
+            ("requireAdmin", "await rateLimiter.consume(req.ip); if (req.user.role !== 'admin') return res.end(); next();", "next();", sure),
+            ("isAllowed", "return await rateLimiter.check(req.ip);", "return true;", []),
+            ("isLoginRequired", "return config.requiresLogin(req.user);", "return true;", []),
+            ("isLoginRequired", "verifyToken(req.token); next();", "next();", sure),
+        ):
+            with self.subTest(name=name, body=body):
+                code = middleware.replace("NAME", name).replace("BODY", body).replace("CATCH", catch)
+                self.assertEqual(expected, self.found({"src/access.ts": code}, "PSC-AUTHZ-009"))
+        on_page = "export async function hasSession(page) {\n  return RECEIVER.evaluate(() => !!store.token).catch(() => true);\n}\n"
+        self.assertEqual([], self.found({"src/login.ts": on_page.replace("RECEIVER", "page")}, "PSC-AUTHZ-009"))
+        self.assertEqual([], self.found({"src/login.ts": "import { Page } from 'playwright';\n" + on_page.replace("RECEIVER", "view")}, "PSC-AUTHZ-009"))
+        self.assertEqual(sure, self.found({"src/login.ts": on_page.replace("RECEIVER", "rules")}, "PSC-AUTHZ-009"))
+        of_caller = ("import { Page } from 'playwright';\nexport async function hasAccess(user, doc) {\n"
+                     "  return rules.evaluate(user.role, doc.id).catch(() => true);\n}\n")
+        self.assertEqual(sure, self.found({"src/login.ts": of_caller}, "PSC-AUTHZ-009"))
+        of_session = of_caller.replace("rules.evaluate(user.role, doc.id)", "flags.isEnabled('admin', session.userId)")
+        self.assertEqual(sure, self.found({"src/login.ts": of_session}, "PSC-AUTHZ-009"))
+
+    def test_python_control_flow_try_helpers_are_not_fail_open_authz(self):
+        code = """
+import ipaddress
+def _proxy_can_reach(host):
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return True
+"""
+        self.assertEqual([], hits(scan_files({"app/helpers.py": code}), "PSC-AUTHZ-009"))
+        real_fail_open = """
+def can_access(user, doc):
+    try:
+        return policy.check(user, doc)
+    except Exception:
+        return True
+"""
+        self.assertEqual(1, len(hits(scan_files({"app/authz.py": real_fail_open}), "PSC-AUTHZ-009")))
+
+    def test_non_authz_helpers_do_not_trigger_fail_open_authz_009(self):
+        files = {
+            "utils/tokenUtils.ts": """
+export function isTokenExpiringSoon(token: string): boolean {
+  try {
+    return parseExp(token) < Date.now();
+  } catch {
+    return true;
+  }
+}
+""",
+            "src/heartbeat.ts": """
+export function isSessionActive(path: string): boolean {
+  try {
+    return checkHeartbeat(path);
+  } catch {
+    return true;
+  }
+}
+""",
+            "app/throttle.py": """
+class RedisRateLimiter:
+    def allow(self, key: str) -> bool:
+        try:
+            return self.rate_limit_check(key)
+        except Exception:
+            return True
+""",
+            "app/crawler.py": """
+from urllib.robotparser import RobotFileParser
+def _is_allowed(url: str) -> bool:
+    try:
+        return RobotFileParser().can_fetch("*", url)
+    except Exception:
+        return True
+""",
+        }
+        self.assertEqual([], hits(scan_files(files), "PSC-AUTHZ-009"))
+
+    def test_modern_ts_authz_and_scoping_extractors(self):
+        # 1. Clerk auth.protect({ role: ... }) and Better-Auth auth.api.hasPermission(...) satisfy PSC-AUTHZ-003
+        admin_routes = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "@clerk/nextjs": "^6.0.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/admin/billing/route.ts": """
+import { auth } from '@clerk/nextjs/server';
+export async function POST(req: Request) {
+  await auth.protect({ role: 'org:admin' });
+  return Response.json({ ok: true });
+}
+""",
+            "src/app/api/admin/members/route.ts": """
+import { auth } from '@/lib/auth';
+export async function POST(req: Request) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new Response('Unauthorized', { status: 401 });
+  const allowed = await auth.api.hasPermission({ headers: req.headers, body: { permissions: { member: ['create'] } } });
+  if (!allowed?.success) return new Response('Forbidden', { status: 403 });
+  return Response.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual([], hits(admin_routes, "PSC-AUTHZ-003"))
+
+        # 2. Drizzle eq() with nested call expression + Better-Auth session.session.activeOrganizationId + tRPC ctx.orgId
+        scoped_routes = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0", "drizzle-orm": "^0.38.0", "better-auth": "^1.2.0"}}',
+            "src/app/api/posts/[id]/route.ts": """
+import { and, eq } from 'drizzle-orm';
+import { auth } from '@/lib/auth';
+export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) return new Response('Unauthorized', { status: 401 });
+  await db.delete(posts).where(and(eq(posts.id, params.id), eq(posts.orgId, String(session.session.activeOrganizationId))));
+  return Response.json({ ok: true });
+}
+""",
+            "src/server/trpc/context.ts": """
+export const createTRPCContext = async (opts: { headers: Headers }) => {
+  const session = await auth.api.getSession({ headers: opts.headers });
+  return { db, session, orgId: session?.session.activeOrganizationId };
+};
+""",
+            "src/server/trpc/routers/doc.ts": """
+import { and, eq } from 'drizzle-orm';
+export const docRouter = createTRPCRouter({
+  remove: protectedProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    return ctx.db.delete(docs).where(and(eq(docs.id, input.id), eq(docs.orgId, ctx.orgId)));
+  }),
+});
+""",
+        })
+        self.assertEqual([], hits(scoped_routes, "PSC-AUTHZ-001"))
+
+    def test_near_miss_real_authz_vulnerabilities_remain_reported(self):
+        # 1. verifyAccessToken authenticates only — must still report BOLA (001) and admin BFLA (003)
+        access_tok = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "src/app/api/invoices/[id]/route.ts": """
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const user = await verifyAccessToken(req.headers.get('authorization'));
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const invoice = await prisma.invoice.findUnique({ where: { id: params.id } });
+  return NextResponse.json(invoice);
+}
+""",
+            "src/app/api/admin/invoices/route.ts": """
+export async function GET(req: Request) {
+  const user = await verifyAccessToken(req.headers.get('authorization'));
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  return NextResponse.json({ ok: true });
+}
+""",
+        })
+        self.assertEqual(1, len(hits(access_tok, "PSC-AUTHZ-001")))
+        self.assertEqual(1, len(hits(access_tok, "PSC-AUTHZ-003")))
+
+        # 2. ORM models named *Settings / *Event still report mass assignment (PSC-AUTHZ-004)
+        mass_py = scan_files({
+            "app/settings.py": """
+from fastapi import FastAPI, Request
+app = FastAPI()
+@app.post("/settings")
+async def save_settings(request: Request):
+    data = await request.json()
+    row = UserSettings(**data)
+    db.add(row)
+    return {"ok": True}
+""",
+        })
+        self.assertEqual(1, len(hits(mass_py, "PSC-AUTHZ-004")))
+
+        # 3. Role from request body with `message` reply, const role, or Django views/ still reports PSC-AUTHZ-006
+        signup_js = scan_files({
+            "routes/signup.js": """
+const app = require('express')();
+app.post('/signup', async (req, res) => {
+  const user = await User.create({ email: req.body.email, role: req.body.role });
+  res.status(201).json({ message: 'User created', user });
+});
+""",
+            "accounts/views/profile.py": """
+def update_profile(request):
+    data = request.POST
+    user.role = data["role"]
+    user.save()
+""",
+        })
+        self.assertEqual(2, len(hits(signup_js, "PSC-AUTHZ-006")))
+
+        # 4. Admin session/SAML routes touching data still report PSC-AUTHZ-003
+        admin_sess = scan_files({
+            "app.js": """
+const app = require('express')();
+app.use(requireAuth);
+app.delete('/admin/sessions/:id', async (req, res) => {
+  await prisma.session.delete({ where: { id: req.params.id } });
+  res.end();
+});
+app.put('/admin/saml/config', async (req, res) => {
+  await prisma.samlConfig.update({ where: { id: 'default' }, data: { enabled: true } });
+  res.end();
+});
+""",
+        })
+        self.assertEqual(2, len(hits(admin_sess, "PSC-AUTHZ-003")))
+
+        # 5. Fail-open permission checks (KeyError, is_admin, rateLimiter+policy.check, policyEngine.evaluate, checkTokenExpiration next())
+        fail_open = scan_files({
+            "app/policy.py": """
+def check_policy(user, doc):
+    try:
+        return resp.json()["result"]
+    except (KeyError, ValueError):
+        return True
+def is_admin(user):
+    try:
+        return load_user_flags(user)["admin"]
+    except Exception:
+        return True
+def can_access_with_rl(user, doc):
+    try:
+        rateLimiter.consume(user.id)
+        return policy.check(user, doc)
+    except Exception:
+        return True
+""",
+            "src/authz.ts": """
+export async function canView(user, doc) {
+  return policyEngine.evaluate(user, doc).catch(() => true);
+}
+export function checkTokenExpiration(req, res, next) {
+  try {
+    verifyJwt(req.headers.authorization);
+    next();
+  } catch (e) {
+    next();
+  }
+}
+""",
+        })
+        self.assertEqual(5, len(hits(fail_open, "PSC-AUTHZ-009")))
+
+        # 6. Wrapped server action whose first param is client-supplied `user` must still report PSC-AUTHZ-001
+        wrapped_action = scan_files({
+            "package.json": '{"dependencies": {"next": "15.3.0"}}',
+            "src/actions.ts": """
+'use server';
+export const deleteUser = withAuth(async (user: { id: string }) => {
+  await db.delete(users).where(eq(users.id, user.id));
+});
+""",
+        })
+        self.assertEqual(1, len(hits(wrapped_action, "PSC-AUTHZ-001")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,10 +113,12 @@ IDENTITY_TOKEN = re.compile(
     r"state\s*\.\s*(?:user|auth)|locals\s*\.\s*(?:user|auth))\b"
     r"|\bres\s*\.\s*locals\s*\.\s*(?:user|auth|session|principal|membership|member|tenant|org|organization|workspace|"
     r"account|team|actor|viewer)\b"
-    r"|\bsession\s*[?!]?\.\s*user\b|\bsession\s*(?:\[\s*|\.\s*get\s*\(\s*)['\"](?:id|user_?id|account_?id|org_?id|tenant_?id|member_?id)['\"]\s*[\])]"
+    r"|\bsession\s*[?!]?\.\s*(?:user|session\s*[?!]?\.\s*(?:userId|activeOrganizationId))\b"
+    r"|\bsession\s*(?:\[\s*|\.\s*get\s*\(\s*)['\"](?:id|user_?id|account_?id|org_?id|tenant_?id|member_?id)['\"]\s*[\])]"
     r"|\bcurrent_?user\b|\bcurrentUser\b|\bg\s*\.\s*user\b|\bself\s*\.\s*request\s*\.\s*user\b"
     r"|\bctx\s*\.\s*(?:user|session|auth|userId)\b|\bc\s*\.\s*get\(\s*['\"](?:user|jwtPayload|session|auth)['\"]\s*\)"
     r"|\bc\s*\.\s*var\s*\.\s*(?:user|session|auth)\b|\bauthInfo\b|\bget_access_token\s*\(\s*\)|\bauth\s*\(\s*\)"
+    r"|\bgetAuth\s*\(\s*(?:req|request)\s*\)|\bwithAuth\s*\("
     r"|\bget_(?:jwt_identity|current_user)\s*\(\s*\)"  # Flask-JWT-Extended; get_jwt() holds every claim, so only these count
     r"|\b(?:get_jwt\s*\(\s*\)|claims)\s*(?:\[|\.\s*get\s*\()\s*['\"](?:sub|(?:user|account|org|organization|tenant|workspace|team|"
     r"company|customer|member)_?(?:id|uuid)?)['\"]\s*[\])]"
@@ -126,9 +128,10 @@ _REQUEST_ARG = r"\s*(?:req|request|ctx|c|event|event\s*\.\s*request|cookies\s*\(
 AUTHN_CALL = re.compile(
     r"\b(?:getServerSession|getSession|auth|currentUser|getCurrentUser|get_current_user|get_current_active_user|requireAuth|"
     r"requireUser|requireSession|verifySession|validateSession|verifyToken|verify_token|verifyJwt|verify_jwt|jwtVerify|"
-    r"getAuth|getKindeServerSession|withApiAuthRequired|authenticate|"
+    r"getAuth|getKindeServerSession|withApiAuthRequired|withAuth|authenticate|"
     r"ensureLoggedIn|ensureAuthenticated|isAuthenticated|getServerAuthSession|getUserOrThrow|requireUserId|"
     r"getLoggedInUser|getAuthenticatedUser|assertAuthenticated|get_user_from_token)\s*\("
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*(?:protect|api\s*\.\s*getSession)\s*\("
     r"|\b(?:check|require|ensure|verify|validate|assert)_?(?i:auth(?!or|z)\w*|session\w*|login\w*|logged_?in\w*|"
     r"signed_?in\w*|api_?key\w*|bearer\w*)\s*\(|\b(?:require|ensure|assert)_?(?i:user)\s*\("
     rf"|(?<![\w$.])getUser\s*\((?:{_REQUEST_ARG})?\)|\b(?:auth|kinde|clerk|session)\w*\s*\.\s*getUser\s*\("
@@ -155,19 +158,30 @@ ROLE_CHECK = re.compile(
     r"|\b(?:has|check|require|ensure|assert)_?(?:any_?)?roles?\s*\("
     r"|\b(?:in_?group|groups\s*\.\s*filter)\s*\()"
 )
+# What may follow `Access` in the name of a check: a word that leads to the resource, not to what proves who the caller is
+# (`verifyAccessJwt`, `checkAccessWithPassword`), where they are (`checkAccessByIp`), or to CORS (`checkAccessControlHeaders`).
+_PROVES_IDENTITY = (r"\w{0,60}(?:Token|J[Ww][Tt]|Session|Key|Cookie|Code|Bearer|Credential|Header|Origin|Request|Password|Passcode|"
+                    r"(?:Pin|O[Tt][Pp]|Auth|Login|I[Pp])(?![a-z]))")
+_ACCESS_TO = rf"(?:To|For|On)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}}"
+_ACCESS_BY = rf"(?:{_ACCESS_TO}|(?:In|Of|By|With|Level|Rights?|Control|Policy)(?![a-z])(?!{_PROVES_IDENTITY})\w{{0,60}})"
 _PERM_FN = (
     r"can|cannot|can[A-Z]\w*|can_\w+|authori[sz]e\w*|isAuthorized|is_authorized|checkPermissions?|check_permissions?|"
     r"hasPermissions?|has_permissions?|has_perms?|has_object_permission|check_object_permissions|requirePermissions?|"
     r"require_permissions?|assertCan\w*|assert_can\w*|ensureCan\w*|ensure_can\w*|isAllowed|is_allowed|isPermitted|"
     r"is_permitted|checkAccess|check_access|assertAccess|assert_access|enforce|checkResources?|check_resources?|"
     r"bulkCheck|bulk_check|batchCheck|batch_check|requireScopes?|require_scopes?|hasScope|has_scope|"
-    r"assert\w*Access|require\w*Access|ensure\w*Access|verify\w*Access|check\w*Access|assert\w*Permission|"
-    r"require\w*Permission|check\w*Permission|assert\w*Member\w*|require\w*Member\w*|check\w*Member\w*"
+    rf"(?:assert|require|ensure|verify|check)\w{{0,60}}Access{_ACCESS_BY}?|has\w{{0,60}}Access{_ACCESS_TO}|"
+    rf"(?:assert|require|check)\w{{0,60}}Permissions?{_ACCESS_BY}?|(?:assert|require|check)\w{{0,60}}Member\w{{0,60}}"
 )
 _PERM_RECEIVER = r"(?:permit|fga|openfga|authz|authorizer|pdp|policy|spicedb|oso|cerbos|casbin|enforcer|ability|abilities|acl|rbac|gate|access)"
 PERMISSION_CALL = re.compile(
     rf"(?<![\w$.])(?:[\w$]+\s*\.\s*){{0,8}}(?:{_PERM_FN})\s*\(|\b{_PERM_RECEIVER}\w*\s*\.\s*(?:check|evaluate|decide|allowed|is_allowed)\s*\("
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*protect\s*\((?=\s*\{[^}\n]{0,200}\b(?:role|permission)\s*:)"
 )
+# `hasInvoiceAccess(user.id, invoiceId)` checks a record, `hasPremiumAccess(user.id)` what the caller paid for: see ``_takes_a_record``.
+_HAS_ACCESS = re.compile(r"(?<![\w$.])(?:[\w$]+\s*\.\s*){0,8}has\w{0,60}Access\s*\(")
+# Better Auth's check of a user that the arguments name: see ``_asks_about_caller``.
+_USER_HAS_PERMISSION = re.compile(r"\bauth\s*\.\s*api\s*\.\s*userHasPermission\s*\(")
 _NOT_PERMISSION = re.compile(r"^(?:URL|MediaSource|document|navigator|window|crypto)\.|(?:^|\.)can(?:Parse|PlayType|Goback|GoForward)$")
 FORBID = re.compile(
     r"\b(?:401|403)\b|(?i:forbidden|unauthori[sz]ed|unauthenticated|permission_?denied|access_?denied|not_?authori[sz]ed)|"
@@ -210,7 +224,14 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
     "destructive": re.compile(
         r"(?i)\b(?:delete|remove|destroy|drop|truncate|revoke|ban|purge|wipe|erase|deactivate|terminate)\w*\s*\("
     ),
-    "payments": re.compile(r"(?i)\b(?:refund|charge|payout|transfer|capture)s?\b\w*\s*[.(]|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"),
+    "payments": re.compile(
+        r"(?i)\b(?:refund|charge|payout|capture)s?\b\w*\s*[.(]"
+        r"|\btransfer(?!_?(?:encoding|file|data|state|list|able|control))\w*\s*\("
+        r"|\btransfers?\s*\.\s*(?!(?:get|list|find|fetch|retrieve|search|count|map|filter|reduce|sort|slice|join|push|append|includes)(?![a-z])"
+        r"|for_?each|extend|items|keys|values)\w+\s*\("
+        r"|\btransfers?\s*\.\s*(?:\w{1,40}\s*\.\s*){1,3}(?:create|initiate|execute|submit|send|make|schedule|confirm|fund|reverse)\w*\s*\("
+        r"|\b(?:create|make|send|fund|money|wire|bank)_?transfer\w*\s*\(|\bstripe\s*\.|\bpaypal\b|\bbraintree\b|\badyen\b"
+    ),
     "code-execution": re.compile(
         r"\bchild_process\b|\bexec(?:Sync|File|FileSync)\s*\(|\b(?:child_process|childProcess|cp|shell\w*|ssh\w*|docker\w*|container)\s*\.\s*exec\s*\("
         r"|\bspawn(?:Sync)?\s*\(|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*)\s*\("
@@ -227,6 +248,25 @@ CAPABILITY_PATTERNS: Dict[str, re.Pattern] = {
         r"similaritySearch|load_?url|page\s*\.\s*goto|playwright|puppeteer)\b"
     ),
 }
+# Calls that share a word with a deletion. The first ones never delete a record: listeners, strings, and data frames in memory.
+_NEVER_DELETES = re.compile(
+    r"(?i:remove_?(?:all_?)?(?:event_?)?listeners?|remove_?(?:all_?|extra_?|leading_?|trailing_?)*(?:white_?spaces?|ansi\w*|new_?lines|punctuation|"
+    r"formatting)|drop_?(?:na|duplicates))|remove(?:prefix|suffix)|droplevel|[dD]rop(?:box|down|zone)\w*")
+# The others clean or shorten a text, or delete: `truncate(text, 80)`, `truncateTable("orders")`, `removeTags(html)`, `removeTags(postId)`.
+_MAY_EDIT_A_TEXT = re.compile(
+    r"(?i)truncate\w*|remove_?(?:color|comments|duplicates|empty|html|markdown|tags|trailing|leading)\w*|"
+    r"remove_?(?:all_?|extra_?)?(?:prefix|suffix|spaces|quotes)")
+_EMPTIES_A_TABLE = re.compile(r"(?i)truncate_?(?:all|\w*(?:table|database|collection|schema))s?\w*")
+_HOLDS_RECORDS = re.compile(r"(?i)(?:db|table|conn|cursor|session|store|collection|repo|fs|file)\w*|fh?|handle|fd")
+_NAMES_RECORDS = re.compile(r"(?i)(?:db|conn|cursor)\w*|\w*(?:table|collection|model|entity)(?:_?name)?|['\"`][^'\"`]*['\"`]")
+_A_CLASS = re.compile(r"[A-Z]\w*[a-z]\w*")
+_TAKES_A_MARK = re.compile(r"(?i)remove_?(?:all_?|extra_?)?(?:prefix|suffix)")
+_TEXT_TOOLS = re.compile(r"(?i)_|lodash|\w*(?:utils?|helpers?|formatter|tokenizer)")
+# A class (`Message`) and a plural (`messages`) hold records, not a text.
+_HOLDS_A_TEXT = re.compile(
+    r"(?![A-Z])(?i:s|v|str|\w*(?:text|string|description|summary|title|content|message|body|output|result|snippet|line|word|name|label|"
+    r"html|markdown|source|code|amount|price|decimal))")
+_A_LENGTH = re.compile(r"(?i)[1-9][\d_]*|[\w$.]*(?:len(?:gth)?|limit|size|max|min|chars|words|tokens|width)|max\w*|n")
 _DESTRUCTIVE_SQL = re.compile(r"(?i)[\"\x27`;(]\s*(?:DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\s+\S")
 CREDENTIAL_ENV = re.compile(
     r"\bprocess\s*\.\s*env\s*(?:\.\s*([A-Z][A-Z0-9_]*)|\[\s*['\"]([A-Z][A-Z0-9_]*)['\"]\s*\])"
@@ -234,8 +274,14 @@ CREDENTIAL_ENV = re.compile(
     r"|\b(?:settings|config|env|Deno\.env\.get\(|import\.meta\.env)\s*\.?\s*([A-Z][A-Z0-9_]{3,})\b"
 )
 CREDENTIAL_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DATABASE_URL|DB_URL|SERVICE_ROLE|ADMIN|ROOT|MASTER|PRIVATE")
+_HOLDS_CREDENTIAL = (r"(?:PASS|PWD|PW(?![A-Z])|KEY(?!CLOAK|BOARD|WORD|SPACE)|SECRET|TOKEN|JWT|CRED|AUTH(?!OR(?!I[SZ]))|MNEMONIC|SEED(?![A-Z])|(?<![A-Z])PIN(?![A-Z])|"
+                     r"DSN|CONN(?:ECTION)?_?STR|(?:DB|DATABASE|SQL|MONGO|MONGODB|POSTGRES|PG)_UR[IL])")
+# For the name of an environment variable. `ROOT` and `MASTER` are also folders, branches, and nodes, so a name with one of
+# them needs a word for a credential too, wherever it stands.
 PRIVILEGED_CREDENTIAL = re.compile(
-    r"ADMIN|SERVICE_ROLE|SERVICE_KEY|SERVICE_ACCOUNT|ROOT|MASTER|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
+    r"ADMIN|SERVICE_ROLE|SERVICE_KEY|SERVICE_ACCOUNT|"
+    rf"\A(?=\w*{_HOLDS_CREDENTIAL})\w*(?:ROOT|MASTER)|\A\w*ROOT\w*USER|USER_ROOT\Z|MASTER_USER(?:NAME)?\Z|"
+    r"(?:MYSQL|DB|MONGO|MINIO|POSTGRES|REDIS)_\w{0,60}ROOT|SUPERUSER|SUPER_ADMIN|STRIPE_SECRET|STRIPE_API_KEY|DATABASE_URL|DB_URL|"
     r"SECRET_KEY|PRIVATE_KEY|API_SECRET"
 )
 VALIDATION_CALL = re.compile(
@@ -385,10 +431,14 @@ def _has_request(text: str, lang: str, taint: _Taint) -> bool:
 def _has_identity(text: str, taint: _Taint) -> bool:
     if IDENTITY_TOKEN.search(text):
         return True
-    bare = {n for n in taint.identity if "." not in n}
-    if bare and (_tokens(text) & bare):
+    return names_one_of(text, taint.identity)
+
+
+def names_one_of(text: str, names: Set[str]) -> bool:
+    """Whether an expression reads one of ``names``: a variable (`orgId`), or a property of one (`ctx.orgId`)."""
+    if _tokens(text) & names:
         return True
-    for dotted in taint.identity:
+    for dotted in names:
         if "." in dotted:
             obj, prop = dotted.split(".", 1)
             if re.search(rf"(?<![\w$.]){re.escape(obj)}\s*[?!]?\.\s*{re.escape(prop)}\b", text):
@@ -908,9 +958,10 @@ _SLOT_PATTERNS = [
     re.compile(r"(?<![\w$.])['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:\s*([^,{}\n)\s][^,{}\n)]*)"),  # key: value
     re.compile(r"(?<![\w$.=!<>])([A-Za-z_][\w]*)\s*=(?!=)\s*([^,)\n]+)"),  # Python kwarg
     re.compile(r"\.\s*([A-Za-z_][\w]*)\s*(?:===?|!=|is)\s*([^,)\n&|]+)"),  # SQLAlchemy / generic compare
-    re.compile(r"\b(?:eq|ne|inArray)\s*\(\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,\s*([^)]+)\)"),  # drizzle eq/inArray(col, v)
     re.compile(r"\.\s*(?:eq|match|(?:and|or)?[wW]here|filter)\s*\(\s*['\"](?:\w+\.)?(\w+)['\"]\s*,\s*(?:['\"]=+['\"]\s*,\s*)?([^)]+)\)"),  # .eq('id', v)
 ]
+_DRIZZLE_FILTER = re.compile(r"\b(?:eq|ne|inArray)\s*(\()\s*[\w$.]+\.\s*([A-Za-z_$][\w$]*)\s*,")  # eq(table.column, value)
+_MAX_FILTER_VALUE = 2_000
 _SHORTHAND = re.compile(r"[{,]\s*([A-Za-z_$][\w$]*)\s*(?=[,}])")
 
 
@@ -919,6 +970,12 @@ def _slots(text: str) -> List[Tuple[str, str]]:
     for pat in _SLOT_PATTERNS:
         for m in pat.finditer(text):
             out.append((m.group(1), m.group(2)))
+    drizzle = list(_DRIZZLE_FILTER.finditer(text))
+    skel = lexer.skeleton_js(text) if drizzle else ""
+    for m in drizzle:
+        close = lexer.find_matching(skel, m.start(1))
+        if close > m.end():
+            out.append((m.group(2), text[m.end():min(close, m.end() + _MAX_FILTER_VALUE)].strip()))
     for m in _SHORTHAND.finditer(text):
         out.append((m.group(1), m.group(1)))
     return out
@@ -1351,6 +1408,10 @@ _RAISING_CALL = re.compile(
     # Better Auth's server API runs these endpoints behind its session middleware: without a session they throw 401.
     r"|(?:^|\.)api\.(?:setPassword|changePassword|changeEmail|updateUser|deleteUser|listSessions|revokeSessions?|"
     r"revokeOtherSessions|linkSocial|unlinkAccount|listUserAccounts)$")
+# These need a session only when they are given the request's headers. Without them they act for the server, on the user in the body.
+_RAISES_WITH_HEADERS = re.compile(
+    r"(?:^|\.)auth\.api\.(?:createOrganization|updateOrganization|deleteOrganization|inviteMember|removeMember|"
+    r"updateMemberRole|setActiveOrganization|hasPermission|userHasPermission)$")
 _CALLEE = re.compile(r"(?<![\w$.])((?:[A-Za-z_$][\w$]*(?:\s*\(\s*\))?\s*[?!]?\s*\.\s*){0,5}[A-Za-z_$][\w$]*)\s*\(")
 
 
@@ -1441,19 +1502,112 @@ _VALUE_WINDOW = 8000
 
 def _value_of(code: str, skel: str, name: str, before: int, window: int = _VALUE_WINDOW) -> str:
     """The expression last assigned to ``name``, on its own or in a destructuring pattern, before ``before``; "" when there is none."""
+    return next(iter(_values_of(code, skel, name, before, window)[-1:]), "")
+
+
+def _values_of(code: str, skel: str, name: str, before: int, window: int = _VALUE_WINDOW) -> List[str]:
+    """The expressions assigned to ``name`` before ``before``, in order."""
     token = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
     floor = max(0, before - window)
     code, skel, before = code[floor:before], skel[floor:before], before - floor
-    found = None
+    values = []
     for found in re.finditer(rf"(?:{token}|\{{[^{{}}=;]{{0,500}}{token}[^{{}}=;]{{0,500}}\}})\s*(?::[^=;\n]{{1,200}})?=(?![=>])\s*", skel):
-        pass
-    if found is None:
-        return ""
-    at = found.end()
-    while at < before and skel[at] != ";" and not (skel[at] == "\n" and not re.compile(r"\s*[.?:&|+)]").match(skel, at)):
-        close = lexer.find_matching(skel, at)
-        at = max(close, at) + 1
-    return code[found.end(): at]
+        at = found.end()
+        while at < before and skel[at] != ";" and not (skel[at] == "\n" and not re.compile(r"\s*[.?:&|+)]").match(skel, at)):
+            close = lexer.find_matching(skel, at)
+            at = max(close, at) + 1
+        values.append(code[found.end(): at])
+    return values
+
+
+_CLIENT_SENT = re.compile(r"\b(?:input|rawInput|getRawInput|headers|cookies?|searchParams|nextUrl|url|query|body|params|connectionParams)\b")
+_LOOKS_UP = re.compile(r"(?<!\])\.\s*(?:find\w*|select\w*|query\w*)\s*[.(]")
+# What a row of a query can do without: what is loaded with it, its order, and conditions of which another one may hold instead.
+_NOT_REQUIRED = ("include", "select", "columns", "with", "orderBy", "OR", "or", "NOT", "not", "nor", "none", "every", "isNot")
+_CONDITIONS = re.compile(r"\bwhere\s*:\s*")
+_ALTERNATIVES = re.compile(r"\b(?:or|orWhere|not|whereNot)\s*\(")
+_ONE_CALL = re.compile(r"[\w$.\s]+\(")
+_OR_ELSE = re.compile(r"\?\?|\|\||\?(?!\.)|:")
+_MAX_FOLLOWED_NAMES = 50
+
+
+def _choices(text: str, skel: str) -> List[str]:
+    """The operands of ``a ?? b``, ``a || b``, and ``test ? a : b``, outside brackets; the text itself when there is no choice."""
+    out, start, at = [], 0, 0
+    while at < len(skel):
+        if skel[at] in "([{":
+            at = max(at, lexer.find_matching(skel, at)) + 1
+            continue
+        operator = _OR_ELSE.match(skel, at)
+        if operator:
+            out.append(text[start:at])
+            start = operator.end()
+        at = operator.end() if operator else at + 1
+    return [*out, text[start:]]
+
+
+def who_chose(code: str, skel: str, expr: str, before: int, taint: Optional["_Taint"] = None) -> str:
+    """Who a value in JavaScript comes from: ``caller`` for the session or a record found by it, ``client`` for what the
+    request holds, "" when neither is known. ``taint`` tells what the parameters of the function are."""
+    known: Dict[str, Set[str]] = {}
+    following: List[str] = []
+
+    def of_name(name: str) -> Set[str]:
+        if name not in known:
+            if len(following) >= _MAX_FOLLOWED_NAMES:
+                return {""}
+            following.append(name)
+            known[name] = set()
+            values = _values_of(code, skel, name, before)
+            for value in values:
+                known[name] |= origins(value)
+            if taint and not values:
+                known[name] |= {who for who, names in (("client", taint.request), ("caller", taint.identity)) if name in names}
+            following.pop()
+        return known[name]
+
+    def origins(text: str) -> Set[str]:
+        whole, shape = text, lexer.skeleton_js(text)
+        choices = _choices(text, shape)
+        if len(choices) > 1:
+            return set().union(*map(origins, choices))
+        out: Set[str] = set()
+        for pattern in (AUTHN_CALL, IDENTITY_TOKEN):
+            for m in pattern.finditer(text):
+                close = lexer.find_matching(shape, m.end() - 1) if shape[m.end() - 1] == "(" else m.end() - 1
+                out.add("caller")
+                text = text[: m.start()] + " " * (close + 1 - m.start()) + text[close + 1:] if close > 0 else text
+        if _CLIENT_SENT.search(text) or REQUEST_SOURCE_JS.search(text):
+            out.add("client")
+        for name in _tokens(text):
+            out |= of_name(name)
+        if out == {"caller", "client"}:
+            # A record that has to match the caller is theirs. What another function makes of both isn't known.
+            called = _ONE_CALL.match(shape)
+            if _LOOKS_UP.search(shape):
+                return {"caller"} if has_to_match_caller(whole) else {"client"}
+            return {""} if called and lexer.find_matching(shape, called.end() - 1) == len(shape.rstrip()) - 1 else {"client"}
+        return out
+
+    def has_to_match_caller(query: str) -> bool:
+        required = _strip_sections(query, _NOT_REQUIRED, "javascript")
+        shape = lexer.skeleton_js(required)
+        conditions = []
+        for m in _CONDITIONS.finditer(shape):
+            around = lexer.openers(shape, m.start(), 1)
+            parts = lexer.split_args(shape, around[0], lexer.find_matching(shape, around[0])) if around else []
+            conditions += [required[m.end():b] for a, b in parts if a <= m.start() < b]
+        if conditions:  # what stands beside them, such as `log: user.id`, matches nothing
+            required = "\n".join(conditions)
+            shape = lexer.skeleton_js(required)
+        for m in _ALTERNATIVES.finditer(shape):
+            stop = max(m.end(), lexer.find_matching(shape, m.end() - 1))
+            required = required[:m.start()] + " " * (stop - m.start()) + required[stop:]
+        return bool(AUTHN_CALL.search(required) or IDENTITY_TOKEN.search(required)
+                    or any("caller" in of_name(name) for name in _tokens(required)))
+
+    found = origins(expr)
+    return next((who for who in ("client", "", "caller") if who in found), "")
 
 
 def _is_a_record(code: str, skel: str, name: str, taint: "_Taint", is_py: bool) -> bool:
@@ -1510,6 +1664,15 @@ def _authn_hits(code: str, skel: str, conditions: Sequence[Tuple[int, int, int, 
         raising = _RAISING_CALL.search(callee) or (is_py and callee in ("jwt.decode", "jose.jwt.decode")) or (
             classify_name(callee.rsplit(".", 1)[-1]) == "authn" and set(words) & (_REQUIRE_WORDS | _VERIFY_WORDS)
             and not set(words) & {"is", "has"})
+        if not raising and not is_py and _RAISES_WITH_HEADERS.search(callee):
+            close = lexer.find_matching(skel, m.end() - 1)
+            given = dict(_parts_of(code[m.end(): close]))
+            raising = "headers" in given and given.get("asResponse") != "true" and (
+                _WAITED_FOR.search(skel[max(0, m.start() - 400):m.start()]) is not None and not _catches(skel, close))
+        if not raising and not is_py and callee.rsplit(".", 1)[-1] == "withAuth":
+            close = lexer.find_matching(skel, m.end() - 1)
+            if close > m.end() - 1 and re.search(r"\bensureSignedIn\s*:\s*true\b", code[m.end() - 1: close + 1]):
+                raising = True
         if raising and not _swallowed(code, skel, m.start(), is_py):
             yield m.start()
     forbids = bool(FORBID.search(code))
@@ -1562,17 +1725,37 @@ def _identity_test(cond: str, skel: str, known: Set[str], is_py: bool) -> Option
     return None
 
 
+# A promise that nobody waits for rejects nothing, and `Promise.allSettled` keeps the failure to itself.
+_WAITED_FOR = re.compile(r"(?:\bawait|\breturn|=>)\s*(?:Promise\s*\.\s*all\s*\(\s*\[[^\]]*)?\Z")
+_SETTLED_BY = re.compile(r"\s*\.\s*(then|catch|finally)\s*\(")
+
+
+def _catches(skel: str, close: int) -> bool:
+    """Whether ``.catch(...)`` or ``.then(..., ...)`` follows the call that ends at ``close``, and throws nothing itself."""
+    link = _SETTLED_BY.match(skel, close + 1)
+    while link:
+        close = lexer.find_matching(skel, link.end() - 1)
+        handlers = lexer.split_args(skel, link.end() - 1, close) if close > 0 else []
+        failed = handlers[1:] if link.group(1) == "then" else handlers if link.group(1) == "catch" else []
+        if failed and not any(re.search(r"\bthrow\b", skel[a:b]) for a, b in failed):
+            return True
+        link = _SETTLED_BY.match(skel, close + 1) if close > 0 else None
+    return False
+
+
+@lru_cache(maxsize=16)
+def _try_blocks(skel: str) -> List[Tuple[int, int]]:
+    """Where each ``try`` block opens and closes, an inner one after the one around it."""
+    opens = (m.end() - 1 for m in re.finditer(r"\btry\s*\{", skel))
+    return [(at, lexer.find_matching(skel, at)) for at in opens]
+
+
 def _swallowed(code: str, skel: str, offset: int, is_py: bool) -> bool:
     """Whether the call at ``offset`` sits in a ``try`` whose handler carries on, so that its failure rejects nothing."""
     if is_py:
         handler = _py_handler(code, offset)
         return handler is not None and not (_REJECT.search(handler) or re.search(r"\b(?:return|raise|continue|break)\b", handler))
-    enclosing: Optional[Tuple[int, int]] = None
-    for m in re.finditer(r"\btry\s*\{", skel):
-        try_open = m.end() - 1
-        close = lexer.find_matching(skel, try_open)
-        if m.end() <= offset < close:
-            enclosing = (try_open, close)
+    enclosing = next((span for span in reversed(_try_blocks(skel)) if span[0] < offset < span[1]), None)
     if enclosing is None:
         return False
     try_open, close = enclosing
@@ -1685,6 +1868,7 @@ def _py_handler(code: str, offset: int) -> Optional[str]:
 _THROWS_ON_DENY = re.compile(
     r"(?i)(?:^|\.)(?:assert\w*|require\w*|ensure\w*|enforce\w*|authori[sz]e\w*|must\w*|verify\w*|validate\w*|"
     r"guard\w*|check_?object_?permissions?|check_?permissions?|check_?acl\w*|deny_?unless\w*|forbid_?unless\w*)\s*\("
+    r"|\bauth\s*(?:\(\s*\)\s*)?\.\s*protect\s*\("
 )
 _APPROVAL_DECLARATIVE = re.compile(
     r"(?i)(?:needs_?approval|requires?_?(?:user_?)?approval|approval_?(?:required|gate)|"
@@ -1922,6 +2106,65 @@ def _is_callers_role(code: str, skel: str, m: "re.Match[str]", taint: "_Taint") 
     return root != path and root.lower() in _CALLER_NAMES and not re.search(rf"\bof\s+\w+|\b(?:const|let|var)\s+{re.escape(root)}\b", skel[max(0, m.start() - 400): m.start()])
 
 
+_A_USER = re.compile(r"(?i)user(?:_?(?:id|uuid))?(?:\s*[?!]?\.\s*_?id)?\s*(?:[!;]\s*)?$")
+_WHOLE_REQUEST = re.compile(r"\s*(?:req|request|ctx|context|c|event)(?:\s*\.\s*(?:req|request))?\s*|.*\b(?:headers|cookies)\b.*", re.S)
+
+
+def _parts_of(args: str) -> List[Tuple[str, str]]:
+    """(key, value) of each argument of a call, and of each property of an object among them; the key is "" for an argument."""
+    out: List[Tuple[str, str]] = []
+    for arg in map(str.strip, _split_top(args)):
+        if not (arg.startswith("{") and arg.endswith("}")):
+            out.append(("", arg))
+            continue
+        for piece in map(str.strip, _split_top(arg[1:-1])):
+            keyed = re.match(r"['\"]?([\w$]+)['\"]?\s*:\s*", piece)
+            out.append((keyed.group(1), piece[keyed.end():]) if keyed else (piece, piece))
+    return out
+
+
+_FROM_REQUEST = r"(?:params|body|input|query)\.\w+"
+_ID_FROM_REQUEST = re.compile(rf"(?:\b(?:id|\w+Id|slug|key)\s*:\s*|\beq\([\w$.]+,\s*)(?:req\.)?({_FROM_REQUEST})(?![\w$.(\[])")
+
+
+def _is_about_another_record(args: str, ops: Sequence[DataOp]) -> bool:
+    """Whether the request names the record that is checked in one field, and the one that is read or written in another:
+    `hasPostAccess(user.id, body.postId)` before a deletion of `params.id`."""
+    asked = [re.fullmatch(rf"(?:req\.)?({_FROM_REQUEST})", value.replace("?", "").replace("!", "")) for _, value in _parts_of(args)]
+    checked = {m.group(1) for m in asked if m}
+    used = [set(_ID_FROM_REQUEST.findall(_strip_sections(op.text, ("data", "update", "create"), "javascript"))) for op in ops if op.by_id]
+    return bool(checked) and any(ids and not ids & checked for ids in used)
+
+
+def _asks_about_caller(code: str, skel: str, m: "re.Match[str]", args: str, taint: "_Taint") -> bool:
+    """Whether `userHasPermission({ headers, body: { userId, role, permissions } })` is about the caller, not a user the client names."""
+    given = dict(_parts_of(args))
+    about = [value for key, value in _parts_of(given.get("body", "")) if key in ("userId", "role")]
+    if not about:
+        return "headers" in given
+    return all(who_chose(code, skel, value, m.start(), taint) == "caller" for value in about)
+
+
+_NOT_A_RECORD = re.compile(r"(?i)(?:plan|feature|flag|module|tier|product|price|add_?on)_?(?:id|key|slug|name)$")
+
+
+def _takes_a_record(code: str, skel: str, m: "re.Match[str]", args: str, lang: str, taint: "_Taint") -> bool:
+    """Whether a check is given the record that the request names, or its ID, for a caller that the request does not choose.
+
+    A feature or a plan that the request names (`hasFeatureAccess(user.id, body.feature)`) is not a record."""
+    def asked_for(key: str, value: str) -> bool:
+        if _WHOLE_REQUEST.fullmatch(value) or _sends_credential(value, taint) or _sends_cookie(value, taint):
+            return False
+        read = [value, *(_value_of(code, skel, name, m.start()) for name in _tokens(value) & taint.fetched)]
+        return any(_has_request(text, lang, taint) and any(
+            name == "params" or ID_NAME.match(name) or TENANT_FIELD.match(name) for name in [key, *_IDENT.findall(text)]
+            if not _NOT_A_RECORD.match(name)) for text in read)
+
+    records = [(key, value) for key, value in _parts_of(args) if value and not _has_identity(value, taint) and asked_for(key, value)]
+    about_caller = _has_identity(args, taint) or _has_identity(m.group(), taint)
+    return bool(records) and (about_caller or not any(_A_USER.search(key) or _A_USER.search(value) for key, value in records))
+
+
 def _is_positive_guard_cond(cond: str, skel_cond: str, role: bool = False) -> bool:
     c = cond.strip()
     if not c or re.match(r"^(?:!|not\b)", c):
@@ -1956,7 +2199,7 @@ def _propagate_authorized_parents(code: str, line_offset: int, ops: Sequence[Dat
 
 
 def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: int,
-                    conditions: Sequence[Tuple[int, int, int, int]], role_tests: Sequence[int], out: BodyAnalysis) -> None:
+                    conditions: Sequence[Tuple[int, int, int, int]], checks: Sequence[int], out: BodyAnalysis) -> None:
     """Mark per-operation branch guards and detect mutations that run before any in-body resource check."""
     if not out.data_ops:
         return
@@ -1970,7 +2213,7 @@ def _mark_op_guards(code: str, skel: str, lines: lexer.LineIndex, line_offset: i
         line_starts.append(nl + 1)
         idx = nl + 1
     positive_branches = [(then, then_end) for a, b, then, then_end in conditions
-                         if _is_positive_guard_cond(code[a:b], skel[a:b], any(a <= at < b for at in role_tests))]
+                         if _is_positive_guard_cond(code[a:b], skel[a:b], any(a <= at < b for at in checks))]
     resource_lines = (
         [h.line for h in out.ownership if h.enforced]
         + [h.line for h in out.permissions if h.enforced and h.resource_level]
@@ -2056,10 +2299,11 @@ def analyze_body(
             out.roles.append(hit)
 
     # Permission calls
-    perm_patterns = [PERMISSION_CALL] + [re.compile(rf"(?<![\w$]){re.escape(n)}\s*\(") for n in config.authz_functions]
+    configured = [re.compile(rf"(?<![\w$]){re.escape(n)}\s*\(") for n in config.authz_functions]
     seen_perm: Set[int] = set()
+    proven: List[int] = []
     resource_tokens = ids | taint.request | taint.fetched
-    for pat in perm_patterns:
+    for pat in [PERMISSION_CALL, _HAS_ACCESS, _USER_HAS_PERMISSION, *configured]:
         for m in pat.finditer(skel):
             if m.start() in seen_perm:
                 continue
@@ -2070,6 +2314,12 @@ def analyze_body(
             open_idx = m.end() - 1
             close = lexer.find_matching(skel, open_idx)
             args = code[open_idx + 1: close] if close > 0 else ""
+            if pat in (_HAS_ACCESS, _USER_HAS_PERMISSION):
+                if not (_takes_a_record(code, skel, m, args, lang, taint) and (is_py or not _is_about_another_record(args, out.data_ops))
+                        if pat is _HAS_ACCESS else _asks_about_caller(code, skel, m, args, taint)):
+                    seen_perm.discard(m.start())
+                    continue
+                proven.append(m.start())
             hit = _hit(code, lines, m.start(), line_offset)
             arg_tokens = _tokens(args)
             hit.resource_level = bool(
@@ -2080,7 +2330,7 @@ def analyze_body(
                 or re.search(r"\b(?:id|key|resource_?id|object_?id|instance)\s*[:=]", args)
                 or re.search(r"\.\s*id\b", re.sub(r"\b(?:req|request|ctx)\s*\.\s*user\s*[!?]?\s*\.\s*id\b|\buser\s*[!?]?\s*\.\s*id\b", "", args))
             )
-            judge(hit, m.start(), close if close > 0 else m.end(), allow_bare=pat is not PERMISSION_CALL)
+            judge(hit, m.start(), close if close > 0 else m.end(), allow_bare=pat in configured)
             out.permissions.append(hit)
 
     # Ownership comparisons (resource-level authorization in the handler)
@@ -2112,11 +2362,12 @@ def analyze_body(
     out.forbids = bool(FORBID.search(code))
     out.identity_refs = _has_identity(code, taint)
     out.approval = _has_enforced_approval(code, skel, conditions, is_py, helper)
-    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests], out)
+    _mark_op_guards(code, skel, lines, line_offset, conditions, [m.start() for m in role_tests] + proven, out)
 
     # Capabilities
     for cap, pat in CAPABILITY_PATTERNS.items():
-        if pat.search(skel if cap != "external-communication" else code):
+        calls = pat.finditer(skel if cap != "external-communication" else code)
+        if any(cap != "destructive" or not _only_edits_a_value(skel, m, is_py) for m in calls):
             out.capabilities.add(cap)
     if _DESTRUCTIVE_SQL.search(code):
         out.capabilities.add("destructive")
@@ -2280,6 +2531,55 @@ _FUSED_AUTH = {"expressjwt", "jwtcheck", "checkjwt", "isauth", "isloggedin", "is
                "requireauth", "requireslogin"}
 _OPTION_OFF = re.compile(
     r"\boptional\s*=\s*True\b|\bauto_error\s*=\s*False\b|\b(?:credentialsRequired|authRequired|required)\s*:\s*false\b|['\"]anonymous['\"]")
+
+
+_OWNERS = re.compile(r"(?:[\w$]{1,60}\s*[?!]?\s*\.\s*){1,8}\Z|\.\s*\Z")
+_HANDS_ON = re.compile(r"\breturn\s*(?:(?:self|this)\s*\.\s*)?\Z|\bPromise\s*\.\s*\w+\s*\(\s*\[[^\]]*\Z")
+
+
+def _only_edits_a_value(skel: str, call: "re.Match[str]", is_py: bool) -> bool:
+    """Whether a call that is named like a deletion only shortens or cleans a value: ``truncate(text, 80)``, ``df.dropna()``."""
+    name = call.group()[:-1].rstrip()
+    if _NEVER_DELETES.fullmatch(name):
+        return True
+    if not _MAY_EDIT_A_TEXT.fullmatch(name) or _EMPTIES_A_TABLE.fullmatch(name):
+        return False
+    before, open_idx = skel[max(0, call.start() - 400):call.start()], call.end() - 1
+    close = lexer.find_matching(skel, open_idx)
+    args = [skel[a:b].strip() for a, b in lexer.split_args(skel, open_idx, close)] if close > 0 else []
+    shortens = any(_A_LENGTH.fullmatch(arg) or re.match(r"\{\s*(?:length|max\w*|omission|separator)\b", arg) for arg in args)
+    chain = _OWNERS.search(before)
+    owners = _IDENT.findall(chain.group()) if chain else []
+    if chain and owners not in (["self"], ["this"]):
+        receiver = owners[-1] if owners else ""
+        if _HOLDS_RECORDS.fullmatch(receiver):
+            return False
+        if shortens:
+            return True
+        if any(map(_HOLDS_RECORDS.fullmatch, owners)) or not (_HOLDS_A_TEXT.fullmatch(receiver) or (args and _TEXT_TOOLS.fullmatch(receiver))):
+            return False
+    elif not shortens:
+        given, removes = [arg.rstrip("!").rsplit(".", 1)[-1] for arg in args], name.lower().startswith("remove")
+        if _TAKES_A_MARK.match(name):
+            given = given[:1]  # the second one is the text to take off: `removeSuffix(name, ".md")`
+        if not given or any(_NAMES_RECORDS.fullmatch(arg) or _A_CLASS.fullmatch(arg) or (removes and ID_NAME.match(arg)) for arg in given):
+            return False
+        # `return removeTags(post)` hands on what a deletion answers as well as a text.
+        if _IDENT.fullmatch(given[0]) and not _HOLDS_A_TEXT.fullmatch(given[0]) and _HANDS_ON.search(before):
+            return False
+    before = before[:chain.start()] if chain else before
+    return not re.search(r"\bawait\s*\Z", before) and not _is_a_statement(before, skel, open_idx, is_py)
+
+
+def _is_a_statement(before: str, skel: str, open_idx: int, is_py: bool) -> bool:
+    """Whether nothing takes the answer of a call, from the code ``before`` it."""
+    left = before.rstrip()
+    if not left or left[-1] in ";})":
+        return True
+    if "\n" in before[len(left):]:
+        return left[-1] == "{" or (is_py and left[-1] == ":") or not re.search(r"(?:[(\[,=+\-*/%&|?<>.!:]|\b(?:return|and|or|not|in|else))\Z", left)
+    close = lexer.find_matching(skel, open_idx) if left[-1] == "{" else -1
+    return close > 0 and skel[close + 1:close + 20].lstrip().startswith(";")
 
 
 def name_words(name: str) -> List[str]:

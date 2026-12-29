@@ -913,6 +913,125 @@ def _join(prefix: str, path: str) -> str:
     return out if out.startswith("/") else "/" + out
 
 
+_MESSAGE_NAME = re.compile(r"(?:Request|Response|Schema|Input|Output|Params|Payload|DTO|Dto|Args|Headers)$")
+_SAVES = re.compile(r"(?i)^(?:add|add_all|merge|(?:save|insert|create|persist|store|upsert|bulk)(?:_?\w+)?|put(?:_item)?|replace_one)$")
+_READS_ITSELF = re.compile(r"(?i)^(?!.*_(?:save|insert|create|store|persist|submit|update|db|database)(?:_|$))(?:dict|json|as_?dict|copy|validate\w*|items|keys|values|encode|(?:to|from|is|has|get|model|dump|parse|format|serialize)(?:_\w*)?)$")
+_STORE = re.compile(r"(?i)(?:repo|repository|repositories|dao|crud|store|storage|table|collection)$")
+_DECLARED_FIELDS_ONLY = {"BaseModel", "RootModel", "GenericModel", "SQLModel", "Struct"}
+_ANY_FIELDS = {"TypedDict", "Schema"}
+_RECORD_BASE = re.compile(r"(?:Base|Model|Document|Entity|User)$")
+_KEEPS_EXTRA = re.compile(r"\bextra\s*=\s*(?:['\"]allow|Extra\s*\.\s*allow)|['\"]extra['\"]\s*:\s*['\"]allow")
+_OWNER_FIELDS = re.compile(r"(?m)^[ \t]+(?:(?:user|author|org|organization|workspace|account)_?id|(?:owner|tenant)(?:_?id)?|created_by)\s*:")
+_RIGHTS_FIELDS = re.compile(r"(?m)^[ \t]+(?:roles?|is_(?:admin|superuser|staff|approved)|approved(?:_by)?|approver(?:_?id)?)\s*:")
+_COLUMNS = re.compile(r"__tablename__|\b(?:Column|mapped_column|relationship|ForeignKey|models\s*\.\s*\w+Field)\s*\(")
+
+
+def _message_class(p: _PyProject, mod: PyModule, name: str) -> str:
+    """What a class is: ``record`` for a database model, ``message`` for one that takes its declared fields only, ``open`` for one
+    that lets others through or declares who owns a record, "" when it is not in the scan, says none of that, or declares a right."""
+    cmod, local = p.resolve_symbol(mod, name)
+    klass = cmod.classes.get(local) if cmod is not None and local else None
+    if cmod is None or klass is None:
+        return ""
+    chain = _class_chain(p, cmod, klass)
+    bases = {base for m, k in chain for base in _class_bases(m, k)} - {k.name for _, k in chain}
+    source = "\n".join(m.seg(k) for m, k in chain)
+    table = any(kw.arg == "table" for _, k in chain for kw in k.keywords)
+    if table or _COLUMNS.search(source) or any(_RECORD_BASE.search(base) for base in bases - _DECLARED_FIELDS_ONLY):
+        return "record"
+    if bases & _DECLARED_FIELDS_ONLY or any(_call_name(d.func if isinstance(d, ast.Call) else d).split(".")[-1] == "dataclass" for d in klass.decorator_list):
+        if _KEEPS_EXTRA.search(source) or _RIGHTS_FIELDS.search(source):
+            return ""
+        return "open" if _OWNER_FIELDS.search(source) else "message"
+    return "open" if bases & _ANY_FIELDS else ""
+
+
+class _Objects:
+    """What a function does with the objects it makes."""
+
+    def __init__(self, fn: ast.AST) -> None:
+        self.parents = {id(child): node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+        self.reads: Dict[str, List[ast.Name]] = {}
+        self.calls: Dict[Tuple[int, str], ast.Call] = {}
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                self.reads.setdefault(n.id, []).append(n)
+            elif isinstance(n, ast.Call):
+                self.calls.setdefault((n.lineno, _call_name(n.func)), n)
+        self.commits = any(name.rpartition(".")[2] in ("commit", "flush") for _, name in self.calls)
+
+    def use(self, made: ast.AST) -> str:
+        """``saved``, ``passed`` to other code, or ``returned`` when the function only returns the object or reads its fields."""
+        found: Set[str] = set()
+        held: Set[str] = set()
+        todo = [made]
+        while todo:
+            node = todo.pop()
+            reached, targets = self._end(node)
+            found.add(reached)
+            for target in targets:
+                if isinstance(target, ast.Attribute):
+                    found.add("passed")
+                for name in {n.id for n in ast.walk(target) if isinstance(n, ast.Name)} - held:
+                    held.add(name)
+                    todo += self.reads.get(name, [])
+        return next((use for use in ("saved", "passed") if use in found), "returned")
+
+    def _end(self, node: ast.AST) -> Tuple[str, List[ast.AST]]:
+        """What becomes of an expression that holds the object, and what else holds it afterwards."""
+        reached = ""
+        targets: List[ast.AST] = []
+        parent = self.parents.get(id(node))
+        while parent is not None and not isinstance(parent, (ast.stmt, ast.comprehension)):
+            if isinstance(parent, ast.Attribute):
+                call = self.parents.get(id(parent))
+                if not isinstance(call, ast.Call) or call.func is not parent:  # one of its fields; `row.owner = user` before a commit stores it
+                    return "passed" if self.commits and isinstance(parent.ctx, ast.Store) else reached, targets
+                if _SAVES.match(parent.attr):
+                    return "saved", targets
+                if not _READS_ITSELF.match(parent.attr):
+                    reached = "passed"  # to its own method: `LeaveRequest(**data).submit()`
+                node, parent = call, self.parents.get(id(call))
+                continue
+            if isinstance(parent, ast.Call) and node is not parent.func:
+                receiver, _, method = _call_name(parent.func).rpartition(".")
+                if _SAVES.match(method) or _STORE.search(receiver):
+                    return "saved", targets
+                if method == "append" and isinstance(parent.func, ast.Attribute):
+                    return reached, [*targets, parent.func.value]
+                return "passed", targets
+            if isinstance(parent, ast.NamedExpr):
+                targets.append(parent.target)
+            node, parent = parent, self.parents.get(id(parent))
+        if isinstance(parent, ast.Assign):
+            targets += parent.targets
+        elif isinstance(parent, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
+            targets.append(parent.target)
+        return reached, targets
+
+
+_MAX_MESSAGES = 50
+
+
+def _judge_messages(p: _PyProject, mod: PyModule, fn: ast.AST, ops: List[DataOp]) -> List[DataOp]:
+    """Without the objects that only carry a request or an answer (`CreateNoteRequest(**data)`), judged by their class and by what
+    the handler does with them."""
+    named = [op for op in ops if op.op == "create" and _MESSAGE_NAME.search(op.model or "")][:_MAX_MESSAGES]
+    if not named:
+        return ops
+    objects = _Objects(fn)
+    messages = []
+    for op in named:
+        made = next((call for (line, name), call in objects.calls.items() if line == op.line and name.split(".")[-1] == op.model), None)
+        if made is None or not any(kw.arg is None for kw in made.keywords):
+            continue
+        kind, use = _message_class(p, mod, _call_name(made.func)), objects.use(made)
+        if kind == "message" or kind != "record" and use != "saved" and (kind == "open" or use == "returned"):
+            messages.append(id(op))
+        op.unsaved = kind != "record" and use != "saved"
+    return [op for op in ops if id(op) not in messages]
+
+
 class _PyBuilder:
     def __init__(self, project: _PyProject) -> None:
         self.p = project
@@ -926,6 +1045,7 @@ class _PyBuilder:
         body = analyze_body(code, "python", id_params=id_params, identity_vars=identity_vars, line_offset=off,
                             config=self.config, request_vars=request_vars, validated_vars=validated_vars,
                             credential_vars=credential_vars)
+        body.data_ops = _judge_messages(self.p, mod, fn, body.data_ops)
         via: List[str] = []
         unresolved = False
         req_like = set(id_params) | set(request_vars) | set(validated_vars)

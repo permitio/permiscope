@@ -934,5 +934,259 @@ class RemoveCustomer(BaseTool):
                 self.assertEqual(1, self.py_found(param, body))
 
 
+class RealWorldAgentCapabilityFalsePositives(unittest.TestCase):
+    def test_read_only_and_string_truncate_tools_are_not_destructive(self):
+        files = {
+            "package.json": '{"dependencies": {"@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+server.tool("listDropboxFolders", async () => ({ content: [] }));
+server.tool("get_recent_charges", async () => ({ content: [] }));
+server.tool("read_file", async ({ path }) => {
+  const out = truncateHead(await fs.readFile(path, "utf8"), 1000);
+  return { content: [{ type: "text", text: out }] };
+});
+server.tool("delete_user", async ({ id }) => {
+  await db.user.delete({ where: { id } });
+  return { content: [] };
+});
+""",
+        }
+        found = hits(scan_files(files), "PSC-AGENT-001")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
+        self.assertIn("delete_user", found[0].message)
+
+    def tool(self, name, body, rule):
+        found = hits(scan_files({"src/server.ts": f"""
+import {{ McpServer }} from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({{ name: "demo", version: "1.0.0" }});
+server.tool("{name}", async ({{ text, amount }}) => {{
+  {body}
+  return {{ content: [] }};
+}});
+"""}), rule)
+        return [(f.severity, f.confidence) for f in found]
+
+    def test_a_name_that_starts_with_a_word_for_reading_may_go_on_to_delete(self):
+        acts = (
+            "get_or_delete_user", "find-and-delete-emails", "getOrDeleteUser", "list_then_delete_items", "findThenRemove", "count_or_wipe",
+            "fetchDelete", "search_delete", "check_and_refund_order", "listOrDropTables", "tableDrop", "drop_dropbox_table", "search_purge_users",
+            "check_out_charge_card", "checkOutChargeCard",
+        )
+        reads = (
+            "list_deleted_users", "getDeletedUsers", "listRefunds", "get_refund_status", "get_delete_status", "describe_purge_policy", "get_dropdown_options",
+        )
+        for names, expected in ((acts, [("high", "medium")]), (reads, [])):
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(expected, self.tool(name, "await go(text);", "PSC-AGENT-001"))
+
+    def test_what_the_body_of_a_read_only_tool_does_still_counts(self):
+        self.assertEqual([("high", "medium")], self.tool("get_report", 'await knex("reports").truncate();', "PSC-AGENT-001"))
+
+    def test_only_a_call_that_cleans_a_text_is_not_a_deletion(self):
+        deletes = (
+            'await knex("orders").truncate();', "await Order.truncate();", "await this.orders.truncate();", "await Order.truncate({ restartIdentity: true });",
+            "await getRepository(Order)\n    .truncate();", 'await truncate("orders");', 'const count = truncateTable("orders");', "await truncateOrders();",
+            "await handle.truncate(0);", "await db.removeTags(text);", "await removeComments(text);", "await cms.removeHtmlPage(text);", "await dns.dropZone(text);", "await db.dropLevels(text);",
+            "await Message.truncate();", "await Summary.truncate({ cascade: true });", "return db.messages.truncate();", "return truncate(table);",
+            'return truncate("orders");', "const count = removeTags(text.postId);", "return removeComments(post);", "await Promise.all([removeTags(post)]);",
+            "await cache.removePrefix(text);", "const out = truncate(Message);", "const out = removePrefix('logs/');", "await crm.removeQuotes(text);",
+        )
+        edits = (
+            "const out = truncate(text, 80);", "const out = _.truncate(text, { length: 24 });", "const out = text.truncate(80);",
+            "const out = item.about.truncate(MAX_LENGTH);", "const out = truncateToTokens(text, limit);", "go({\n    text: truncate(text, 80),\n  });",
+            "const out = removeTags(text);", "const out = removeWhitespace(text);", 'page.removeEventListener("load", go);', "const out = frame.dropna();", "const out = frame.droplevel(0);",
+            "const out = StringUtils.truncate(text);", "const out = body.summary.truncate();", "return truncate(text);", "return removeTags(await page.content());",
+            "const out = removePrefix(text, amount);", "const out = removeSuffix(text, '.md');", "const out = truncate(TEXT);",
+        )
+        for bodies, expected in ((deletes, [("high", "medium")]), (edits, [])):
+            for body in bodies:
+                with self.subTest(body):
+                    self.assertEqual(expected, self.tool("tool_x", body, "PSC-AGENT-001"))
+
+    def test_a_call_on_transfers_is_a_payment_unless_it_reads_them(self):
+        pays = ("await dwolla.transfers.create(text, amount);", "await client\n    .transfers\n    .initiate(amount);", "await account.transfer.create({ amount });",
+                "await wise.transfers.batch.create({ amount });", "await column.transfers.ach.initiate(amount);")
+        reads = ("await dwolla.transfers.list(text);", "const ids = transfers.map(one => one.id);", "go(transfer.amount);", "go(transfer.amount.toFixed(2));",
+                 "const ids = transfers.data.map(one => one.id);")
+        for bodies, expected in ((pays, [("high", "medium")]), (reads, [])):
+            for body in bodies:
+                with self.subTest(body):
+                    self.assertEqual(expected, self.tool("tool_x", body, "PSC-AGENT-001"))
+
+    def test_a_name_that_only_looks_like_running_code(self):
+        runs = ("pyexec", "remoteshell", "gitbash", "execution_log_and_run_shell", "evaluate_plan_in_shell", "retrieval_exec")
+        for names, expected in ((runs, [("high", "medium")]), (("execution_status", "evaluate_response", "retrieval", "revalidate"), [])):
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(expected, self.tool(name, "await go(text);", "PSC-AGENT-003"))
+
+    def test_a_tool_that_takes_code_runs_it_whatever_its_name_says(self):
+        tool = "from fastmcp import FastMCP\nmcp = FastMCP('ops')\n@mcp.tool()\ndef NAME(INPUT: str):\n    return sandbox.go(INPUT)\n"
+        for name in ("get_execution_result", "evaluate_model", "run_symbolic_execution"):
+            for given, expected in (("code", [("high", "medium")]), ("expression", [("high", "medium")]), ("snippet", [("high", "medium")]), ("python", [("high", "medium")]), ("run_id", []), ("country_code", [])):
+                with self.subTest(name, given=given):
+                    found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name).replace("INPUT", given)}), "PSC-AGENT-003")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
+
+    def test_execution_summary_and_evaluate_plans_are_not_code_execution(self):
+        files = {
+            "package.json": '{"dependencies": {"@modelcontextprotocol/sdk": "1.10.0"}}',
+            "src/server.ts": """
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+server.tool("execution_summary", async () => ({ content: [] }));
+server.tool("evaluate_plans", async () => ({ content: [] }));
+server.tool("run_shell", async ({ cmd }) => ({ content: [execSync(cmd)] }));
+""",
+        }
+        found = hits(scan_files(files), "PSC-AGENT-003")
+        self.assertEqual(1, len(found), [(f.entrypoint, f.message) for f in found])
+        self.assertIn("run_shell", found[0].message)
+
+    def test_root_directory_paths_are_not_privileged_credentials_and_static_token_verifier_skips_mcp_003(self):
+        files = {
+            "requirements.txt": "fastmcp\n",
+            "app/server.py": """
+import os
+from fastmcp import FastMCP
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
+
+verifier = StaticTokenVerifier(tokens={"tok": {"client_id": "cli"}})
+mcp = FastMCP("local", auth=verifier)
+
+@mcp.tool()
+def list_videos(name: str) -> str:
+    root = os.environ["ROOT_VIDEO_FOLDER"]
+    proj = os.environ["PROJECT_ROOT"]
+    data = os.environ["DATA_ROOT"]
+    return f"{root}/{proj}/{data}/{name}"
+""",
+        }
+        res = scan_files(files)
+        self.assertEqual([], hits(res, "PSC-AGENT-002"))
+        self.assertEqual([], hits(res, "PSC-MCP-003"))
+
+    def test_root_and_master_need_a_word_for_a_credential(self):
+        tool = """
+import os
+from fastmcp import FastMCP
+mcp = FastMCP("ops")
+@mcp.tool()
+def lookup(item_id: str):
+    return api_call(os.environ["NAME"], item_id)
+"""
+        credentials = (
+            "ROOT_DB_PASSWORD", "MASTER_DB_PASSWORD", "MASTER_AUTH_TOKEN", "MASTER_ENCRYPTION_KEY", "ROOT_PWD", "ROOT_CREDS", "ROOTPASSWORD",
+            "PASSWORD_ROOT", "DB_PASS_MASTER", "VAULT_ROOT_LOGIN_TOKEN", "KEYCLOAK_MASTER_CREDENTIALS", "MASTER_AUTHORIZATION", "ROOT_USERNAME",
+            "ROOT_PIN", "MINIO_ROOT_USER", "MASTER_USERNAME", "MYSQL_ROOT", "MASTER_CONNECTION_STRING", "MASTER_DB_URI", "ROOT_PW", "MASTER_JWT", "MASTER_MNEMONIC",
+        )
+        others = ("PROJECT_ROOT", "DATA_ROOT", "ROOT_DIR", "ROOT_URL", "ROOT_VIDEO_FOLDER", "ROOT_AUTHOR", "MASTER_BRANCH", "KEYCLOAK_ROOT_URL")
+        for names, expected in ((credentials, [("high", "high")]), (others, [])):
+            for name in names:
+                with self.subTest(name):
+                    found = hits(scan_files({"requirements.txt": "fastmcp\n", "app/tools.py": tool.replace("NAME", name)}), "PSC-AGENT-002")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
+
+    def test_only_a_verifier_that_is_always_static_needs_no_audience(self):
+        static, checked = "StaticTokenVerifier(tokens={})", "JWTVerifier(jwks_uri='https://idp.example.com/jwks', issuer='idp')"
+        server = "mcp = FastMCP('notes', auth=verifier)\n"
+        reported = {
+            "a branch": f"if DEV:\n    verifier = {static}\nelse:\n    verifier = {checked}\n" + server,
+            "a conditional": f"verifier = {static} if DEV else {checked}\n" + server,
+            "a conditional argument": f"mcp = FastMCP('notes', auth={static} if DEV else {checked})\n",
+            "assigned again": f"verifier = {static}\nif not DEV:\n    verifier = {checked}\n" + server,
+            "a helper": f"def pick():\n    if DEV:\n        return {static}\n    return {checked}\nmcp = FastMCP('notes', auth=pick())\n",
+            "an attribute": f"mcp = FastMCP('notes')\nif DEV:\n    mcp.auth = {static}\nelse:\n    mcp.auth = {checked}\n",
+            "one of several": f"mcp = FastMCP('notes', auth=MultiAuth(verifiers=[{static}, {checked}]))\n",
+            "a function that sets the global": f"verifier = {static}\ndef configure():\n    global verifier\n    verifier = {checked}\nconfigure()\n" + server,
+            "a parameter": f"verifier = {static}\ndef build(verifier):\n    mcp = FastMCP('notes', auth=verifier)\n    mcp.run(transport='http')\nbuild({checked})\n",
+        }
+        quiet = {
+            "both branches": f"if DEV:\n    verifier = {static}\nelse:\n    verifier = {static}\n" + server,
+            "a helper that is always static": f"def pick():\n    chosen = {static}\n    return chosen\nmcp = FastMCP('notes', auth=pick())\n",
+            "a static attribute": f"mcp = FastMCP('notes')\nmcp.auth = {static}\n",
+        }
+        head = "import os\nfrom fastmcp import FastMCP\nfrom fastmcp.server.auth import MultiAuth\n" \
+            "from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier\nDEV = os.environ.get('DEV')\n"
+        for cases, expected in ((reported, [("high", "medium")]), (quiet, [])):
+            for name, code in cases.items():
+                with self.subTest(name):
+                    found = hits(scan_files({"app/server.py": f"{head}{code}mcp.run(transport='http')\n"}), "PSC-MCP-003")
+                    self.assertEqual(expected, [(f.severity, f.confidence) for f in found])
+
+    def test_near_miss_agentic_and_mcp_vulnerabilities_remain_reported(self):
+        # 1. Camel-case exec/shell/terminal & powershell tools still report PSC-AGENT-003
+        exec_tools = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+from fastmcp import FastMCP
+mcp = FastMCP("ops")
+@mcp.tool()
+def runShell(command: str) -> str:
+    return sandbox.commands.run(command)
+@mcp.tool()
+def run_powershell(command: str) -> str:
+    return ssh.execCommand(command)
+""",
+        })
+        self.assertEqual(2, len(hits(exec_tools, "PSC-AGENT-003")))
+
+        # 2. Payment transfers & compound read+write names (`fetch_and_delete_messages`) still report PSC-AGENT-001
+        high_impact = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+from fastmcp import FastMCP
+mcp = FastMCP("fin")
+@mcp.tool()
+def make_transfer(from_account: str, to_account: str, amount: float):
+    return bank.transfer(from_account, to_account, amount)
+@mcp.tool()
+def fetch_and_delete_messages(channel_id: str):
+    msgs = fetch_messages(channel_id)
+    return delete_messages(msgs)
+""",
+        })
+        self.assertEqual(2, len(hits(high_impact, "PSC-AGENT-001")))
+
+        # 3. ROOT_API_KEY and MASTER_API_KEY remain privileged credentials (PSC-AGENT-002)
+        priv_keys = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/tools.py": """
+import os
+from fastmcp import FastMCP
+mcp = FastMCP("priv")
+@mcp.tool()
+def call_root(item_id: str):
+    key = os.environ["ROOT_API_KEY"]
+    return api_call(key, item_id)
+@mcp.tool()
+def call_master(item_id: str):
+    key = os.environ["MASTER_API_KEY"]
+    return api_call(key, item_id)
+""",
+        })
+        self.assertEqual(2, len(hits(priv_keys, "PSC-AGENT-002")))
+
+        # 4. Unused StaticTokenVerifier helper in same file does NOT silence JWTVerifier missing audience (PSC-MCP-003)
+        mixed_mcp = scan_files({
+            "requirements.txt": "fastmcp\n",
+            "app/server.py": """
+from fastmcp import FastMCP
+from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier
+
+def dev_auth():
+    return StaticTokenVerifier(tokens={"dev": {"client_id": "cli"}})
+
+verifier = JWTVerifier(jwks_uri="https://idp.example.com/.well-known/jwks.json")
+mcp = FastMCP("prod", auth=verifier)
+mcp.run(transport="streamable-http", host="0.0.0.0")
+""",
+        })
+        self.assertEqual(1, len(hits(mixed_mcp, "PSC-MCP-003")))
+
+
 if __name__ == "__main__":
     unittest.main()
